@@ -1,10 +1,8 @@
 package com.oc11.purchase;
 
 import android.app.AlertDialog;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -46,11 +44,13 @@ public class MainActivity extends Activity {
     private static final int MARKET_CASH_FUND_ID = 3; // Đi chợ
 
     private LocalStore store;
+    private AppUi ui;
     private SharedPreferences prefs;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     private TextView connectionText;
     private TextView pendingText;
+    private TextView cacheText;
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
     private Button syncButton;
@@ -60,53 +60,29 @@ public class MainActivity extends Activity {
     }
 
     private TextView text(String value, float sizeSp, boolean bold) {
-        TextView v = new TextView(this);
-        v.setText(value);
-        v.setTextSize(sizeSp);
-        v.setTextColor(Color.rgb(25, 35, 45));
-        if (bold) v.setTypeface(null, android.graphics.Typeface.BOLD);
-        return v;
+        return ui.text(value, sizeSp, bold);
     }
 
     private Button button(String label) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(15);
-        b.setMinHeight(dp(48));
-        return b;
+        return ui.button(label);
     }
 
     private View spacer(int heightDp) {
-        View v = new View(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(heightDp)));
-        return v;
+        return ui.space(heightDp);
     }
 
     private LinearLayout vertical() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        return l;
+        return ui.column();
     }
 
     private LinearLayout card() {
-        LinearLayout l = vertical();
-        l.setPadding(dp(14), dp(12), dp(14), dp(12));
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.rgb(225, 230, 235));
-        l.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, dp(10));
-        l.setLayoutParams(lp);
-        return l;
+        return ui.card();
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AppUi(this);
         store = new LocalStore(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         buildHome();
@@ -120,57 +96,73 @@ public class MainActivity extends Activity {
     }
 
     private void buildHome() {
-        LinearLayout root = vertical();
-        root.setPadding(dp(16), dp(18), dp(16), dp(20));
-        root.setBackgroundColor(Color.rgb(247, 248, 250));
+        LinearLayout root = ui.page();
+        LinearLayout header = ui.row();
+        LinearLayout heading = vertical();
+        TextView brand = text("Ốc 11", 16, true);
+        brand.setTextColor(AppUi.GREEN);
+        heading.addView(brand);
+        heading.addView(spacer(4));
+        heading.addView(text("Nhập hàng", 28, true));
+        header.addView(heading, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button settingsButton = ui.button("Kết nối", AppUi.BUTTON_QUIET);
+        settingsButton.setContentDescription("Cấu hình kết nối máy tính");
+        settingsButton.setOnClickListener(v -> showSettings());
+        header.addView(settingsButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(header);
+        root.addView(spacer(6));
+        root.addView(ui.muted("Làm việc offline · Đồng bộ khi bạn bấm"));
+        root.addView(spacer(24));
 
-        TextView title = text("ỐC 11 • NHẬP HÀNG", 22, true);
-        root.addView(title);
-        TextView subtitle = text("Làm việc offline • Chỉ đồng bộ khi bạn bấm", 13, false);
-        subtitle.setTextColor(Color.DKGRAY);
-        root.addView(subtitle);
-        root.addView(spacer(14));
-
-        LinearLayout status = card();
-        connectionText = text("", 14, true);
-        pendingText = text("", 14, false);
-        status.addView(connectionText);
-        status.addView(spacer(4));
-        status.addView(pendingText);
-        root.addView(status);
-
-        Button addButton = button("+ Tạo phiếu nhập");
+        LinearLayout quickActions = ui.row();
+        Button addButton = ui.button("+  Tạo phiếu nhập", AppUi.BUTTON_PRIMARY);
         addButton.setOnClickListener(v -> showReceiptForm(null));
-        root.addView(addButton);
-
-        Button stocktakeButton = button("▤ Kiểm kho (offline)");
+        quickActions.addView(addButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        Button stocktakeButton = button("Kiểm kho");
         stocktakeButton.setOnClickListener(v ->
                 startActivity(new Intent(this, StocktakeActivity.class)));
-        root.addView(stocktakeButton);
+        LinearLayout.LayoutParams stockActionLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        stockActionLp.setMargins(dp(10), 0, 0, 0);
+        quickActions.addView(stocktakeButton, stockActionLp);
+        root.addView(quickActions);
+        root.addView(spacer(20));
 
-        syncButton = button("⟳ Đồng bộ với máy tính");
+        LinearLayout status = card();
+        status.addView(ui.badge("Lưu trên điện thoại", AppUi.GREEN, AppUi.GREEN_SOFT));
+        status.addView(spacer(12));
+        pendingText = text("", 14, true);
+        status.addView(pendingText);
+        status.addView(spacer(8));
+        connectionText = ui.muted("");
+        cacheText = ui.muted("");
+        status.addView(connectionText);
+        status.addView(spacer(4));
+        status.addView(cacheText);
+        status.addView(spacer(14));
+        syncButton = button("Đồng bộ với máy tính");
         syncButton.setOnClickListener(v -> syncManually());
-        root.addView(syncButton);
-
-        Button settingsButton = button("⚙ Cấu hình kết nối");
-        settingsButton.setOnClickListener(v -> showSettings());
-        root.addView(settingsButton);
-
-        root.addView(spacer(14));
-        root.addView(text("Phiếu trên điện thoại", 17, true));
-        root.addView(spacer(8));
-
+        status.addView(syncButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(status);
+        root.addView(spacer(12));
+        root.addView(text("Phiếu nhập", 20, true));
+        root.addView(spacer(4));
+        root.addView(ui.muted("Các phiếu đã lưu trên điện thoại"));
+        root.addView(spacer(12));
         receiptList = vertical();
         root.addView(receiptList);
-
+        root.addView(spacer(20));
+        root.addView(text("Phiếu kiểm kho", 20, true));
+        root.addView(spacer(4));
+        root.addView(ui.muted("Theo dõi các lần kiểm đã lưu"));
         root.addView(spacer(12));
-        root.addView(text("Phiếu kiểm kho trên điện thoại", 17, true));
         stocktakeList = vertical();
         root.addView(stocktakeList);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
+        ui.setContentView(ui.scroll(root));
     }
 
     private void refreshHome() {
@@ -178,17 +170,16 @@ public class MainActivity extends Activity {
         String updated = store.getCacheUpdatedAt("items");
         String api = prefs.getString(KEY_API_URL, "");
         connectionText.setText(api.isEmpty() ? "Chưa cấu hình máy tính" : "Máy tính: " + api);
-        pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập, " +
-                store.pendingStocktakeCount() + " phiếu kiểm" +
-                (updated == null ? " • Chưa tải dữ liệu nền" : " • Dữ liệu nền: " + updated));
+        pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập · " +
+                store.pendingStocktakeCount() + " phiếu kiểm");
+        cacheText.setText(updated == null ? "Chưa tải dữ liệu nền" : "Dữ liệu nền: " + updated);
 
         refreshStocktakeList();
         receiptList.removeAllViews();
         List<LocalStore.PendingReceipt> rows = store.listReceipts();
         if (rows.isEmpty()) {
-            TextView empty = text("Chưa có phiếu nhập trên điện thoại.", 14, false);
-            empty.setPadding(0, dp(10), 0, dp(10));
-            receiptList.addView(empty);
+            receiptList.addView(ui.emptyState("Chưa có phiếu nhập",
+                    "Bấm Tạo phiếu nhập để ghi lại lần nhập hàng đầu tiên."));
             return;
         }
 
@@ -200,42 +191,39 @@ public class MainActivity extends Activity {
                 LinearLayout c = card();
                 String supplier = supplierName(p.optInt("supplier_id"));
                 long total = totalOf(p);
-                String state = row.synced == 1
-                        ? "✓ Đã đồng bộ" + (row.serverCode == null ? "" : " • " + row.serverCode)
-                        : (row.error == null ? "● Chờ đồng bộ" : "! Lỗi đồng bộ");
-                TextView h = text(supplier + "  •  " + MONEY.format(total) + " đ", 16, true);
-                TextView t = text(formatReceiptTime(p.optString("receipt_time")) + "  •  " + state, 13, false);
-                if (row.synced == 0) t.setTextColor(row.error == null ? Color.rgb(178, 115, 0) : Color.rgb(190, 40, 40));
-                else t.setTextColor(Color.rgb(32, 130, 70));
-                c.addView(h);
-                c.addView(spacer(4));
-                c.addView(t);
+                c.addView(text(supplier, 17, true));
+                c.addView(spacer(6));
+                TextView amount = text(MONEY.format(total) + " đ", 22, true);
+                amount.setTextColor(AppUi.GREEN);
+                c.addView(amount);
+                c.addView(spacer(8));
+                c.addView(ui.muted(formatReceiptTime(p.optString("receipt_time"))));
+                if (row.serverCode != null) c.addView(ui.muted("Mã phiếu: " + row.serverCode));
+                c.addView(spacer(10));
+                c.addView(syncBadge(row.synced, row.error));
                 if (row.error != null) {
-                    TextView err = text(row.error, 12, false);
-                    err.setTextColor(Color.rgb(165, 45, 45));
+                    c.addView(spacer(8));
+                    TextView err = text(row.error, 13, false);
+                    err.setTextColor(AppUi.ERROR);
                     c.addView(err);
                 }
                 if (row.synced == 0) {
                     LinearLayout actions = new LinearLayout(this);
                     actions.setOrientation(LinearLayout.HORIZONTAL);
                     actions.setGravity(Gravity.END);
-                    actions.setPadding(0, dp(8), 0, 0);
+                    actions.setPadding(0, dp(12), 0, 0);
 
                     Button edit = button("Sửa");
-                    edit.setMinHeight(dp(40));
-                    edit.setTextSize(14);
                     edit.setOnClickListener(v -> showReceiptForm(row));
 
-                    Button delete = button("Xóa");
-                    delete.setMinHeight(dp(40));
-                    delete.setTextSize(14);
+                    Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
                     delete.setOnClickListener(v -> confirmDelete(row.id));
 
                     actions.addView(edit, new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    deleteLp.setMargins(dp(6), 0, 0, 0);
+                    deleteLp.setMargins(dp(10), 0, 0, 0);
                     actions.addView(delete, deleteLp);
                     c.addView(actions);
                 }
@@ -244,11 +232,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    private TextView syncBadge(int synced, String error) {
+        if (synced == 1) return ui.badge("Đã đồng bộ", AppUi.GREEN, AppUi.GREEN_SOFT);
+        if (error != null) return ui.badge("Lỗi đồng bộ", AppUi.ERROR, AppUi.ERROR_SOFT);
+        return ui.badge("Chờ đồng bộ", AppUi.WARNING, AppUi.WARNING_SOFT);
+    }
+
     private void refreshStocktakeList() {
         stocktakeList.removeAllViews();
         List<LocalStore.PendingStocktake> rows = store.listStocktakes();
         if (rows.isEmpty()) {
-            stocktakeList.addView(text("Chưa có phiếu kiểm kho offline.", 14, false));
+            stocktakeList.addView(ui.emptyState("Chưa có phiếu kiểm kho",
+                    "Mở Kiểm kho để ghi lại số lượng thực tế tại quán."));
             return;
         }
         int shown = 0;
@@ -259,39 +254,45 @@ public class MainActivity extends Activity {
                 JSONArray lines = payload.optJSONArray("items");
                 int counted = lines == null ? 0 : lines.length();
                 LinearLayout c = card();
-                c.addView(text("Kiểm kho • " + counted + " mặt hàng", 15, true));
-                String state = row.synced == 1
-                        ? "✓ Đã đồng bộ " + (row.serverCode == null ? "" : row.serverCode)
-                        : (row.error == null ? "● Chờ đồng bộ" : "! Lỗi đồng bộ");
-                c.addView(text(row.createdAt + " • " + state, 12, false));
+                c.addView(text("Kiểm kho · " + counted + " mặt hàng", 17, true));
+                c.addView(spacer(8));
+                c.addView(ui.muted(formatReceiptTime(row.createdAt)));
+                if (row.serverCode != null) c.addView(ui.muted("Mã phiếu: " + row.serverCode));
+                c.addView(spacer(10));
+                c.addView(syncBadge(row.synced, row.error));
                 if (row.error != null) {
-                    TextView t = text(row.error, 12, false);
-                    t.setTextColor(Color.rgb(180, 50, 40));
+                    c.addView(spacer(8));
+                    TextView t = text(row.error, 13, false);
+                    t.setTextColor(AppUi.ERROR);
                     c.addView(t);
                 }
                 if (row.synced == 0) {
                     LinearLayout actions = new LinearLayout(this);
                     actions.setOrientation(LinearLayout.HORIZONTAL);
+                    actions.setPadding(0, dp(12), 0, 0);
                     Button edit = button("Sửa");
                     edit.setOnClickListener(v -> {
                         Intent intent = new Intent(this, StocktakeActivity.class);
                         intent.putExtra("stocktake_id", row.id);
                         startActivity(intent);
                     });
-                    Button delete = button("Xóa");
-                    delete.setOnClickListener(v -> new AlertDialog.Builder(this)
-                            .setTitle("Xóa phiếu kiểm chưa đồng bộ?")
+                    Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
+                    delete.setOnClickListener(v -> {
+                        AlertDialog confirmation = ui.show(ui.dialog("Xóa phiếu kiểm chưa đồng bộ?")
                             .setMessage("Phiếu lưu trên điện thoại sẽ bị xóa. Dữ liệu đã đồng bộ trên máy tính không bị tác động.")
                             .setNegativeButton("Hủy", null)
                             .setPositiveButton("Xóa", (d, w) -> {
                                 store.deleteUnsyncedStocktake(row.id);
                                 refreshHome();
-                            })
-                            .show());
+                            }));
+                        ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
+                    });
                     actions.addView(edit, new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    actions.addView(delete, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    deleteLp.setMargins(dp(10), 0, 0, 0);
+                    actions.addView(delete, deleteLp);
                     c.addView(actions);
                 }
                 stocktakeList.addView(c);
@@ -300,36 +301,37 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
+        LinearLayout form = ui.page();
+        form.addView(ui.muted("Nhập địa chỉ hiển thị trên máy tính Ốc 11. " +
+                "Địa chỉ này chỉ được dùng khi bạn bấm Đồng bộ."));
+        form.addView(spacer(20));
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setHint("Ví dụ: http://192.168.1.50:8000");
         input.setText(prefs.getString(KEY_API_URL, ""));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ui.field(form, "Địa chỉ máy tính", input);
+        form.addView(ui.muted("Ví dụ: http://192.168.1.50:8000"));
 
-        new AlertDialog.Builder(this)
-                .setTitle("Kết nối máy tính Ốc 11")
-                .setMessage("Nhập địa chỉ API của máy tính. App không tự kết nối nền; địa chỉ này chỉ được dùng khi bạn bấm Đồng bộ.")
-                .setView(input)
+        ui.show(ui.dialog("Kết nối máy tính")
+                .setView(ui.scroll(form))
                 .setNegativeButton("Hủy", null)
                 .setPositiveButton("Lưu", (d, w) -> {
                     String value = ApiClient.normalizeBaseUrl(input.getText().toString());
                     prefs.edit().putString(KEY_API_URL, value).apply();
                     refreshHome();
-                })
-                .show();
+                }));
     }
 
     private void confirmDelete(long id) {
-        new AlertDialog.Builder(this)
-                .setTitle("Xóa phiếu chưa đồng bộ?")
+        AlertDialog confirmation = ui.show(ui.dialog("Xóa phiếu chưa đồng bộ?")
                 .setMessage("Phiếu chỉ đang nằm trên điện thoại nên có thể xóa an toàn.")
                 .setNegativeButton("Không", null)
                 .setPositiveButton("Xóa", (d, w) -> {
                     store.deleteUnsynced(id);
                     refreshHome();
-                })
-                .show();
+                }));
+        ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
     }
 
     private void syncManually() {
@@ -412,7 +414,7 @@ public class MainActivity extends Activity {
             final String fatalMessage = fatal;
             runOnUiThread(() -> {
                 syncButton.setEnabled(true);
-                syncButton.setText("⟳ Đồng bộ với máy tính");
+                syncButton.setText("Đồng bộ với máy tính");
                 refreshHome();
                 if (fatalMessage != null) {
                     Toast.makeText(this, "Không đồng bộ được: " + fatalMessage, Toast.LENGTH_LONG).show();
@@ -434,11 +436,9 @@ public class MainActivity extends Activity {
         JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
 
         if (suppliers.length() == 0 || items.length() == 0 || funds.length() == 0) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Chưa có dữ liệu nền")
+            ui.show(ui.dialog("Chưa có dữ liệu nền")
                     .setMessage("Lần đầu dùng app cần bấm Đồng bộ một lần để tải nhà cung cấp, hàng hóa và quỹ/tài khoản. Sau đó có thể nhập hàng hoàn toàn offline.")
-                    .setPositiveButton("Đã hiểu", null)
-                    .show();
+                    .setPositiveButton("Đã hiểu", null));
             return;
         }
 
@@ -447,10 +447,15 @@ public class MainActivity extends Activity {
             try { existing = new JSONObject(editing.payload); } catch (Exception ignored) {}
         }
 
-        LinearLayout form = vertical();
-        form.setPadding(dp(14), dp(4), dp(14), dp(10));
-
-        form.addView(text("Nhà cung cấp", 13, true));
+        LinearLayout form = ui.page();
+        form.addView(ui.badge(editing == null ? "Phiếu nhập mới" : "Phiếu chưa đồng bộ",
+                AppUi.GREEN, AppUi.GREEN_SOFT));
+        form.addView(spacer(12));
+        form.addView(ui.muted("Lưu trên điện thoại. Bạn có thể đồng bộ với máy tính sau."));
+        form.addView(spacer(20));
+        LinearLayout purchaseInfo = card();
+        purchaseInfo.addView(text("Thông tin phiếu", 18, true));
+        purchaseInfo.addView(spacer(16));
         Spinner supplierSpinner = new Spinner(this);
         List<String> supplierNames = new ArrayList<>();
         List<Integer> supplierIds = new ArrayList<>();
@@ -464,10 +469,9 @@ public class MainActivity extends Activity {
                 this,
                 android.R.layout.simple_spinner_dropdown_item,
                 supplierNames));
-        form.addView(supplierSpinner);
-
-        form.addView(spacer(8));
-        form.addView(text("Trả tiền", 13, true));
+        ui.field(purchaseInfo, "Nhà cung cấp", supplierSpinner);
+        purchaseInfo.addView(ui.label("Thanh toán"));
+        purchaseInfo.addView(spacer(8));
 
         LinearLayout paymentRow = new LinearLayout(this);
         paymentRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -479,15 +483,18 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams bankLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bankLp.setMargins(dp(6), 0, 0, 0);
+        bankLp.setMargins(dp(10), 0, 0, 0);
         paymentRow.addView(bankButton, bankLp);
-        form.addView(paymentRow);
+        purchaseInfo.addView(paymentRow);
+        form.addView(purchaseInfo);
 
         final String[] paymentType = new String[]{"CASH"};
         Runnable refreshPaymentButtons = () -> {
             boolean cash = "CASH".equals(paymentType[0]);
             cashButton.setEnabled(!cash);
             bankButton.setEnabled(cash);
+            cashButton.setSelected(cash);
+            bankButton.setSelected(!cash);
             cashButton.setText(cash ? "✓ Tiền mặt\nĐi chợ" : "Tiền mặt\nĐi chợ");
             bankButton.setText(!cash ? "✓ Chuyển khoản\nBIDV" : "Chuyển khoản\nBIDV");
         };
@@ -521,32 +528,30 @@ public class MainActivity extends Activity {
         LinearLayout goodsHeader = new LinearLayout(this);
         goodsHeader.setOrientation(LinearLayout.HORIZONTAL);
         goodsHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView goodsTitle = text("Hàng hóa", 15, true);
-        TextView goodsCount = text("", 12, false);
+        TextView goodsTitle = text("Hàng hóa", 18, true);
+        TextView goodsCount = text("", 13, false);
         goodsCount.setGravity(Gravity.END);
-        goodsCount.setTextColor(Color.DKGRAY);
+        goodsCount.setTextColor(AppUi.MUTED);
         goodsHeader.addView(goodsTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         goodsHeader.addView(goodsCount);
         form.addView(goodsHeader);
-        form.addView(spacer(6));
+        form.addView(spacer(12));
 
         LinearLayout linesBox = vertical();
         form.addView(linesBox);
 
         Button addLine = button("+ Thêm hàng hóa");
-        form.addView(addLine);
-        form.addView(spacer(10));
+        form.addView(addLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        form.addView(spacer(20));
 
-        LinearLayout totalRow = new LinearLayout(this);
-        totalRow.setOrientation(LinearLayout.HORIZONTAL);
-        totalRow.setGravity(Gravity.CENTER_VERTICAL);
-        totalRow.setPadding(dp(4), dp(10), dp(4), dp(10));
-        TextView totalLabel = text("TỔNG TIỀN", 15, true);
-        TextView totalText = text("0 đ", 21, true);
-        totalText.setGravity(Gravity.END);
-        totalRow.addView(totalLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout totalRow = card();
+        TextView totalLabel = ui.muted("Tổng tiền thanh toán");
+        TextView totalText = text("0 đ", 28, true);
+        totalText.setTextColor(AppUi.GREEN);
+        totalRow.addView(totalLabel);
+        totalRow.addView(spacer(4));
         totalRow.addView(totalText);
         form.addView(totalRow);
 
@@ -573,15 +578,13 @@ public class MainActivity extends Activity {
         }
         refreshLines[0].run();
 
-        ScrollView sc = new ScrollView(this);
-        sc.addView(form);
+        ScrollView sc = ui.scroll(form);
 
         JSONObject finalExisting = existing;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(editing == null ? "Nhập hàng đi chợ" : "Sửa phiếu chưa đồng bộ")
+        AlertDialog dialog = ui.dialog(editing == null ? "Tạo phiếu nhập" : "Sửa phiếu nhập")
                 .setView(sc)
                 .setNegativeButton("Hủy", null)
-                .setPositiveButton("Lưu offline", null)
+                .setPositiveButton("Lưu phiếu", null)
                 .create();
 
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -638,30 +641,21 @@ public class MainActivity extends Activity {
             }
         }));
         dialog.show();
+        ui.styleDialog(dialog);
     }
 
     private void renderLines(LinearLayout box, JSONArray lines, JSONArray items, Runnable afterChange) {
         box.removeAllViews();
+        if (lines.length() == 0) {
+            box.addView(ui.emptyState("Chưa có hàng hóa", "Thêm mặt hàng, số lượng và đơn giá bên dưới."));
+        }
         for (int i = 0; i < lines.length(); i++) {
             JSONObject line = lines.optJSONObject(i);
             if (line == null) continue;
             int index = i;
 
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(8), dp(6), dp(8));
-
-            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setColor(Color.WHITE);
-            bg.setCornerRadius(dp(10));
-            bg.setStroke(dp(1), Color.rgb(225, 230, 235));
-            row.setBackground(bg);
-
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.setMargins(0, 0, 0, dp(7));
-            row.setLayoutParams(rowLp);
+            LinearLayout row = card();
+            LinearLayout lineHeader = ui.row();
 
             String itemName = itemName(items, line.optInt("item_id"));
             String unitName = unitName(items, line.optInt("item_id"), line.optInt("unit_id"));
@@ -669,27 +663,10 @@ public class MainActivity extends Activity {
             long price = line.optLong("unit_price", 0);
             long lineTotal = Math.round(qty * price);
 
-            LinearLayout itemInfo = vertical();
-            itemInfo.addView(text(itemName, 14, true));
-            TextView detail = text(trimNumber(qty) + " " + unitName + " × " + MONEY.format(price) + " đ", 12, false);
-            detail.setTextColor(Color.DKGRAY);
-            itemInfo.addView(detail);
-            row.addView(itemInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView amount = text(MONEY.format(lineTotal) + " đ", 14, true);
-            amount.setGravity(Gravity.END);
-            LinearLayout.LayoutParams amountLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            amountLp.setMargins(dp(8), 0, dp(4), 0);
-            row.addView(amount, amountLp);
-
-            Button remove = button("×");
-            remove.setTextSize(22);
-            remove.setMinWidth(dp(42));
-            remove.setMinimumWidth(dp(42));
-            remove.setMinHeight(dp(42));
-            remove.setMinimumHeight(dp(42));
-            remove.setPadding(0, 0, 0, 0);
+            lineHeader.addView(text(itemName, 16, true), new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button remove = ui.button("Bỏ", AppUi.BUTTON_DANGER);
+            remove.setContentDescription("Bỏ " + itemName + " khỏi phiếu nhập");
             remove.setOnClickListener(v -> {
                 JSONArray next = new JSONArray();
                 for (int j = 0; j < lines.length(); j++) if (j != index) next.put(lines.opt(j));
@@ -697,8 +674,17 @@ public class MainActivity extends Activity {
                 for (int j = 0; j < next.length(); j++) lines.put(next.opt(j));
                 afterChange.run();
             });
-            row.addView(remove, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
+            LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            removeLp.setMargins(dp(8), 0, 0, 0);
+            lineHeader.addView(remove, removeLp);
+            row.addView(lineHeader);
+            row.addView(spacer(6));
+            row.addView(ui.muted(trimNumber(qty) + " " + unitName + " × " + MONEY.format(price) + " đ"));
+            row.addView(spacer(6));
+            TextView amount = text(MONEY.format(lineTotal) + " đ", 18, true);
+            amount.setTextColor(AppUi.GREEN);
+            row.addView(amount);
             box.addView(row);
         }
     }
@@ -707,8 +693,7 @@ public class MainActivity extends Activity {
         JSONArray inventory = LocalStore.asArray(store.getCache("inventory"));
         JSONArray purchaseDefaults = LocalStore.asArray(store.getCache("purchase_defaults"));
 
-        LinearLayout form = vertical();
-        form.setPadding(dp(16), dp(4), dp(16), dp(8));
+        LinearLayout form = ui.page();
         AutoCompleteTextView itemInput = new AutoCompleteTextView(this);
         itemInput.setSingleLine(true);
         itemInput.setHint("Gõ tên hàng hóa...");
@@ -726,26 +711,25 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_dropdown_item_1line,
                 itemNames));
         itemInput.setOnClickListener(v -> itemInput.showDropDown());
-        form.addView(text("Hàng hóa", 13, true));
-        form.addView(itemInput);
+        ui.field(form, "Tên hàng hóa", itemInput);
 
-        TextView info = text("", 12, false);
-        info.setTextColor(Color.DKGRAY);
-        form.addView(info);
+        TextView info = ui.muted("");
+        LinearLayout priceInfo = card();
+        priceInfo.addView(info);
+        form.addView(priceInfo);
 
         Spinner unitSpinner = new Spinner(this);
-        form.addView(text("Đơn vị nhập", 13, true));
-        form.addView(unitSpinner);
+        ui.field(form, "Đơn vị nhập", unitSpinner);
 
         EditText qty = new EditText(this);
-        qty.setHint("Số lượng");
+        qty.setHint("Ví dụ: 2,5");
         qty.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        form.addView(qty);
+        ui.field(form, "Số lượng", qty);
 
         EditText price = new EditText(this);
-        price.setHint("Đơn giá");
+        price.setHint("Nhập đơn giá");
         price.setInputType(InputType.TYPE_CLASS_NUMBER);
-        form.addView(price);
+        ui.field(form, "Đơn giá (đ)", price);
 
         final List<Integer> unitIds = new ArrayList<>();
         final JSONObject[] selectedItem = new JSONObject[]{null};
@@ -862,11 +846,10 @@ public class MainActivity extends Activity {
 
         refreshItem.run();
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Thêm hàng hóa")
-                .setView(form)
+        AlertDialog dialog = ui.dialog("Thêm hàng hóa")
+                .setView(ui.scroll(form))
                 .setNegativeButton("Hủy", null)
-                .setPositiveButton("Thêm", null)
+                .setPositiveButton("Thêm vào phiếu", null)
                 .create();
 
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -900,6 +883,7 @@ public class MainActivity extends Activity {
             }
         }));
         dialog.show();
+        ui.styleDialog(dialog);
     }
 
     private Long suggestedPurchasePrice(

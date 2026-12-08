@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oc_background">#F5F7F6</color>
+    <color name="oc_surface">#FFFFFF</color>
+    <color name="oc_text">#18352B</color>
+    <color name="oc_muted">#5C7168</color>
+    <color name="oc_green">#126B50</color>
+    <color name="oc_green_soft">#E7F3EC</color>
+    <color name="oc_border">#DDE7E1</color>
+    <color name="oc_warning">#9A5B10</color>
+    <color name="oc_warning_soft">#FFF3DE</color>
+    <color name="oc_error">#B42318</color>
+    <color name="oc_error_soft">#FFF0EE</color>
+</resources>
