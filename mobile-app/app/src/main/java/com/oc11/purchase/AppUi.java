@@ -236,6 +236,11 @@ public final class AppUi {
             private View choiceView(int position, View convertView, ViewGroup parent, boolean dropdown) {
                 TextView view = convertView instanceof TextView
                         ? (TextView) convertView : text("", 16, false);
+                // A row can be rebound between the selected view and a popup. Restore
+                // its accessibility node and let the current ListView install its own
+                // item delegate instead of retaining one from an earlier popup.
+                view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                view.setAccessibilityDelegate(null);
                 view.setText(getItem(position));
                 view.setTextSize(16);
                 view.setTextColor(TEXT);
