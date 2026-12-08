@@ -351,10 +351,8 @@ def receipt_flow():
     popup = find(cls="ListView")
     assert popup.get("focused") == "true", "Unit popup must own keyboard focus"
     snapshot("04b-selected-unit-popup-360dp")
-    # Select the already selected row through Android's native keyboard path.
-    # UIAutomator can omit that row from a dropdown dump even while it is visible.
-    shell("input keyevent 66")  # KEYCODE_ENTER
-    time.sleep(0.35)
+    # The native checked row stays accessible when selecting the same unit again.
+    tap("kg", last=True)
     find("Thêm hàng hóa", cls="TextView")
     assert field("Đơn giá (đ)").get("text") == "175000", "Same-unit callback overwrote manual price"
     tap("Thêm vào phiếu", cls="Button")
@@ -438,7 +436,8 @@ def stocktake_flow():
     replace(field("Số thực tế (kg)"), "0")
     hide_keyboard()
     tap("Lưu thay đổi phiếu kiểm", cls="Button")
-    find("Nhập hàng", cls="TextView")
+    # Returning from an edited stocktake preserves the home's scroll position.
+    find("Nhập hàng", cls="TextView", scroll=True)
     rows = payloads("stocktakes")
     assert len(rows) == 1 and rows[0][0] == record_id
     saved = rows[0][1]
