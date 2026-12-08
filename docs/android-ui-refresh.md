@@ -55,6 +55,19 @@ vào app. Ảnh đi kèm cây accessibility, kết quả từng kịch bản và
 Thanh toán vẫn giữ cách khóa lựa chọn đang chọn như trước. `state_selected` chỉ
 đổi hình thức của lựa chọn đó để phân biệt với nút bị vô hiệu hóa thông thường.
 
+## Icon ứng dụng
+
+Biểu tượng mới là vỏ ốc / hình xoắn ốc xanh trầm, với hai nét râu ngắn gợi số 11.
+Khi hiển thị trên launcher, mark có nền xanh mint `#E7F3EC`, cùng bảng màu giao diện.
+
+- Ảnh gốc được tạo bằng **imagegen tích hợp**, giữ nguyên PNG có alpha, không hậu kỳ.
+- Asset: `mobile-app/app/src/main/res/drawable-nodpi/ic_launcher_mark.png`.
+- Android 24–25 dùng tile legacy; Android 26+ dùng adaptive icon; Android 33+ có
+  lớp monochrome dùng lại alpha của mark.
+- Foreground adaptive có khoảng lùi 20% mỗi cạnh. Vùng nét nhìn rõ nằm trong vùng
+  an toàn 66dp; các biến thể chỉ thay cách hiển thị icon, không đổi Activity hay nghiệp vụ.
+- [Prompt tạo icon](android-icon-prompt.md).
+
 ## Các hành vi được giữ nguyên
 
 - `ApiClient.java`, `LocalStore.java`, schema DB và preference keys không thay đổi.
