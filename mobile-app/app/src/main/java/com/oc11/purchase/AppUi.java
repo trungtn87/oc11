@@ -25,7 +25,6 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.AbsListView;
 import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
 import android.widget.Button;
@@ -225,23 +224,18 @@ public final class AppUi {
         return new ArrayAdapter<String>(activity, android.R.layout.simple_spinner_dropdown_item, items) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
-                return choiceView(position, convertView, parent, !(parent instanceof Spinner));
+                return styleChoice(super.getView(position, convertView, parent), !(parent instanceof Spinner));
             }
 
             @Override
             public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                return choiceView(position, convertView, parent, true);
+                return styleChoice(super.getDropDownView(position, convertView, parent), true);
             }
 
-            private View choiceView(int position, View convertView, ViewGroup parent, boolean dropdown) {
-                TextView view = convertView instanceof TextView
-                        ? (TextView) convertView : text("", 16, false);
-                // A row can be rebound between the selected view and a popup. Restore
-                // its accessibility node and let the current ListView install its own
-                // item delegate instead of retaining one from an earlier popup.
-                view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                view.setAccessibilityDelegate(null);
-                view.setText(getItem(position));
+            private View styleChoice(View nativeRow, boolean dropdown) {
+                // Preserve the native CheckedTextView, checked/accessibility semantics,
+                // binding and LayoutParams supplied by ArrayAdapter's inflater.
+                TextView view = (TextView) nativeRow;
                 view.setTextSize(16);
                 view.setTextColor(TEXT);
                 view.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
@@ -255,11 +249,12 @@ public final class AppUi {
                 view.setPaddingRelative(horizontalPadding, dp(8), horizontalPadding, dp(8));
                 view.setMinHeight(dp(48));
                 view.setMinimumHeight(dp(48));
-                // Spinner and popup ListView require different LayoutParams classes.
-                // Always create the destination parent's type, even for a recycled view.
-                view.setLayoutParams(parent instanceof AbsListView
-                        ? new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams params = view.getLayoutParams();
+                if (params != null && params.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    // The native row has a fixed height; let long labels and larger fonts grow.
+                    params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    view.setLayoutParams(params);
+                }
                 return view;
             }
         };

@@ -345,8 +345,17 @@ def receipt_flow():
     snapshot("04-add-line-keyboard-360dp")
     find("Thêm vào phiếu", cls="Button")
     hide_keyboard()
-    tap_node(field("Đơn vị nhập", "Spinner"))
-    tap("kg", last=True)
+    unit = field("Đơn vị nhập", "Spinner")
+    assert matching(unit, text="kg", cls="TextView"), "Expected kg before reselecting the current unit"
+    tap_node(unit)
+    popup = find(cls="ListView")
+    assert popup.get("focused") == "true", "Unit popup must own keyboard focus"
+    snapshot("04b-selected-unit-popup-360dp")
+    # Select the already selected row through Android's native keyboard path.
+    # UIAutomator can omit that row from a dropdown dump even while it is visible.
+    shell("input keyevent 66")  # KEYCODE_ENTER
+    time.sleep(0.35)
+    find("Thêm hàng hóa", cls="TextView")
     assert field("Đơn giá (đ)").get("text") == "175000", "Same-unit callback overwrote manual price"
     tap("Thêm vào phiếu", cls="Button")
     find("Tạo phiếu nhập")
@@ -512,10 +521,59 @@ def main():
         launch()
         header_is_reachable()
         snapshot("01-home-360dp")
-        receipt_flow()
-        stocktake_flow()
-        narrow_screens()
-        assert not REQUESTS, f"Unexpected API requests during offline UI actions: {REQUESTS}"
+        failures = {}
+        scenario_results = {}
+
+        def run_scenario(name, scenario):
+            print(f"Scenario: {name}", flush=True)
+            try:
+                # Each scenario starts independently of the previous dialog or IME.
+                launch()
+                scenario()
+                scenario_results[name] = {"status": "PASS"}
+                print(f"Scenario PASS: {name}", flush=True)
+            except Exception:
+                failure = traceback.format_exc()
+                failures[name] = failure
+                scenario_results[name] = {"status": "FAIL", "details": f"failure-{name}.txt"}
+                (OUTPUT / f"failure-{name}.txt").write_text(failure)
+                print(f"Scenario FAIL: {name}\n{failure}", flush=True)
+                try:
+                    snapshot(f"failure-{name}")
+                except Exception:
+                    (OUTPUT / f"failure-{name}-snapshot.txt").write_text(traceback.format_exc())
+            finally:
+                for suffix, capture in (
+                    ("logcat", lambda: adb("logcat", "-d", "-v", "threadtime")),
+                    ("window", lambda: shell("dumpsys window windows")),
+                ):
+                    try:
+                        (OUTPUT / f"{name}-{suffix}.txt").write_text(capture())
+                    except Exception:
+                        (OUTPUT / f"{name}-{suffix}-error.txt").write_text(traceback.format_exc())
+
+        run_scenario("receipt", receipt_flow)
+        run_scenario("stocktake", stocktake_flow)
+        try:
+            has_stocktake = bool(payloads("stocktakes"))
+        except Exception:
+            has_stocktake = False
+            failures["narrow-precondition"] = traceback.format_exc()
+            (OUTPUT / "failure-narrow-precondition.txt").write_text(failures["narrow-precondition"])
+        if has_stocktake:
+            run_scenario("narrow", narrow_screens)
+        else:
+            reason = "No saved stocktake exists for the narrow-screen edit scenario"
+            scenario_results["narrow"] = {"status": "SKIPPED", "reason": reason}
+            failures.setdefault("narrow-precondition", reason)
+            print(f"Scenario SKIPPED: narrow — {reason}", flush=True)
+        if REQUESTS:
+            failures["offline-network"] = f"Unexpected API requests during offline UI actions: {REQUESTS}"
+        (OUTPUT / "scenario-results.json").write_text(json.dumps(scenario_results, indent=2))
+        if failures:
+            summary = "FAIL: native Android UI smoke scenarios: " + ", ".join(failures)
+            (OUTPUT / "result.txt").write_text(summary + "\n")
+            raise AssertionError(summary)
         (OUTPUT / "result.txt").write_text(
             "PASS: native Android 15 UI smoke at 360dp and 320dp/font 1.3.\n"
             "Validated receipt BANK/fund 1, unit prices/manual edit, validation retention,\n"
