@@ -21,6 +21,18 @@ quỹ thanh toán và cơ chế chỉ đồng bộ khi người dùng bấm nút
 | Xác nhận / báo lỗi | Theme dialog chung; nút xóa dùng màu lỗi; nội dung dài có thể cuộn |
 | Rỗng / chờ / đã đồng bộ / lỗi | Cùng hệ màu và cách trình bày; luôn có nhãn chữ, không chỉ dựa vào màu |
 
+## Ảnh chụp giao diện
+
+Ảnh chụp trực tiếp từ APK trên giả lập Android nằm trong artifact
+**OC11-Android-UI-Smoke** của workflow **Build Android APK** ở
+[PR #40](https://github.com/trungtn87/oc11/pull/40/checks).
+Bộ ảnh bao gồm trang nhập hàng, kết nối, tạo phiếu, thêm hàng, kiểm kho,
+xác nhận và báo lỗi ở 360dp, cùng các form 320dp / cỡ chữ 130%.
+
+Tên hàng, số tiền và địa chỉ máy tính trong ảnh là dữ liệu QA được tạo bởi
+`mobile-app/tools/ui_smoke.py`, không phải dữ liệu tại quán và không được đóng gói
+vào app. Ảnh đi kèm cây accessibility, kết quả từng kịch bản và payload đã lưu.
+
 ## Hệ thống giao diện
 
 `AppUi.java` cung cấp các thành phần trình bày dùng chung cho hai Activity.
