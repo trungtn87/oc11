@@ -69,6 +69,20 @@ nhãn nút. `saveStocktake` chỉ đổi lớp trình bày dialog lỗi.
 Build APK dùng workflow **Build Android APK** có sẵn: Java 17, Gradle 8.9,
 Android SDK 35, `gradle :app:assembleDebug`. Kết quả từng lần chạy nằm trong PR.
 
+Job **Android UI smoke (API 35)** dùng chính APK vừa build trên giả lập Android 15.
+Script `mobile-app/tools/ui_smoke.py` chỉ chấp nhận emulator, dùng dữ liệu QA riêng
+trong sandbox của app và không được bấm Đồng bộ. Bài kiểm tra bao gồm:
+
+- Mở trang chính, cấu hình, tạo phiếu, thêm hàng và kiểm kho; chụp ảnh native cùng
+  cây accessibility để kiểm tra bố cục ở 360dp và 320dp / cỡ chữ 130%.
+- Giữ form mở khi dữ liệu chưa hợp lệ; chọn đơn vị và giá gợi ý; giữ giá sửa tay.
+- Đối chiếu payload phiếu nhập đã lưu với BANK / ID 1, số lượng và giá đã nhập.
+- Kiểm số 0 khác bỏ trống, dialog lỗi số âm, xác nhận mốc tồn mới và payload phiếu kiểm.
+- Xác nhận bàn phím đang mở ở các ảnh kiểm tra IME và không phát sinh request API.
+
+Ảnh chụp và kết quả nằm trong artifact **OC11-Android-UI-Smoke** của workflow.
+Dữ liệu QA chỉ tồn tại trong công cụ kiểm tra, không được đóng gói vào APK.
+
 Các bước nghiệm thu trên thiết bị:
 
 1. Mở trang chính ở màn hình hẹp và cỡ chữ lớn; kiểm tra tiêu đề, nút Kết nối,

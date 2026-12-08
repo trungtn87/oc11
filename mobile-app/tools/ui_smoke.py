@@ -164,8 +164,13 @@ def replace(node, value):
 
 def keyboard_visible():
     details = shell("dumpsys input_method")
-    return bool(re.search(
-        r"(?:mInputShown|isInputViewShown|mIsInputViewShown)\s*=\s*true\b", details))
+    # InputMethodManager owns visibility. The IME service can still report
+    # mIsInputViewShown=true after its window is hidden; using that stale flag
+    # would send another BACK and dismiss the app's current dialog.
+    state = re.search(r"(?:^|\s)mInputShown\s*=\s*(true|false)\b", details)
+    if state is None:
+        raise AssertionError("Cannot determine keyboard visibility: mInputShown is missing")
+    return state.group(1) == "true"
 
 
 def hide_keyboard():
@@ -173,7 +178,13 @@ def hide_keyboard():
         if not keyboard_visible():
             return
         shell("input keyevent 4")
-        time.sleep(0.3)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if not keyboard_visible():
+                return
+            time.sleep(0.15)
+    if keyboard_visible():
+        raise AssertionError("Software keyboard stayed visible after three BACK attempts")
 
 
 def snapshot(name):
@@ -316,6 +327,7 @@ def receipt_flow():
     if suggestions:
         tap_node(suggestions[-1])
     hide_keyboard()
+    find("Thêm hàng hóa", cls="TextView")  # hiding the IME must not dismiss the dialog
     assert field("Đơn giá (đ)").get("text") == "150000", "Default kg price not applied"
     tap_node(field("Đơn vị nhập", "Spinner"))
     tap("tui 500 g", last=True)

@@ -11,7 +11,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -114,7 +113,7 @@ public class MainActivity extends Activity {
         root.addView(header);
         root.addView(spacer(6));
         root.addView(ui.muted("Làm việc offline · Đồng bộ khi bạn bấm"));
-        root.addView(spacer(24));
+        root.addView(spacer(16));
 
         LinearLayout quickActions = ui.row();
         Button addButton = ui.button("+  Tạo phiếu nhập", AppUi.BUTTON_PRIMARY);
@@ -129,7 +128,7 @@ public class MainActivity extends Activity {
         stockActionLp.setMargins(dp(10), 0, 0, 0);
         quickActions.addView(stocktakeButton, stockActionLp);
         root.addView(quickActions);
-        root.addView(spacer(20));
+        root.addView(spacer(16));
 
         LinearLayout status = card();
         status.addView(ui.badge("Lưu trên điện thoại", AppUi.GREEN, AppUi.GREEN_SOFT));
@@ -148,17 +147,13 @@ public class MainActivity extends Activity {
         status.addView(syncButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(status);
-        root.addView(spacer(12));
-        root.addView(text("Phiếu nhập", 20, true));
         root.addView(spacer(4));
-        root.addView(ui.muted("Các phiếu đã lưu trên điện thoại"));
+        root.addView(text("Phiếu nhập", 20, true));
         root.addView(spacer(12));
         receiptList = vertical();
         root.addView(receiptList);
         root.addView(spacer(20));
         root.addView(text("Phiếu kiểm kho", 20, true));
-        root.addView(spacer(4));
-        root.addView(ui.muted("Theo dõi các lần kiểm đã lưu"));
         root.addView(spacer(12));
         stocktakeList = vertical();
         root.addView(stocktakeList);
@@ -191,15 +186,22 @@ public class MainActivity extends Activity {
                 LinearLayout c = card();
                 String supplier = supplierName(p.optInt("supplier_id"));
                 long total = totalOf(p);
-                c.addView(text(supplier, 17, true));
-                c.addView(spacer(6));
-                TextView amount = text(MONEY.format(total) + " đ", 22, true);
+                LinearLayout receiptHeader = ui.row();
+                receiptHeader.setGravity(Gravity.TOP);
+                receiptHeader.addView(text(supplier, 16, true), new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView amount = text(MONEY.format(total) + " đ", 18, true);
                 amount.setTextColor(AppUi.GREEN);
-                c.addView(amount);
+                amount.setGravity(Gravity.END);
+                LinearLayout.LayoutParams amountLp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                amountLp.setMargins(dp(8), 0, 0, 0);
+                receiptHeader.addView(amount, amountLp);
+                c.addView(receiptHeader);
                 c.addView(spacer(8));
-                c.addView(ui.muted(formatReceiptTime(p.optString("receipt_time"))));
-                if (row.serverCode != null) c.addView(ui.muted("Mã phiếu: " + row.serverCode));
-                c.addView(spacer(10));
+                c.addView(ui.muted(formatReceiptTime(p.optString("receipt_time")) +
+                        (row.serverCode == null ? "" : " · " + row.serverCode)));
+                c.addView(spacer(8));
                 c.addView(syncBadge(row.synced, row.error));
                 if (row.error != null) {
                     c.addView(spacer(8));
@@ -256,8 +258,8 @@ public class MainActivity extends Activity {
                 LinearLayout c = card();
                 c.addView(text("Kiểm kho · " + counted + " mặt hàng", 17, true));
                 c.addView(spacer(8));
-                c.addView(ui.muted(formatReceiptTime(row.createdAt)));
-                if (row.serverCode != null) c.addView(ui.muted("Mã phiếu: " + row.serverCode));
+                c.addView(ui.muted(formatReceiptTime(row.createdAt) +
+                        (row.serverCode == null ? "" : " · " + row.serverCode)));
                 c.addView(spacer(10));
                 c.addView(syncBadge(row.synced, row.error));
                 if (row.error != null) {
@@ -448,14 +450,9 @@ public class MainActivity extends Activity {
         }
 
         LinearLayout form = ui.page();
-        form.addView(ui.badge(editing == null ? "Phiếu nhập mới" : "Phiếu chưa đồng bộ",
-                AppUi.GREEN, AppUi.GREEN_SOFT));
-        form.addView(spacer(12));
-        form.addView(ui.muted("Lưu trên điện thoại. Bạn có thể đồng bộ với máy tính sau."));
-        form.addView(spacer(20));
+        form.addView(ui.muted("Phiếu lưu trên điện thoại. Đồng bộ sau khi nhập xong."));
+        form.addView(spacer(16));
         LinearLayout purchaseInfo = card();
-        purchaseInfo.addView(text("Thông tin phiếu", 18, true));
-        purchaseInfo.addView(spacer(16));
         Spinner supplierSpinner = new Spinner(this);
         List<String> supplierNames = new ArrayList<>();
         List<Integer> supplierIds = new ArrayList<>();
@@ -465,10 +462,7 @@ public class MainActivity extends Activity {
             supplierNames.add(s.optString("name"));
             supplierIds.add(s.optInt("id"));
         }
-        supplierSpinner.setAdapter(new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                supplierNames));
+        supplierSpinner.setAdapter(ui.choices(supplierNames));
         ui.field(purchaseInfo, "Nhà cung cấp", supplierSpinner);
         purchaseInfo.addView(ui.label("Thanh toán"));
         purchaseInfo.addView(spacer(8));
@@ -495,8 +489,8 @@ public class MainActivity extends Activity {
             bankButton.setEnabled(cash);
             cashButton.setSelected(cash);
             bankButton.setSelected(!cash);
-            cashButton.setText(cash ? "✓ Tiền mặt\nĐi chợ" : "Tiền mặt\nĐi chợ");
-            bankButton.setText(!cash ? "✓ Chuyển khoản\nBIDV" : "Chuyển khoản\nBIDV");
+            cashButton.setText(cash ? "Tiền mặt\n✓ Đi chợ" : "Tiền mặt\nĐi chợ");
+            bankButton.setText(!cash ? "Chuyển khoản\n✓ BIDV" : "Chuyển khoản\nBIDV");
         };
         cashButton.setOnClickListener(v -> {
             paymentType[0] = "CASH";
@@ -539,11 +533,12 @@ public class MainActivity extends Activity {
         form.addView(spacer(12));
 
         LinearLayout linesBox = vertical();
-        form.addView(linesBox);
 
         Button addLine = button("+ Thêm hàng hóa");
         form.addView(addLine, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        form.addView(spacer(12));
+        form.addView(linesBox);
         form.addView(spacer(20));
 
         LinearLayout totalRow = card();
@@ -647,7 +642,7 @@ public class MainActivity extends Activity {
     private void renderLines(LinearLayout box, JSONArray lines, JSONArray items, Runnable afterChange) {
         box.removeAllViews();
         if (lines.length() == 0) {
-            box.addView(ui.emptyState("Chưa có hàng hóa", "Thêm mặt hàng, số lượng và đơn giá bên dưới."));
+            box.addView(ui.muted("Chưa có hàng hóa. Thêm mặt hàng để ghi số lượng và đơn giá."));
         }
         for (int i = 0; i < lines.length(); i++) {
             JSONObject line = lines.optJSONObject(i);
@@ -706,10 +701,7 @@ public class MainActivity extends Activity {
             activeItems.add(it);
             itemNames.add(it.optString("name"));
         }
-        itemInput.setAdapter(new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_dropdown_item_1line,
-                itemNames));
+        itemInput.setAdapter(ui.choices(itemNames));
         itemInput.setOnClickListener(v -> itemInput.showDropDown());
         ui.field(form, "Tên hàng hóa", itemInput);
 
@@ -742,10 +734,7 @@ public class MainActivity extends Activity {
             JSONObject item = selectedItem[0];
             unitIds.clear();
             if (item == null) {
-                unitSpinner.setAdapter(new ArrayAdapter<>(
-                        this,
-                        android.R.layout.simple_spinner_dropdown_item,
-                        new ArrayList<String>()));
+                unitSpinner.setAdapter(ui.choices(new ArrayList<String>()));
                 info.setText("Gõ tên hàng hóa rồi chọn trong danh sách.");
                 appliedItemId[0] = -1;
                 appliedUnitId[0] = -1;
@@ -763,10 +752,7 @@ public class MainActivity extends Activity {
                     unitNames.add(c.optString("unit_name"));
                 }
             }
-            unitSpinner.setAdapter(new ArrayAdapter<>(
-                    this,
-                    android.R.layout.simple_spinner_dropdown_item,
-                    unitNames));
+            unitSpinner.setAdapter(ui.choices(unitNames));
 
             int preferredUnitId = item.optInt("default_unit_id", -1);
             int idx = unitIds.indexOf(preferredUnitId);

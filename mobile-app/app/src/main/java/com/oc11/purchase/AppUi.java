@@ -25,6 +25,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.AbsListView;
+import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -33,6 +35,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+
+import java.util.List;
 
 /** Shared presentation only. Business rules, values and listeners stay in each screen. */
 public final class AppUi {
@@ -214,6 +218,46 @@ public final class AppUi {
         view.setPaddingRelative(dp(14), dp(8), dp(40), dp(8));
         view.setMinimumHeight(dp(52));
         view.setPopupBackgroundDrawable(shape(SURFACE, 12, BORDER, 1));
+    }
+
+    /** Keeps ArrayAdapter's data, filtering and positions; only its row presentation changes. */
+    public ArrayAdapter<String> choices(List<String> items) {
+        return new ArrayAdapter<String>(activity, android.R.layout.simple_spinner_dropdown_item, items) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                return choiceView(position, convertView, parent, !(parent instanceof Spinner));
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                return choiceView(position, convertView, parent, true);
+            }
+
+            private View choiceView(int position, View convertView, ViewGroup parent, boolean dropdown) {
+                TextView view = convertView instanceof TextView
+                        ? (TextView) convertView : text("", 16, false);
+                view.setText(getItem(position));
+                view.setTextSize(16);
+                view.setTextColor(TEXT);
+                view.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                view.setIncludeFontPadding(true);
+                view.setLineSpacing(dp(2), 1f);
+                view.setSingleLine(false);
+                view.setMaxLines(Integer.MAX_VALUE);
+                view.setEllipsize(null);
+                view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                int horizontalPadding = dropdown ? dp(14) : 0;
+                view.setPaddingRelative(horizontalPadding, dp(8), horizontalPadding, dp(8));
+                view.setMinHeight(dp(48));
+                view.setMinimumHeight(dp(48));
+                // Spinner and popup ListView require different LayoutParams classes.
+                // Always create the destination parent's type, even for a recycled view.
+                view.setLayoutParams(parent instanceof AbsListView
+                        ? new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                return view;
+            }
+        };
     }
 
     public void field(LinearLayout parent, String title, View input) {
