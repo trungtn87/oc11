@@ -996,6 +996,41 @@
 .pos-invoice-draft-notice {
   padding: 12px; background: #edf7ff; border-radius: 7px; color: #116094;
 }
+.pos-estimate-options { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.pos-estimate-options > label { font-weight: 600; }
+.pos-payment-qr {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  margin: 4px 0; padding: 14px; border: 1px solid #c4dae5; border-radius: 10px;
+  background: #f7fbfd;
+}
+.pos-payment-qr-heading { display: flex; flex-direction: column; gap: 4px; }
+.pos-payment-qr-heading strong { font-size: 17px; }
+.pos-payment-qr-heading span, .pos-payment-qr-help { color: #526371; font-size: 13px; }
+.pos-payment-qr-code { display: flex; justify-content: center; min-width: 0; }
+.pos-payment-qr-code .ant-qrcode {
+  width: min(240px, 100%) !important; height: auto !important; aspect-ratio: 1;
+  flex: none; border-radius: 0; box-sizing: border-box;
+}
+.pos-payment-qr-code .ant-qrcode svg { width: 100%; height: auto; }
+.pos-payment-qr-details { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.pos-payment-qr-details > div { display: grid; grid-template-columns: 105px minmax(0, 1fr); gap: 8px; }
+.pos-payment-qr-details dt { color: #526371; }
+.pos-payment-qr-details dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.pos-payment-qr-amount { color: #076e55; font-size: 19px; }
+.pos-payment-qr-print.ant-btn { min-height: 42px; height: auto; white-space: normal; }
+.pos-payment-qr-loading { display: flex; align-items: center; gap: 10px; padding: 16px 0; }
+.pos-payment-qr-message, .pos-payment-qr-error, .pos-payment-qr-success {
+  margin: 0; padding: 10px 12px; border-radius: 7px; overflow-wrap: anywhere;
+}
+.pos-payment-qr-message { color: #526371; background: #f1f5f8; }
+.pos-payment-qr-error { color: #8f311e; background: #fff3ed; }
+.pos-payment-qr-success { color: #096044; background: #eaf8f1; }
+.pos-payment-qr-error p { margin: 0 0 8px; }
+.pos-payment-qr-help { margin: 0; line-height: 1.5; }
+@media (max-width: 420px) {
+  .pos-payment-qr { padding: 10px; }
+  .pos-payment-qr-details > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 .pos-cancel-form { display: flex; flex-direction: column; gap: 10px; }
 .pos-cancel-form label { font-weight: 600; }
 .pos-warning { color: #b54800; }

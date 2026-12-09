@@ -84,11 +84,18 @@ export type InventoryItemInput = {
 
 export type FundAccountType = "CASH" | "BANK";
 
+export type PaymentBank = {
+  bin: string;
+  short_name: string;
+  name: string;
+};
+
 export type FundAccount = {
   id: number;
   name: string;
   type: FundAccountType;
   bank_name: string | null;
+  bank_bin: string | null;
   account_number: string | null;
   account_name: string | null;
   current_balance: number;
@@ -746,6 +753,28 @@ export type PosPrintResult = {
   print_status: "PRINTED" | "FAILED";
   error_message: string | null;
   printer_results: PrintDestinationResult[];
+};
+
+export type PaymentQrInput = {
+  fund_account_id: number;
+  expected_total_amount: number;
+};
+
+export type PaymentQrPrintInput = PaymentQrInput & {
+  expected_qr_payload: string;
+};
+
+export type PaymentQr = {
+  order_id: number;
+  order_code: string;
+  fund_account_id: number;
+  bank_bin: string;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  amount: number;
+  transfer_content: string;
+  qr_payload: string;
 };
 
 export type KitchenSendResult = Omit<PosPrintResult, "print_status"> & {
