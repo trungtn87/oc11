@@ -135,7 +135,7 @@ test("a late QR cannot replace the selected account; incomplete accounts cannot 
   await dialog.getByRole("checkbox").check();
   await expect.poll(() => state.previews.length).toBeGreaterThan(0);
   await expect(dialog.getByRole("button", { name: "In tạm tính có QR" })).toHaveCount(0);
-  await dialog.locator("#pos-estimate-bank").click();
+  await dialog.locator(".ant-select-selector").click();
   await page.locator(".ant-select-item-option").filter({ hasText: "ACB nhận tiền" }).click();
   await expect(dialog.locator(".pos-payment-qr-details")).toContainText("ACB");
   release();
@@ -145,7 +145,7 @@ test("a late QR cannot replace the selected account; incomplete accounts cannot 
   await expect.poll(() => state.prints.length).toBe(1);
   expect(state.prints[0].body?.fund_account_id).toBe(3);
 
-  await dialog.locator("#pos-estimate-bank").click();
+  await dialog.locator(".ant-select-selector").click();
   await page.locator(".ant-select-item-option").filter({ hasText: "Tài khoản thiếu cấu hình" }).click();
   await expect(dialog.getByRole("alert")).toContainText("Cấu hình ngân hàng");
   await expect(dialog.getByRole("button", { name: "In tạm tính có QR" })).toHaveCount(0);
@@ -155,7 +155,7 @@ test("a late QR cannot replace the selected account; incomplete accounts cannot 
 test("reload picks up a changed invoice; only explicit confirmation records received money", async ({ page }) => {
   const state = await mockPos(page);
   await openCheckout(page);
-  await page.getByRole("button", { name: "Thanh toán", exact: true }).click();
+  await page.locator(".pos-checkout-actions").getByRole("button", { name: "Thanh toán", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Thanh toán · BH000001" });
   await dialog.getByRole("button", { name: /Chuyển khoản/ }).click();
   const panel = dialog.locator(".pos-payment-qr");
