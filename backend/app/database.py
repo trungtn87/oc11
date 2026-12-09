@@ -118,6 +118,7 @@ def init_db() -> None:
                 type TEXT NOT NULL
                     CHECK (type IN ('CASH', 'BANK')),
                 bank_name TEXT,
+                bank_bin TEXT,
                 account_number TEXT,
                 account_name TEXT,
                 current_balance INTEGER NOT NULL DEFAULT 0,
@@ -131,7 +132,7 @@ def init_db() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(fund_accounts)").fetchall()
         }
-        for column_name in ("bank_name", "account_number", "account_name"):
+        for column_name in ("bank_name", "bank_bin", "account_number", "account_name"):
             if column_name not in fund_columns:
                 connection.execute(
                     f"ALTER TABLE fund_accounts ADD COLUMN {column_name} TEXT"

@@ -42,3 +42,21 @@ jobs:
       - name: Build manager web
         working-directory: manager-web
         run: npm run build
+
+      - name: Install browser for payment QR UI checks
+        working-directory: manager-web
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify optional QR on provisional bills
+        working-directory: manager-web
+        run: npm run test:payment-qr
+
+      - name: Upload payment QR UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payment-qr-ui
+          path: |
+            manager-web/test-results/
+            manager-web/playwright-report/
+          retention-days: 14

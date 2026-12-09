@@ -1,0 +1,136 @@
+{
+  "accounts": [
+    {
+      "name": "MB nhận tiền",
+      "type": "BANK",
+      "bank_name": "MBBank",
+      "bank_bin": "970422",
+      "account_number": "00123456789",
+      "account_name": "OC11 TEST",
+      "note": null,
+      "is_active": true,
+      "is_default": true,
+      "id": 2,
+      "current_balance": 0,
+      "can_delete": true
+    },
+    {
+      "name": "ACB nhận tiền",
+      "type": "BANK",
+      "bank_name": "ACB",
+      "bank_bin": "970416",
+      "account_number": "123456789",
+      "account_name": "OC11 TEST",
+      "note": null,
+      "is_active": true,
+      "is_default": false,
+      "id": 3,
+      "current_balance": 0,
+      "can_delete": true
+    },
+    {
+      "name": "Tài khoản thiếu cấu hình",
+      "type": "BANK",
+      "bank_name": null,
+      "bank_bin": null,
+      "account_number": null,
+      "account_name": "OC11 TEST",
+      "note": null,
+      "is_active": true,
+      "is_default": false,
+      "id": 4,
+      "current_balance": 0,
+      "can_delete": true
+    }
+  ],
+  "table": {
+    "area_id": 1,
+    "name": "Bàn QR Test",
+    "seats": 4,
+    "display_order": 0,
+    "pos_x": 0.0,
+    "pos_y": 0.0,
+    "is_active": true,
+    "id": 1,
+    "area_name": "Tầng 1",
+    "open_order_id": 1,
+    "open_order_code": "BH000001",
+    "open_order_total": 173000,
+    "open_order_time": "2026-12-09T07:53:30.897870",
+    "guest_count": 0
+  },
+  "order": {
+    "id": 1,
+    "order_code": "BH000001",
+    "order_time": "2026-12-09T07:53:30.897870",
+    "status": "OPEN",
+    "order_type": "DINE_IN",
+    "table_id": 1,
+    "table_name": "Bàn QR Test",
+    "area_id": 1,
+    "area_name": "Tầng 1",
+    "guest_count": 0,
+    "kitchen_sent_at": null,
+    "customer_id": null,
+    "customer_name": null,
+    "fund_account_id": null,
+    "fund_account_name": null,
+    "fund_account_type": null,
+    "settlement_status": "DEBT",
+    "einvoice_requested": false,
+    "total_amount": 173000,
+    "surcharge_total": 13000,
+    "actual_received_amount": null,
+    "payment_reference_code": null,
+    "paid_at": null,
+    "note": null,
+    "void_reason": null,
+    "voided_at": null,
+    "created_at": "2026-12-09 07:53:30",
+    "updated_at": "2026-12-09 07:53:30",
+    "stock_deducted": true,
+    "has_einvoice": false,
+    "einvoice_issued_at": null,
+    "can_edit": true,
+    "can_delete": true,
+    "items": [
+      {
+        "id": 1,
+        "menu_item_id": 1,
+        "menu_item_option_id": null,
+        "item_name_snapshot": "Ốc luộc",
+        "option_name_snapshot": null,
+        "unit_name_snapshot": "đĩa",
+        "quantity": 2.0,
+        "unit_price": 80000,
+        "line_total": 160000,
+        "surcharge_total": 5000,
+        "total_with_surcharges": 165000,
+        "unit_cost_snapshot": null,
+        "cost_total_snapshot": null,
+        "note": null,
+        "print_to_kitchen": true,
+        "surcharges": [
+          {
+            "id": 1,
+            "name": "Thêm sốt",
+            "amount": 5000
+          }
+        ]
+      }
+    ],
+    "surcharges": [
+      {
+        "id": 1,
+        "name": "Dịch vụ",
+        "amount": 8000
+      }
+    ]
+  },
+  "qr_payloads": {
+    "2:173000": "00020101021238550010A000000727012500069704220111001234567890208QRIBFTTA530370454061730005802VN62170813OC11 BH0000016304D925",
+    "2:181000": "00020101021238550010A000000727012500069704220111001234567890208QRIBFTTA530370454061810005802VN62170813OC11 BH000001630493A1",
+    "3:173000": "00020101021238530010A0000007270123000697041601091234567890208QRIBFTTA530370454061730005802VN62170813OC11 BH0000016304CD0C",
+    "3:181000": "00020101021238530010A0000007270123000697041601091234567890208QRIBFTTA530370454061810005802VN62170813OC11 BH00000163048788"
+  }
+}

@@ -13,6 +13,9 @@ backend/data/
 # Node
 manager-web/node_modules/
 manager-web/dist/
+manager-web/*.tsbuildinfo
+manager-web/test-results/
+manager-web/playwright-report/
 
 # Packaging
 /build/

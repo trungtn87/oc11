@@ -3,6 +3,10 @@ import type {
   FundAccount,
   FundAccountInput,
   FundAccountType,
+  PaymentBank,
+  PaymentQr,
+  PaymentQrInput,
+  PaymentQrPrintInput,
   FundTransactionCreateInput,
   FundTransactionCreateOutput,
   FundTransactionList,
@@ -310,6 +314,10 @@ export function setItemStockTracking(
 export function getFundAccounts(type?: FundAccountType): Promise<FundAccount[]> {
   const query = type ? `?type=${type}` : "";
   return request<FundAccount[]>(`/api/fund-accounts${query}`);
+}
+
+export function getPaymentBanks(): Promise<PaymentBank[]> {
+  return request<PaymentBank[]>("/api/fund-accounts/banks");
 }
 
 export function createFundAccount(
@@ -891,6 +899,18 @@ export function printSaleOrderReceipt(orderId: number): Promise<PosPrintResult> 
     `/api/pos/orders/${orderId}/print-receipt`,
     { method: "POST" }
   );
+}
+
+export function getSaleOrderPaymentQr(orderId: number, payload: PaymentQrInput): Promise<PaymentQr> {
+  return request<PaymentQr>(`/api/pos/orders/${orderId}/payment-qr`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
+}
+
+export function printSaleOrderPaymentQr(orderId: number, payload: PaymentQrPrintInput): Promise<PosPrintResult> {
+  return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-payment-qr`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
 }
 
 export function getPosCustomers(query = ""): Promise<PosCustomer[]> {
