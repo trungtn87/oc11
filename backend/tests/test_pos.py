@@ -651,6 +651,9 @@ def test_pos_debt_checkout_releases_table_and_collects_once(tmp_path, monkeypatc
 
 
 def test_pos_invoice_request_is_draft_after_cash_payment(tmp_path, monkeypatch):
+    from backend.app import einvoice_policy
+
+    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
     with TestClient(app) as client:

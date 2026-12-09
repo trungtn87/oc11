@@ -59,6 +59,7 @@ import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import PosQuickActions from "./PosQuickActions";
 import type { PosQuickAction } from "./PosQuickActions";
+import { EINVOICE_ENABLED } from "./features";
 
 type PosView = "DASHBOARD" | "MAP" | "ORDERS" | "SALE" | "CHECKOUT";
 
@@ -170,6 +171,7 @@ export default function PosApp() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "METHOD" | "CONFIRM">("CHOICE");
   const [requestInvoice, setRequestInvoice] = useState(false);
+  const shouldRequestInvoice = EINVOICE_ENABLED && requestInvoice;
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK" | "DEBT">("CASH");
   const [customers, setCustomers] = useState<PosCustomer[]>([]);
   const [customerId, setCustomerId] = useState<number>();
@@ -820,7 +822,8 @@ export default function PosApp() {
   }
 
   function choosePayment(method: "CASH" | "BANK" | "DEBT", invoice = false) {
-    setRequestInvoice(invoice);
+    const withInvoice = EINVOICE_ENABLED && invoice;
+    setRequestInvoice(withInvoice);
     setPaymentMethod(method);
     if (method !== "DEBT") {
       setPaymentAccountType(method);
@@ -833,7 +836,7 @@ export default function PosApp() {
     } else {
       setPaymentFundAccountId(undefined);
     }
-    setPaymentStep(method === "DEBT" && !invoice ? "CUSTOMER" : "CONFIRM");
+    setPaymentStep(method === "DEBT" && !withInvoice ? "CUSTOMER" : "CONFIRM");
   }
 
   function openPayment() {
@@ -876,7 +879,7 @@ export default function PosApp() {
 
   async function confirmPayment() {
     if (!checkoutOrder || busy) return;
-    if ((requestInvoice || paymentMethod === "DEBT") && !customerId) {
+    if ((shouldRequestInvoice || paymentMethod === "DEBT") && !customerId) {
       messageApi.warning("Chọn khách hàng trước khi xác nhận.");
       return;
     }
@@ -898,7 +901,7 @@ export default function PosApp() {
         fund_account_id: paymentMethod === "DEBT" ? null : paymentFundAccountId,
         actual_received_amount: paymentMethod === "DEBT" ? null : Math.round(paymentAmount),
         customer_id: customerId ?? null,
-        request_einvoice: requestInvoice
+        request_einvoice: shouldRequestInvoice
       });
       setPaymentOpen(false);
       if (paid.table_id !== null) kitchenNoteDrafts.current.delete(paid.table_id);
@@ -914,7 +917,7 @@ export default function PosApp() {
       messageApi.success(paymentMethod === "DEBT"
         ? `Đã ghi nợ ${paid.order_code}; bàn đã được giải phóng.`
         : `Đã thanh toán ${paid.order_code} và ghi vào quỹ.`);
-      if (requestInvoice)
+      if (shouldRequestInvoice)
         messageApi.info("Đã lưu yêu cầu HĐĐT. Phát hành thủ công sau trên Web quản lý.");
       await refresh().catch(() => messageApi.warning(
         "Đơn đã kết thúc nhưng chưa cập nhật được sơ đồ."
@@ -1654,7 +1657,7 @@ export default function PosApp() {
         footer={[
           <Button key="back" disabled={busy} onClick={() => {
             if (paymentStep === "CHOICE") setPaymentOpen(false);
-            else if (requestInvoice && paymentStep === "CONFIRM") setPaymentStep("METHOD");
+            else if (shouldRequestInvoice && paymentStep === "CONFIRM") setPaymentStep("METHOD");
             else if (paymentStep === "METHOD") setPaymentStep("CUSTOMER");
             else setPaymentStep("CHOICE");
           }}>{paymentStep === "CHOICE" ? "Đóng" : "Quay lại"}</Button>,
@@ -1663,7 +1666,7 @@ export default function PosApp() {
               onClick={() => void confirmPayment()}>Xác nhận {paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}</Button>,
           paymentStep === "CUSTOMER" && customerId && !customerCreating &&
             <Button key="next" type="primary" onClick={() => {
-              if (requestInvoice) setPaymentStep("METHOD");
+              if (shouldRequestInvoice) setPaymentStep("METHOD");
               else setPaymentStep("CONFIRM");
             }}>Tiếp tục</Button>
         ]}
@@ -1677,15 +1680,15 @@ export default function PosApp() {
               <button type="button" onClick={() => choosePayment("CASH")}>💵<b>Tiền mặt</b></button>
               <button type="button" onClick={() => choosePayment("BANK")}>🏦<b>Chuyển khoản</b></button>
               <button type="button" onClick={() => choosePayment("DEBT")}>📝<b>Ghi nợ</b></button>
-              <button type="button" onClick={() => {
+              {EINVOICE_ENABLED && <button type="button" onClick={() => {
                 setRequestInvoice(true);
                 setPaymentStep("CUSTOMER");
-              }}>🧾<b>HĐĐT</b></button>
+              }}>🧾<b>HĐĐT</b></button>}
             </div>
           )}
           {paymentStep === "CUSTOMER" && (
             <div className="pos-customer-form">
-              <strong>{requestInvoice ? "Thông tin xuất HĐĐT" : "Khách hàng ghi nợ"}</strong>
+              <strong>{shouldRequestInvoice ? "Thông tin xuất HĐĐT" : "Khách hàng ghi nợ"}</strong>
               <Select<number>
                 showSearch allowClear placeholder="Tìm tên, số điện thoại hoặc MST"
                 optionFilterProp="label"
@@ -1727,7 +1730,7 @@ export default function PosApp() {
               )}
             </div>
           )}
-          {paymentStep === "METHOD" && (
+          {shouldRequestInvoice && paymentStep === "METHOD" && (
             <div className="pos-payment-method-grid">
               <button onClick={() => choosePayment("CASH", true)}>💵<b>Tiền mặt</b></button>
               <button onClick={() => choosePayment("BANK", true)}>🏦<b>Chuyển khoản</b></button>
@@ -1738,11 +1741,11 @@ export default function PosApp() {
             <div className="pos-payment-fields">
               <strong>{paymentMethod === "CASH" ? "Tiền mặt" :
                 paymentMethod === "BANK" ? "Chuyển khoản" : "Ghi nợ"}</strong>
-              {(requestInvoice || paymentMethod === "DEBT") && <div>
+              {(shouldRequestInvoice || paymentMethod === "DEBT") && <div>
                 Khách: {customers.find((customer) => customer.id === customerId)?.name
                   ?? checkoutOrder?.customer_name ?? "Chưa chọn"}
               </div>}
-              {requestInvoice && <div className="pos-invoice-draft-notice">
+              {shouldRequestInvoice && <div className="pos-invoice-draft-notice">
                 Yêu cầu HĐĐT sẽ được lưu chờ phát hành thủ công qua MISA meInvoice.
               </div>}
               {paymentMethod !== "DEBT" && (

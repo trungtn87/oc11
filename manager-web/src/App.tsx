@@ -82,6 +82,7 @@ import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import { SalesOrdersPage, SalesPosPage } from "./SalesPage";
 import SurchargesPage from "./SurchargesPage";
 import { EinvoiceRequestsPage, EinvoiceSettingsPanel } from "./EinvoicePage";
+import { EINVOICE_ENABLED } from "./features";
 import { RestaurantTablesSettings } from "./RestaurantSettingsPage";
 import { oc11LogoDataUri } from "./oc11LogoData";
 import type {
@@ -157,7 +158,9 @@ const menuItems: MenuProps["items"] = [
     children: [
       { key: "sales-pos", icon: <ShoppingCartOutlined />, label: "Bán hàng" },
       { key: "sales-orders", icon: <FileTextOutlined />, label: "Đơn bán hàng" },
-      { key: "sales-einvoice", icon: <FileTextOutlined />, label: "Hóa đơn điện tử" },
+      ...(EINVOICE_ENABLED
+        ? [{ key: "sales-einvoice", icon: <FileTextOutlined />, label: "Hóa đơn điện tử" }]
+        : []),
       { key: "sales-surcharges", icon: <TagsOutlined />, label: "Phụ thu" }
     ]
   },
@@ -2872,11 +2875,11 @@ function App() {
               label: "Sao lưu dữ liệu",
               children: <BackupSettingsPage />
             },
-            {
+            ...(EINVOICE_ENABLED ? [{
               key: "einvoice",
               label: "Kết nối MISA meInvoice",
               children: <EinvoiceSettingsPanel />
-            }
+            }] : [])
           ]}
         />
       );

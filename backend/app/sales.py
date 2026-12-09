@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from .backup import backup_database
 from .consumption import record_sale_consumption
 from .database import connect
+from .einvoice_policy import ensure_einvoice_enabled
 from .menu import (
     calculate_menu_ingredients,
     calculate_menu_option,
@@ -1411,6 +1412,8 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
 @router.post("/orders/{order_id}/pay", response_model=SaleOrderOutput)
 def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
     """Close a table with cash, bank, or debt; invoice request remains a draft."""
+    if payload.request_einvoice:
+        ensure_einvoice_enabled()
     paid_at = datetime.now().isoformat(timespec="microseconds")
 
     with connect() as connection:

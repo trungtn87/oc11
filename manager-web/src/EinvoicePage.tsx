@@ -5,6 +5,7 @@ import {
   updateEinvoiceSettings
 } from "./api";
 import type { EinvoiceOrder, EinvoicePreview, EinvoiceSettings } from "./api";
+import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
 
 const { Title, Text } = Typography;
 
@@ -13,7 +14,7 @@ function formatMoney(value: number) {
 }
 
 function invoiceLabel(value: string) {
-  if (value === "DRAFT") return "Chờ phát hành";
+  if (value === "DRAFT") return EINVOICE_DRAFT_LABEL;
   if (value === "ISSUED") return "Đã phát hành";
   if (value === "NOT_REQUESTED") return "Chưa yêu cầu";
   if (value === "CANCELLED") return "Đã hủy";
@@ -21,6 +22,16 @@ function invoiceLabel(value: string) {
 }
 
 export function EinvoiceRequestsPage() {
+  return EINVOICE_ENABLED ? <ActiveEinvoiceRequestsPage /> : <EinvoicePausedNotice />;
+}
+
+function EinvoicePausedNotice() {
+  return <Alert type="info" showIcon
+    message="Chức năng hóa đơn điện tử đang tạm dừng"
+    description="Các bản nháp, hóa đơn và cấu hình đã lưu vẫn được giữ lại. Thanh toán và in phiếu bán hàng tiếp tục hoạt động bình thường." />;
+}
+
+function ActiveEinvoiceRequestsPage() {
   const [rows, setRows] = useState<EinvoiceOrder[]>([]);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<EinvoicePreview | null>(null);
@@ -130,6 +141,10 @@ export function EinvoiceRequestsPage() {
 }
 
 export function EinvoiceSettingsPanel() {
+  return EINVOICE_ENABLED ? <ActiveEinvoiceSettingsPanel /> : <EinvoicePausedNotice />;
+}
+
+function ActiveEinvoiceSettingsPanel() {
   const [data, setData] = useState<EinvoiceSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [messageApi, contextHolder] = message.useMessage();

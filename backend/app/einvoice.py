@@ -1,4 +1,4 @@
-"""Safe electronic-invoice handoff for OC11.
+"""Paused local electronic-invoice handoff for OC11.
 
 No endpoint in this module publishes invoices. CUKCUK remains the sole real issuer
 until the owner has tested the MISA sandbox, verified taxes and approved cutover.
@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import einvoice_policy
 from .backup import backup_database
 from .database import connect
 
@@ -36,13 +37,14 @@ def _settings(connection: sqlite3.Connection) -> dict:
         "environment": row["environment"],
         "company_tax_code": row["company_tax_code"],
         "invoice_series": row["invoice_series"],
+        "enabled": einvoice_policy.EINVOICE_ENABLED,
         "live_enabled": False,
         "sandbox_publish_enabled": False,
         "credential_storage": "NOT_CONFIGURED",
         "message": (
             "CUKCUK tiếp tục phát hành hóa đơn thật. "
             "POS Ốc 11 chỉ chuẩn bị yêu cầu, không gửi hóa đơn đến MISA."
-        ),
+        ) if einvoice_policy.EINVOICE_ENABLED else einvoice_policy.EINVOICE_PAUSED_MESSAGE,
     }
 
 
@@ -54,6 +56,7 @@ def read_settings() -> dict:
 
 @router.put("/settings")
 def update_settings(payload: EinvoiceSettingsInput) -> dict:
+    einvoice_policy.ensure_einvoice_enabled()
     tax_code = payload.company_tax_code.strip()
     series = payload.invoice_series.strip()
     with connect() as connection:
@@ -159,6 +162,8 @@ def preview_invoice(order_id: int) -> dict:
         "Chưa cấu hình thuế suất theo từng món/phụ thu nên không thể lập dữ liệu thuế MISA.",
         "Cần đối chiếu các HĐĐT CUKCUK đã phát hành trước khi chuyển hệ thống.",
     ]
+    if not settings["enabled"]:
+        warnings.insert(0, einvoice_policy.EINVOICE_PAUSED_MESSAGE)
     if not order["customer_id"]:
         warnings.append("Đơn chưa chọn thông tin khách hàng xuất hóa đơn.")
     if order["status"] != "PAID":
@@ -194,6 +199,7 @@ def preview_invoice(order_id: int) -> dict:
 @router.post("/orders/{order_id}/request", status_code=status.HTTP_201_CREATED)
 def request_invoice(order_id: int) -> dict:
     """Create exactly one local DRAFT; does not contact MISA or CUKCUK."""
+    einvoice_policy.ensure_einvoice_enabled()
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         order = _load_order(connection, order_id)

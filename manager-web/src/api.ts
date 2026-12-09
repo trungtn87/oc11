@@ -97,6 +97,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export type EinvoiceSettings = {
+  enabled: boolean;
   provider: "MISA_MEINVOICE";
   issuance_source: "CUKCUK";
   environment: "SANDBOX" | "PRODUCTION";

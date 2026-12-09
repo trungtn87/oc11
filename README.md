@@ -16,14 +16,14 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Bán hàng | POS, đơn bán hàng, khách hàng, khu vực/bàn, phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |
 | In ấn POS | Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, cấu hình máy in Windows và mẫu in. |
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
-| Hóa đơn điện tử | Yêu cầu HĐĐT, bản nháp, xem trước dữ liệu và cấu hình metadata MISA meInvoice. **Chưa phát hành thật từ OC11.** |
+| Hóa đơn điện tử | **Tạm dừng.** Ẩn lựa chọn HĐĐT trên POS, menu HĐĐT và cấu hình MISA; backend chặn tạo yêu cầu mới. Bản nháp, lịch sử và cấu hình đã lưu được giữ nguyên. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
-| Cài đặt | Khu vực/bàn, sao lưu, cấu hình HĐĐT; các cấu hình in được cung cấp trong giao diện quản lý/POS. |
+| Cài đặt | Khu vực/bàn, sao lưu; các cấu hình in được cung cấp trong giao diện quản lý/POS. Cấu hình HĐĐT tạm ẩn. |
 | Báo cáo chuyên sâu | Menu doanh thu, tồn kho, nhập hàng, thu chi, lợi nhuận hiện vẫn là trang placeholder; không nhầm với Dashboard đã lấy dữ liệu thật. |
 
 ### Giới hạn cần giữ khi phát hành
 
-- HĐĐT: CUKCUK tiếp tục là nguồn phát hành thật qua MISA meInvoice. OC11 chỉ tạo yêu cầu/bản nháp (`DRAFT`); không gọi API phát hành thật hoặc sandbox. Xem [kế hoạch chuyển giao](docs/features/meinvoice-handoff.md).
+- HĐĐT đang tạm dừng trong OC11: không tạo thêm bản nháp (`DRAFT`) khi thanh toán hoặc qua API riêng; không thay đổi cấu hình MISA. Thanh toán tiền mặt/chuyển khoản, ghi nợ và in phiếu POS vẫn hoạt động. CUKCUK tiếp tục là nguồn phát hành thật; OC11 không gọi API phát hành thật hoặc sandbox. Xem [trạng thái tạm dừng và kế hoạch chuyển giao](docs/features/meinvoice-handoff.md).
 - Android: làm việc offline sau lần đồng bộ dữ liệu nền đầu tiên. Không tự đồng bộ nền; chỉ gửi dữ liệu khi người dùng bấm **Đồng bộ**.
 - Nghiệm thu thực tế trên Windows, máy in, LAN và Android phải thực hiện riêng; CI không thay thế kiểm thử tại quán.
 
