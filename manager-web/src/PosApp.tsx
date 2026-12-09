@@ -120,6 +120,7 @@ let newLineSequence = 0;
 
 export default function PosApp() {
   const [view, setView] = useState<PosView>("DASHBOARD");
+  const [salesRequested, setSalesRequested] = useState(false);
   const [areas, setAreas] = useState<RestaurantArea[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [orders, setOrders] = useState<SaleOrder[]>([]);
@@ -209,6 +210,7 @@ export default function PosApp() {
   }
 
   useEffect(() => {
+    if (!salesRequested) return;
     let cancelled = false;
     async function initialize() {
       try {
@@ -234,7 +236,7 @@ export default function PosApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [salesRequested]);
 
   const selectedArea =
     areas.find((area) => area.id === selectedAreaId) ?? null;
@@ -1002,6 +1004,17 @@ export default function PosApp() {
 
   function setViewSafely(next: "DASHBOARD" | "MAP" | "ORDERS") {
     if (busy) return;
+
+    function navigate() {
+      setView(next);
+      if (next === "DASHBOARD") {
+        if (view === next) setDashboardRevision((current) => current + 1);
+      } else if (!salesRequested) {
+        setSalesRequested(true);
+      } else {
+        void refresh().catch((error) => messageApi.error(error.message));
+      }
+    }
     if (view === "SALE" && dirty) {
       Modal.confirm({
         title: "Order chưa được lưu",
@@ -1011,13 +1024,11 @@ export default function PosApp() {
         cancelText: "Ở lại",
         onOk: () => {
           setDirty(false);
-          setView(next);
-          void refresh();
+          navigate();
         }
       });
     } else {
-      setView(next);
-      void refresh();
+      navigate();
     }
   }
 
@@ -1520,9 +1531,8 @@ export default function PosApp() {
         action={quickAction}
         onClose={() => setQuickAction(null)}
         onSaved={async () => {
-          const funds = await getFundAccounts();
-          setAccounts(funds);
           setDashboardRevision((current) => current + 1);
+          if (salesRequested) setAccounts(await getFundAccounts());
         }}
       />
 

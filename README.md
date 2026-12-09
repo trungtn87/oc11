@@ -8,7 +8,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 
 | Phân hệ | Phạm vi hiện có |
 | --- | --- |
-| Tổng quan | Dashboard lấy dữ liệu nghiệp vụ từ API; lọc hôm nay, hôm qua, tháng, quý, năm hoặc khoảng ngày tùy chọn. |
+| Tổng quan | Manager và POS dùng chung [/api/dashboard/summary](docs/features/dashboard.md) để đọc số liệu bán hàng, nhập hàng, quỹ và tồn kho. Manager chọn kỳ, POS xem hôm nay. |
 | Hàng hóa | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi đơn vị, trạng thái hoạt động và cờ theo dõi tồn kho độc lập. |
 | Nhập hàng | Nhà cung cấp, phiếu nhập, dữ liệu giá nhập và mặc định nhập hàng. |
 | Kho | Tồn kho thực tế, lịch sử biến động, điều chỉnh/kiểm kho theo nhiều mặt hàng, kho tiêu thụ. |
@@ -134,6 +134,7 @@ oc11/
 Điểm bắt đầu khi đọc code:
 - Backend: [main.py](backend/app/main.py), [database.py](backend/app/database.py).
 - Frontend: [App.tsx](manager-web/src/App.tsx), [PosApp.tsx](manager-web/src/PosApp.tsx), [api.ts](manager-web/src/api.ts), [types.ts](manager-web/src/types.ts).
+- Dashboard: [định nghĩa KPI, cấu trúc các trang, kiểm thử và benchmark trước/sau](docs/features/dashboard.md).
 - Android: [MainActivity.java](mobile-app/app/src/main/java/com/oc11/purchase/MainActivity.java), [StocktakeActivity.java](mobile-app/app/src/main/java/com/oc11/purchase/StocktakeActivity.java), [LocalStore.java](mobile-app/app/src/main/java/com/oc11/purchase/LocalStore.java).
 
 ## 6. Phát triển và kiểm thử
