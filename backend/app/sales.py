@@ -468,68 +468,70 @@ def insert_order_items(
         )
         total += int(snapshot["line_total"]) + surcharge_total
     return total
+ORDER_HEADERS = """
+SELECT
+    so.id,
+    so.order_code,
+    so.order_time,
+    so.status,
+    so.order_type,
+    so.table_id,
+    rt.name AS table_name,
+    ra.id AS area_id,
+    ra.name AS area_name,
+    so.guest_count,
+    so.kitchen_sent_at,
+    so.customer_id,
+    c.name AS customer_name,
+    so.fund_account_id,
+    so.settlement_status,
+    fa.name AS fund_account_name,
+    fa.type AS fund_account_type,
+    so.total_amount,
+    so.actual_received_amount,
+    so.payment_reference_code,
+    so.paid_at,
+    so.note,
+    so.void_reason,
+    so.voided_at,
+    so.created_at,
+    so.updated_at,
+    EXISTS (
+        SELECT 1
+        FROM inventory_movements AS im
+        WHERE im.source_type = 'SALE'
+          AND im.source_id = CAST(so.id AS TEXT)
+    ) AS stock_deducted,
+    EXISTS (
+        SELECT 1
+        FROM electronic_invoices AS ei
+        WHERE ei.sales_order_id = so.id
+          AND ei.issued_at IS NOT NULL
+    ) AS has_einvoice,
+    EXISTS (
+        SELECT 1 FROM electronic_invoices AS ei
+        WHERE ei.sales_order_id = so.id AND ei.status = 'DRAFT'
+    ) AS einvoice_requested,
+    (
+        SELECT MAX(ei.issued_at)
+        FROM electronic_invoices AS ei
+        WHERE ei.sales_order_id = so.id
+          AND ei.issued_at IS NOT NULL
+    ) AS einvoice_issued_at
+FROM sales_orders AS so
+LEFT JOIN customers AS c ON c.id = so.customer_id
+LEFT JOIN fund_accounts AS fa ON fa.id = so.fund_account_id
+LEFT JOIN restaurant_tables AS rt ON rt.id = so.table_id
+LEFT JOIN restaurant_areas AS ra ON ra.id = rt.area_id
+"""
+
+
 def select_order(
     connection: sqlite3.Connection,
     order_id: int,
 ) -> sqlite3.Row | None:
     return connection.execute(
-        """
-        SELECT
-            so.id,
-            so.order_code,
-            so.order_time,
-            so.status,
-            so.order_type,
-            so.table_id,
-            rt.name AS table_name,
-            ra.id AS area_id,
-            ra.name AS area_name,
-            so.guest_count,
-            so.kitchen_sent_at,
-            so.customer_id,
-            c.name AS customer_name,
-            so.fund_account_id,
-            so.settlement_status,
-            fa.name AS fund_account_name,
-            fa.type AS fund_account_type,
-            so.total_amount,
-            so.actual_received_amount,
-            so.payment_reference_code,
-            so.paid_at,
-            so.note,
-            so.void_reason,
-            so.voided_at,
-            so.created_at,
-            so.updated_at,
-            EXISTS (
-                SELECT 1
-                FROM inventory_movements AS im
-                WHERE im.source_type = 'SALE'
-                  AND im.source_id = CAST(so.id AS TEXT)
-            ) AS stock_deducted,
-            EXISTS (
-                SELECT 1
-                FROM electronic_invoices AS ei
-                WHERE ei.sales_order_id = so.id
-                  AND ei.issued_at IS NOT NULL
-            ) AS has_einvoice,
-            EXISTS (
-                SELECT 1 FROM electronic_invoices AS ei
-                WHERE ei.sales_order_id = so.id AND ei.status = 'DRAFT'
-            ) AS einvoice_requested,
-            (
-                SELECT MAX(ei.issued_at)
-                FROM electronic_invoices AS ei
-                WHERE ei.sales_order_id = so.id
-                  AND ei.issued_at IS NOT NULL
-            ) AS einvoice_issued_at
-        FROM sales_orders AS so
-        LEFT JOIN customers AS c ON c.id = so.customer_id
-        LEFT JOIN fund_accounts AS fa ON fa.id = so.fund_account_id
-        LEFT JOIN restaurant_tables AS rt ON rt.id = so.table_id
-        LEFT JOIN restaurant_areas AS ra ON ra.id = rt.area_id
-        WHERE so.id = ?
-        """,
+        ORDER_HEADERS + " WHERE so.id = ?",
         (order_id,),
     ).fetchone()
 
@@ -609,12 +611,18 @@ def order_to_output(
     connection: sqlite3.Connection,
     row: sqlite3.Row,
 ) -> SaleOrderOutput:
+    lines = select_order_items(connection, row["id"])
+    extras = {line["id"]: select_item_surcharges(connection, line["id"]) for line in lines}
+    return assemble_order(row, lines, extras, select_order_surcharges(connection, row["id"]))
+
+
+def assemble_order(row, lines, extras_by_line, order_extras) -> SaleOrderOutput:
     items: list[SaleOrderItemOutput] = []
     item_surcharge_total = 0
 
-    for item in select_order_items(connection, int(row["id"])):
+    for item in lines:
         surcharges = surcharge_rows_to_output(
-            select_item_surcharges(connection, int(item["id"]))
+            extras_by_line.get(item["id"], [])
         )
         surcharge_total = sum(surcharge.amount for surcharge in surcharges)
         item_surcharge_total += surcharge_total
@@ -655,9 +663,7 @@ def order_to_output(
             )
         )
 
-    order_surcharges = surcharge_rows_to_output(
-        select_order_surcharges(connection, int(row["id"]))
-    )
+    order_surcharges = surcharge_rows_to_output(order_extras)
     order_surcharge_total = sum(
         surcharge.amount for surcharge in order_surcharges
     )
@@ -1091,25 +1097,35 @@ def list_orders(
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
     with connect() as connection:
+        connection.execute("BEGIN")
         rows = connection.execute(
-            f"""
-            SELECT so.id
-            FROM sales_orders AS so
-            LEFT JOIN customers AS c ON c.id = so.customer_id
-            LEFT JOIN restaurant_tables AS rt ON rt.id = so.table_id
-            LEFT JOIN restaurant_areas AS ra ON ra.id = rt.area_id
-            {where}
-            ORDER BY so.order_time DESC, so.id DESC
-            """,
-            tuple(params),
+            ORDER_HEADERS + f" {where} ORDER BY so.order_time DESC, so.id DESC", params
         ).fetchall()
-
-        result: list[SaleOrderOutput] = []
-        for item in rows:
-            row = select_order(connection, int(item["id"]))
-            if row is not None:
-                result.append(order_to_output(connection, row))
-        return result
+        if not rows:
+            return []
+        # Bind the ID set once per query, including lists beyond SQLite's host-parameter limit.
+        ids = (json.dumps([row["id"] for row in rows]),)
+        lines = defaultdict(list)
+        extras = defaultdict(list)
+        order_extras = defaultdict(list)
+        for line in connection.execute("""
+            SELECT * FROM sales_order_items WHERE sales_order_id IN (SELECT value FROM json_each(?))
+            ORDER BY sales_order_id, id
+        """, ids):
+            lines[line["sales_order_id"]].append(line)
+        for extra in connection.execute("""
+            SELECT e.* FROM sales_order_item_surcharges e
+            JOIN sales_order_items l ON l.id = e.sales_order_item_id
+            WHERE l.sales_order_id IN (SELECT value FROM json_each(?))
+            ORDER BY e.sales_order_item_id, e.id
+        """, ids):
+            extras[extra["sales_order_item_id"]].append(extra)
+        for extra in connection.execute("""
+            SELECT * FROM sales_order_surcharges WHERE sales_order_id IN (SELECT value FROM json_each(?))
+            ORDER BY sales_order_id, id
+        """, ids):
+            order_extras[extra["sales_order_id"]].append(extra)
+        return [assemble_order(row, lines[row["id"]], extras, order_extras[row["id"]]) for row in rows]
 
 
 @router.get("/orders/{order_id}", response_model=SaleOrderOutput)
