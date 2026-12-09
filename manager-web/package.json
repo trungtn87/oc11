@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:payment-qr": "playwright test"
   },
   "dependencies": {
     "antd": "^5.0.0",
@@ -15,6 +16,7 @@
     "@ant-design/icons": "^5.6.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.5.0",

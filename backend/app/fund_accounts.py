@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from .backup import backup_database
+from .bank_catalog import BANKS, bank_name_for_bin
 from .database import connect
 
 router = APIRouter(prefix="/api/fund-accounts", tags=["fund-accounts"])
@@ -14,6 +15,8 @@ class FundAccountInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     type: str
     bank_name: str | None = Field(default=None, max_length=100)
+    # Explicit bank identifier; never infer it from an account nickname.
+    bank_bin: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
     account_number: str | None = Field(default=None, max_length=100)
     account_name: str | None = Field(default=None, max_length=150)
     note: str | None = Field(default=None, max_length=500)
@@ -92,6 +95,7 @@ def row_to_output(row: sqlite3.Row, *, can_delete: bool) -> FundAccountOutput:
         name=row["name"],
         type=row["type"],
         bank_name=row["bank_name"],
+        bank_bin=row["bank_bin"],
         account_number=row["account_number"],
         account_name=row["account_name"],
         note=row["note"],
@@ -100,6 +104,12 @@ def row_to_output(row: sqlite3.Row, *, can_delete: bool) -> FundAccountOutput:
         current_balance=row["current_balance"],
         can_delete=can_delete,
     )
+
+
+@router.get("/banks")
+def list_payment_banks() -> list[dict[str, str]]:
+    """Bundled bank catalogue, available without an Internet connection."""
+    return list(BANKS)
 
 
 @router.get("", response_model=list[FundAccountOutput])
@@ -121,6 +131,7 @@ def list_fund_accounts(
                 name,
                 type,
                 bank_name,
+                bank_bin,
                 account_number,
                 account_name,
                 note,
@@ -151,6 +162,8 @@ def list_fund_accounts(
 def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
     name = clean_name(payload.name)
     account_type = normalize_type(payload.type)
+    bank_bin = payload.bank_bin if account_type == "BANK" else None
+    bank_name = bank_name_for_bin(bank_bin) or clean_text(payload.bank_name)
     if not name:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -191,6 +204,7 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
                 name,
                 type,
                 bank_name,
+                bank_bin,
                 account_number,
                 account_name,
                 current_balance,
@@ -198,12 +212,13 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
                 is_default,
                 note
             )
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
             (
                 name,
                 account_type,
-                clean_text(payload.bank_name),
+                bank_name,
+                bank_bin,
                 clean_text(payload.account_number),
                 clean_text(payload.account_name),
                 int(payload.is_active),
@@ -220,6 +235,7 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
                 name,
                 type,
                 bank_name,
+                bank_bin,
                 account_number,
                 account_name,
                 note,
@@ -257,7 +273,7 @@ def update_fund_account(
 
     with connect() as connection:
         existing = connection.execute(
-            "SELECT id, type, is_default FROM fund_accounts WHERE id = ?",
+            "SELECT id, type, is_default, bank_name, bank_bin FROM fund_accounts WHERE id = ?",
             (account_id,),
         ).fetchone()
         if existing is None:
@@ -265,6 +281,17 @@ def update_fund_account(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Không tìm thấy quỹ/tài khoản.",
             )
+
+        bank_bin = payload.bank_bin
+        if "bank_bin" not in payload.model_fields_set:
+            # Older clients do not know about BIN. Preserve it on ordinary
+            # edits, but clear it if they change the bank to avoid stale routing.
+            bank_bin = (existing["bank_bin"]
+                        if clean_text(payload.bank_name) == existing["bank_name"]
+                        else None)
+        if account_type != "BANK":
+            bank_bin = None
+        bank_name = bank_name_for_bin(bank_bin) or clean_text(payload.bank_name)
 
         if has_transactions(connection, account_id) and existing["type"] != account_type:
             raise HTTPException(
@@ -300,6 +327,7 @@ def update_fund_account(
                 name = ?,
                 type = ?,
                 bank_name = ?,
+                bank_bin = ?,
                 account_number = ?,
                 account_name = ?,
                 is_active = ?,
@@ -310,7 +338,8 @@ def update_fund_account(
             (
                 name,
                 account_type,
-                clean_text(payload.bank_name),
+                bank_name,
+                bank_bin,
                 clean_text(payload.account_number),
                 clean_text(payload.account_name),
                 int(payload.is_active),
@@ -346,6 +375,7 @@ def update_fund_account(
                 name,
                 type,
                 bank_name,
+                bank_bin,
                 account_number,
                 account_name,
                 note,

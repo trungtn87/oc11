@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AutoComplete,
   Button,
+  Checkbox,
   Input,
   InputNumber,
   message,
@@ -60,6 +61,7 @@ import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import PosQuickActions from "./PosQuickActions";
 import type { PosQuickAction } from "./PosQuickActions";
 import { EINVOICE_ENABLED } from "./features";
+import PaymentQrPanel from "./PaymentQrPanel";
 
 type PosView = "DASHBOARD" | "MAP" | "ORDERS" | "SALE" | "CHECKOUT";
 
@@ -168,6 +170,10 @@ export default function PosApp() {
   const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelSaving, setCancelSaving] = useState(false);
   const [checkoutOrder, setCheckoutOrder] = useState<SaleOrder | null>(null);
+  const [estimateOpen, setEstimateOpen] = useState(false);
+  const [estimateWithQr, setEstimateWithQr] = useState(false);
+  const [estimateFundAccountId, setEstimateFundAccountId] = useState<number>();
+  const [qrPrinting, setQrPrinting] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "METHOD" | "CONFIRM">("CHOICE");
   const [requestInvoice, setRequestInvoice] = useState(false);
@@ -731,6 +737,61 @@ export default function PosApp() {
     }
   }
 
+  async function refreshCheckoutDetails() {
+    if (!checkoutOrder) return null;
+    const [order, funds] = await Promise.all([
+      getSaleOrder(checkoutOrder.id), getFundAccounts()
+    ]);
+    if (order.status !== "OPEN") {
+      messageApi.warning("Order không còn đang phục vụ. Đã cập nhật lại sơ đồ bàn.");
+      setEstimateOpen(false);
+      setPaymentOpen(false);
+      setCheckoutOrder(null);
+      setView("MAP");
+      await refresh();
+      return null;
+    }
+    setCheckoutOrder(order);
+    setAccounts(funds);
+    return { order, funds };
+  }
+
+  async function refreshPaymentQrDetails() {
+    const previousTotal = checkoutOrder?.total_amount;
+    const latest = await refreshCheckoutDetails();
+    if (!latest) return;
+    const keepActiveBank = (id: number | undefined) => latest.funds.some((account) =>
+      account.id === id && account.type === "BANK" && account.is_active
+    ) ? id : undefined;
+    setEstimateFundAccountId(keepActiveBank);
+    setPaymentFundAccountId(keepActiveBank);
+    // Follow a changed total only when the cashier has not entered a different
+    // received amount. A deliberate manual entry must never be overwritten.
+    setPaymentAmount((amount) => amount === previousTotal ? latest.order.total_amount : amount);
+  }
+
+  async function openEstimate() {
+    if (!checkoutOrder || busy) return;
+    setBusy(true);
+    try {
+      const latest = await refreshCheckoutDetails();
+      if (!latest) return;
+      const banks = latest.funds.filter((account) => account.is_active && account.type === "BANK");
+      setEstimateFundAccountId((banks.find((account) => account.is_default) ?? banks[0])?.id);
+      setEstimateWithQr(false);
+      setEstimateOpen(true);
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không tải được phiếu tạm tính.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function setQrPrintBusy(value: boolean) {
+    setQrPrinting(value);
+    setBusy(value);
+  }
+
   async function printEstimate() {
     if (!checkoutOrder || busy) return;
     setBusy(true);
@@ -839,15 +900,24 @@ export default function PosApp() {
     setPaymentStep(method === "DEBT" && !withInvoice ? "CUSTOMER" : "CONFIRM");
   }
 
-  function openPayment() {
+  async function openPayment() {
     if (!checkoutOrder || busy) return;
-    setPaymentOpen(true);
-    setPaymentStep("CHOICE");
-    setRequestInvoice(false);
-    setCustomerCreating(false);
-    setCustomerId(checkoutOrder.customer_id ?? undefined);
-    setPaymentAmount(checkoutOrder.total_amount);
-    void loadCustomers();
+    setBusy(true);
+    try {
+      const latest = await refreshCheckoutDetails();
+      if (!latest) return;
+      setPaymentOpen(true);
+      setPaymentStep("CHOICE");
+      setRequestInvoice(false);
+      setCustomerCreating(false);
+      setCustomerId(latest.order.customer_id ?? undefined);
+      setPaymentAmount(latest.order.total_amount);
+      void loadCustomers();
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không mở được thanh toán.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveCustomer() {
@@ -931,6 +1001,7 @@ export default function PosApp() {
   }
 
   function setViewSafely(next: "DASHBOARD" | "MAP" | "ORDERS") {
+    if (busy) return;
     if (view === "SALE" && dirty) {
       Modal.confirm({
         title: "Order chưa được lưu",
@@ -1609,7 +1680,7 @@ export default function PosApp() {
                 <h2>Thanh toán · {checkoutOrder.area_name} / {checkoutOrder.table_name}</h2>
                 <span>{checkoutOrder.order_code}</span>
               </div>
-              <Button onClick={() => { setView("MAP"); setCheckoutOrder(null); }}>← Sơ đồ bàn</Button>
+              <Button disabled={busy} onClick={() => { setView("MAP"); setCheckoutOrder(null); }}>← Sơ đồ bàn</Button>
             </header>
             <div className="pos-checkout-items">
               <div className="pos-checkout-heading"><b>Món</b><b>SL</b><b>Thành tiền</b></div>
@@ -1639,7 +1710,7 @@ export default function PosApp() {
               <div className="pos-checkout-actions">
                 <Button disabled={busy} loading={busy}
                   onClick={() => void openExisting(checkoutOrder.id)}>Quay lại Order</Button>
-                <Button disabled={busy} loading={busy} onClick={() => void printEstimate()}>
+                <Button disabled={busy} loading={busy} onClick={openEstimate}>
                   In tạm tính
                 </Button>
                 <Button type="primary" disabled={busy} onClick={openPayment}>Thanh toán</Button>
@@ -1648,6 +1719,38 @@ export default function PosApp() {
           </div>
         </main>
       )}
+
+      <Modal
+        open={estimateOpen}
+        title={`In phiếu tạm tính · ${checkoutOrder?.order_code ?? ""}`}
+        width={590}
+        onCancel={() => { if (!busy) setEstimateOpen(false); }}
+        footer={<Button disabled={busy} onClick={() => setEstimateOpen(false)}>Đóng</Button>}
+        destroyOnClose
+      >
+        <div className="pos-estimate-options">
+          <div className="pos-checkout-total"><b>Tổng tiền</b>
+            <strong>{money(checkoutOrder?.total_amount ?? 0)} đ</strong></div>
+          <Checkbox checked={estimateWithQr} disabled={busy}
+            onChange={(event) => setEstimateWithQr(event.target.checked)}>
+            In QR chuyển khoản trên phiếu tạm tính
+          </Checkbox>
+          {estimateWithQr ? <>
+            <label htmlFor="pos-estimate-bank">Tài khoản ngân hàng nhận tiền</label>
+            <Select<number> id="pos-estimate-bank" value={estimateFundAccountId}
+              disabled={busy} placeholder="Chọn tài khoản ngân hàng"
+              onChange={setEstimateFundAccountId}
+              options={accounts.filter((account) => account.is_active && account.type === "BANK")
+                .map((account) => ({ value: account.id,
+                  label: `${account.name}${account.account_number ? ` · ${account.account_number}` : ""}` }))} />
+            {estimateOpen && checkoutOrder && <PaymentQrPanel
+              orderId={checkoutOrder.id} totalAmount={checkoutOrder.total_amount}
+              fundAccountId={estimateFundAccountId} busy={busy} onBusyChange={setQrPrintBusy}
+              onRefresh={refreshPaymentQrDetails} />}
+          </> : <Button type="primary" loading={busy}
+            onClick={() => void printEstimate()}>In tạm tính</Button>}
+        </div>
+      </Modal>
 
       <Modal
         open={paymentOpen}
@@ -1662,8 +1765,10 @@ export default function PosApp() {
             else setPaymentStep("CHOICE");
           }}>{paymentStep === "CHOICE" ? "Đóng" : "Quay lại"}</Button>,
           paymentStep === "CONFIRM" &&
-            <Button key="confirm" type="primary" loading={busy}
-              onClick={() => void confirmPayment()}>Xác nhận {paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}</Button>,
+            <Button key="confirm" type="primary" loading={busy && !qrPrinting} disabled={busy}
+              onClick={() => void confirmPayment()}>{paymentMethod === "BANK"
+                ? "Xác nhận đã nhận tiền"
+                : `Xác nhận ${paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}`}</Button>,
           paymentStep === "CUSTOMER" && customerId && !customerCreating &&
             <Button key="next" type="primary" onClick={() => {
               if (shouldRequestInvoice) setPaymentStep("METHOD");
@@ -1750,16 +1855,23 @@ export default function PosApp() {
               </div>}
               {paymentMethod !== "DEBT" && (
                 <>
-                  <label>Quỹ / tài khoản nhận tiền</label>
-                  <Select value={paymentFundAccountId}
+                  <label htmlFor="pos-payment-fund">Quỹ / tài khoản nhận tiền</label>
+                  <Select id="pos-payment-fund" value={paymentFundAccountId} disabled={busy}
                     onChange={setPaymentFundAccountId}
                     options={accounts.filter((account) => account.is_active &&
                       account.type === paymentAccountType).map((account) =>
-                      ({ value: account.id, label: account.name }))} />
-                  <label>Tiền thực thu (đ)</label>
-                  <InputNumber<number> min={0} precision={0} value={paymentAmount}
+                      ({ value: account.id, label: `${account.name}${account.type === "BANK" && account.account_number ? ` · ${account.account_number}` : ""}` }))} />
+                  {paymentOpen && paymentMethod === "BANK" && checkoutOrder && <PaymentQrPanel
+                    orderId={checkoutOrder.id} totalAmount={checkoutOrder.total_amount}
+                    fundAccountId={paymentFundAccountId} busy={busy} onBusyChange={setQrPrintBusy}
+                    onRefresh={refreshPaymentQrDetails} />}
+                  <label htmlFor="pos-payment-received">Tiền thực thu (đ)</label>
+                  <InputNumber<number> id="pos-payment-received" min={0} precision={0} value={paymentAmount} disabled={busy}
                     onChange={(value) => setPaymentAmount(Number(value ?? 0))} />
                   <small>Chênh lệch: {money(paymentAmount - (checkoutOrder?.total_amount ?? 0))} đ</small>
+                  {paymentMethod === "BANK" && <small>
+                    Nhập số tiền thực tế đã nhận sau khi kiểm tra ngân hàng. Số tiền trong QR luôn là tổng hóa đơn.
+                  </small>}
                 </>
               )}
             </div>
