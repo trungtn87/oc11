@@ -1,9 +1,10 @@
+import { buildItemPayload, ensureDefaultRow, ensureSmallestRow, type InventoryItemForm, type ConversionDraft } from "./itemConversions";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Card, Form, Input, InputNumber, message, Modal, Select, Switch, Table, Tag, Typography } from "antd";
 import type { TableProps } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { createInventoryItem, createItemGroup, createUnit, getInventoryItems, getItemGroups, getUnits, setItemStockTracking, updateInventoryItem } from "./api";
-import type { InventoryItem, InventoryItemInput, ItemGroup, Unit } from "./types";
+import type { InventoryItem, ItemGroup, Unit } from "./types";
 
 type StatusFilter = "all" | "active" | "inactive";
 
@@ -18,21 +19,6 @@ type UnitForm = {
   is_active: boolean;
 };
 
-type InventoryItemForm = {
-  name: string;
-  item_group_id: number;
-  default_unit_id: number;
-  smallest_unit_id: number;
-  note?: string;
-  is_active: boolean;
-  is_stock_tracked: boolean;
-};
-
-type ConversionDraft = {
-  unit_id: number;
-  quantity_in_smallest_unit: number | null;
-  is_active: boolean;
-};
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -108,46 +94,6 @@ export default function InventoryItemsPage() {
 
   const unitLabel = (unitId: number) =>
     units.find((unit) => unit.id === unitId)?.name ?? "đơn vị";
-
-  const ensureSmallestRow = (
-    rows: ConversionDraft[],
-    smallestUnitId: number
-  ): ConversionDraft[] => {
-    const withoutSmallest = rows.filter((row) => row.unit_id !== smallestUnitId);
-    return [
-      ...withoutSmallest,
-      {
-        unit_id: smallestUnitId,
-        quantity_in_smallest_unit: 1,
-        is_active: true
-      }
-    ];
-  };
-
-  const ensureDefaultRow = (
-    rows: ConversionDraft[],
-    defaultUnitId: number,
-    smallestUnitId: number
-  ): ConversionDraft[] => {
-    if (defaultUnitId === smallestUnitId) {
-      return ensureSmallestRow(rows, smallestUnitId);
-    }
-
-    if (rows.some((row) => row.unit_id === defaultUnitId)) {
-      return rows.map((row) =>
-        row.unit_id === defaultUnitId ? { ...row, is_active: true } : row
-      );
-    }
-
-    return [
-      ...rows,
-      {
-        unit_id: defaultUnitId,
-        quantity_in_smallest_unit: null,
-        is_active: true
-      }
-    ];
-  };
 
   const openQuickGroup = () => {
     quickGroupForm.resetFields();
@@ -368,54 +314,7 @@ export default function InventoryItemsPage() {
   const saveItem = async () => {
     try {
       const values = await form.validateFields();
-      const normalized = ensureDefaultRow(
-        ensureSmallestRow(conversions, values.smallest_unit_id),
-        values.default_unit_id,
-        values.smallest_unit_id
-      );
-
-      const invalid = normalized.find(
-        (row) =>
-          row.quantity_in_smallest_unit === null ||
-          row.quantity_in_smallest_unit <= 0
-      );
-
-      if (invalid) {
-        messageApi.error(
-          `Nhập hệ số quy đổi cho ${unitLabel(invalid.unit_id)}.`
-        );
-        return;
-      }
-
-      const duplicate = normalized.find(
-        (row, index) =>
-          normalized.findIndex((candidate) => candidate.unit_id === row.unit_id) !== index
-      );
-
-      if (duplicate) {
-        messageApi.error("Một đơn vị chỉ được khai báo một lần.");
-        return;
-      }
-
-      const payload: InventoryItemInput = {
-        name: values.name.trim(),
-        item_group_id: values.item_group_id,
-        default_unit_id: values.default_unit_id,
-        smallest_unit_id: values.smallest_unit_id,
-        note: values.note?.trim() || null,
-        is_active: values.is_active,
-        is_stock_tracked: values.is_stock_tracked,
-        conversions: normalized.map((row) => ({
-          unit_id: row.unit_id,
-          quantity_in_smallest_unit: row.quantity_in_smallest_unit as number,
-          is_active:
-            row.unit_id === values.default_unit_id ||
-            row.unit_id === values.smallest_unit_id
-              ? true
-              : row.is_active
-        }))
-      };
-
+      const payload = buildItemPayload(values, conversions, unitLabel);
       setSaving(true);
 
       if (editingItem) {

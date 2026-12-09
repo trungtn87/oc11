@@ -1,25 +1,13 @@
 import type { PageKey } from "./navigation";
-import { useEffect, useState } from "react";
-import { Button, Card, Col, Input, message, Progress, Row, Select, Space, Statistic, Tag, Typography } from "antd";
-import { getFundAccounts, getFundTransactions, getInventoryStock, getPurchaseReceipts, getSaleOrders } from "./api";
-import type { FundAccount, FundTransaction, InventoryStock, PurchaseReceipt, SaleOrder } from "./types";
+import { useState } from "react";
+import { Button, Card, Col, Input, Progress, Row, Select, Space, Statistic, Tag, Typography } from "antd";
+import { localDay, useDashboard, useToday } from "./dashboardData";
+import type { DashboardSummary } from "./types";
 
 const { Title, Text } = Typography;
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("vi-VN").format(value) + " đ";
-}
-
-function localDateKey(value: string | Date) {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return typeof value === "string" ? value.slice(0, 10) : "";
-  }
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 type DashboardPeriod =
@@ -32,11 +20,11 @@ type DashboardPeriod =
 
 function dashboardPeriodRange(
   period: DashboardPeriod,
+  day: string,
   customFrom = "",
   customTo = ""
 ): { from: string; to: string } {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const today = new Date(day + "T00:00:00");
 
   if (period === "CUSTOM") {
     return { from: customFrom, to: customTo };
@@ -60,7 +48,7 @@ function dashboardPeriodRange(
     from = new Date(today.getFullYear(), 0, 1);
   }
 
-  return { from: localDateKey(from), to: localDateKey(to) };
+  return { from: localDay(from), to: localDay(to) };
 }
 
 function dashboardPeriodLabel(period: DashboardPeriod) {
@@ -87,180 +75,13 @@ function formatDateTime(value: string) {
 }
 
 export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) => void }) {
-  const [loading, setLoading] = useState(true);
-  const [dashboardError, setDashboardError] = useState("");
-  const [purchaseReceipts, setPurchaseReceipts] = useState<PurchaseReceipt[]>([]);
-  const [fundAccounts, setFundAccounts] = useState<FundAccount[]>([]);
-  const [fundTransactions, setFundTransactions] = useState<FundTransaction[]>([]);
-  const [inventoryStock, setInventoryStock] = useState<InventoryStock[]>([]);
-  const [salesOrders, setSalesOrders] = useState<SaleOrder[]>([]);
   const [period, setPeriod] = useState<DashboardPeriod>("TODAY");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadDashboard() {
-      setLoading(true);
-      setDashboardError("");
-
-      try {
-        const [receipts, accounts, cashLedger, bankLedger, stock, orders] =
-          await Promise.all([
-            getPurchaseReceipts(),
-            getFundAccounts(),
-            getFundTransactions({ account_type: "CASH" }),
-            getFundTransactions({ account_type: "BANK" }),
-            getInventoryStock(),
-            getSaleOrders()
-          ]);
-
-        if (cancelled) {
-          return;
-        }
-
-        setPurchaseReceipts(receipts);
-        setFundAccounts(accounts);
-        setFundTransactions([...cashLedger.items, ...bankLedger.items]);
-        setInventoryStock(stock);
-        setSalesOrders(orders);
-      } catch (error) {
-        if (!cancelled) {
-          setDashboardError(
-            error instanceof Error
-              ? error.message
-              : "Không tải được dữ liệu tổng quan."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    void loadDashboard();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const range = dashboardPeriodRange(period, customFrom, customTo);
-  const inSelectedPeriod = (value: string) => {
-    const key = localDateKey(value);
-    if (!range.from || !range.to) return false;
-    return key >= range.from && key <= range.to;
-  };
-
-  const activeReceipts = purchaseReceipts.filter((receipt) => !receipt.is_void);
-  const periodReceipts = activeReceipts.filter((receipt) =>
-    inSelectedPeriod(receipt.receipt_time)
-  );
-  const periodTransactions = fundTransactions.filter((transaction) =>
-    inSelectedPeriod(transaction.transaction_time)
-  );
-  const normalPeriodTransactions = periodTransactions.filter(
-    (transaction) => transaction.transaction_type === "NORMAL"
-  );
-  const periodSalesOrders = salesOrders.filter(
-    (order) => order.status !== "VOID" && inSelectedPeriod(order.order_time)
-  );
-
-  const periodSalesTotal = periodSalesOrders.reduce(
-    (sum, order) => sum + order.total_amount,
-    0
-  );
-  const periodPurchaseTotal = periodReceipts.reduce(
-    (sum, receipt) => sum + receipt.total_amount,
-    0
-  );
-  const periodExpenseTotal = normalPeriodTransactions
-    .filter((transaction) => transaction.direction === "OUT")
-    .reduce((sum, transaction) => sum + transaction.amount, 0);
-  const periodIncomeTotal = normalPeriodTransactions
-    .filter((transaction) => transaction.direction === "IN")
-    .reduce((sum, transaction) => sum + transaction.amount, 0);
-  const totalFundBalance = fundAccounts.reduce(
-    (sum, account) => sum + account.current_balance,
-    0
-  );
-
-  const stockAvailableCount = inventoryStock.filter(
-    (item) => item.stock_quantity > 0
-  ).length;
-  const stockEmptyCount = inventoryStock.filter(
-    (item) => item.stock_quantity <= 0
-  ).length;
-  const stockPercent =
-    inventoryStock.length > 0
-      ? Math.round((stockAvailableCount / inventoryStock.length) * 100)
-      : 0;
-
-  const recentActivities = [
-    ...periodReceipts.map((receipt) => ({
-      id: `purchase-${receipt.id}`,
-      time: receipt.receipt_time,
-      title: `Nhập hàng ${receipt.receipt_code}`,
-      description: receipt.supplier_name,
-      amount: receipt.total_amount,
-      direction: "PURCHASE" as const
-    })),
-    ...periodTransactions
-      .filter((transaction) => transaction.transaction_type === "NORMAL")
-      .map((transaction) => ({
-        id: `fund-${transaction.id}`,
-        time: transaction.transaction_time,
-        title:
-          transaction.direction === "IN"
-            ? `Phiếu thu ${transaction.reference_code ?? ""}`.trim()
-            : `Phiếu chi ${transaction.reference_code ?? ""}`.trim(),
-        description:
-          transaction.description ||
-          transaction.category_name ||
-          transaction.fund_account_name,
-        amount: transaction.amount,
-        direction: transaction.direction
-      }))
-  ]
-    .sort(
-      (a, b) =>
-        new Date(b.time).getTime() - new Date(a.time).getTime()
-    )
-    .slice(0, 6);
-
-  const metricCards = [
-    {
-      label: `Doanh thu ${dashboardPeriodLabel(period)}`,
-      value: periodSalesTotal,
-      suffix: "đ",
-      tone: "green",
-      note: `${periodSalesOrders.length} đơn bán`
-    },
-    {
-      label: `Nhập hàng ${dashboardPeriodLabel(period)}`,
-      value: periodPurchaseTotal,
-      suffix: "đ",
-      tone: "blue",
-      note: `${periodReceipts.length} phiếu nhập`
-    },
-    {
-      label: `Chi ${dashboardPeriodLabel(period)}`,
-      value: periodExpenseTotal,
-      suffix: "đ",
-      tone: "red",
-      note: "Không tính chuyển quỹ / cân đối"
-    },
-    {
-      label: "Tổng số dư quỹ",
-      value: totalFundBalance,
-      suffix: "đ",
-      tone: "orange",
-      note: `Số dư hiện tại · ${fundAccounts.length} quỹ / tài khoản`
-    }
-  ];
-
+  const today = useToday();
+  const range = dashboardPeriodRange(period, today, customFrom, customTo);
+  const { data, loading, status, valid, refresh } = useDashboard(range.from, range.to);
   const quickActions: { label: string; target: PageKey; disabled: boolean }[] = [
     { label: "Bán hàng (POS)", target: "sales-pos", disabled: false },
     { label: "Nhập hàng", target: "purchase-orders", disabled: false },
@@ -274,16 +95,10 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
       <div className="dashboard-heading">
         <div>
           <Title level={2}>Tổng quan</Title>
-          <Text type="secondary">
-            Các phần đã có dữ liệu thật được cập nhật trực tiếp từ hệ thống.
-          </Text>
-          {dashboardError ? (
-            <div className="dashboard-error">
-              <Text type="danger">{dashboardError}</Text>
-            </div>
-          ) : null}
+          <Text type="secondary" role="status">{status}</Text>
         </div>
         <Space wrap>
+          <Button onClick={refresh} disabled={!valid || loading}>Làm mới</Button>
           <Select
             value={period}
             onChange={(value) => setPeriod(value as DashboardPeriod)}
@@ -335,13 +150,64 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
         </div>
       </Card>
 
+      {data && <DashboardMetrics data={data} period={period} onNavigate={onNavigate} />}
+    </>
+  );
+}
+
+function DashboardMetrics({ data, period, onNavigate }: {
+  data: DashboardSummary; period: DashboardPeriod; onNavigate: (key: PageKey) => void;
+}) {
+  const { sales, purchases, funds, stock, cash } = data;
+  const stockAvailableCount = stock.positive;
+  const stockEmptyCount = stock.zero + stock.negative;
+  const stockCount = stockAvailableCount + stockEmptyCount;
+  const stockPercent = stockCount ? Math.round(stockAvailableCount / stockCount * 100) : 0;
+  const recentActivities = [
+    ...data.recent_receipts.map(r => ({ id: `purchase-${r.id}`, time: r.receipt_time,
+      title: `Nhập hàng ${r.receipt_code}`, description: r.supplier_name, amount: r.total_amount, direction: "PURCHASE" })),
+    ...data.recent_transactions.map(t => ({ ...t, id: `fund-${t.id}`,
+      title: `${t.direction === "IN" ? "Phiếu thu" : "Phiếu chi"} ${t.reference_code ?? ""}`.trim() }))
+  ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time)).slice(0, 6);
+  const metricCards = [
+    {
+      label: `Doanh thu ${dashboardPeriodLabel(period)}`,
+      value: sales.revenue,
+      suffix: "đ",
+      tone: "green",
+      note: `${sales.count} đơn đã chốt · ${sales.debt_count} đơn còn nợ`
+    },
+    {
+      label: `Nhập hàng ${dashboardPeriodLabel(period)}`,
+      value: purchases.total,
+      suffix: "đ",
+      tone: "blue",
+      note: `${purchases.count} phiếu nhập`
+    },
+    {
+      label: `Chi ${dashboardPeriodLabel(period)}`,
+      value: cash.expense,
+      suffix: "đ",
+      tone: "red",
+      note: "Không tính chuyển quỹ / cân đối"
+    },
+    {
+      label: "Tổng số dư quỹ",
+      value: funds.balance,
+      suffix: "đ",
+      tone: "orange",
+      note: `Số dư hiện tại · ${funds.count} quỹ / tài khoản`
+    }
+  ];
+
+  return (
+    <>
       <Row gutter={[14, 14]} className="metrics-row">
         {metricCards.map((metric) => (
           <Col xs={24} sm={12} xl={6} key={metric.label}>
             <Card
               className={`metric-card metric-${metric.tone}`}
               bordered={false}
-              loading={loading}
             >
               <Statistic
                 title={metric.label}
@@ -367,13 +233,12 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
           <Card
             className="dashboard-card"
             title={`Doanh thu ${dashboardPeriodLabel(period)}`}
-            loading={loading}
           >
             <Row gutter={[16, 16]}>
               <Col xs={24} md={8}>
                 <Statistic
                   title="Tổng tiền đơn"
-                  value={periodSalesTotal}
+                  value={sales.revenue}
                   suffix="đ"
                   formatter={(value) =>
                     new Intl.NumberFormat("vi-VN").format(Number(value))
@@ -383,16 +248,13 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
               <Col xs={24} md={8}>
                 <Statistic
                   title="Số đơn"
-                  value={periodSalesOrders.length}
+                  value={sales.count}
                 />
               </Col>
               <Col xs={24} md={8}>
                 <Statistic
-                  title="Thực thu"
-                  value={periodSalesOrders.reduce(
-                    (sum, order) => sum + (order.actual_received_amount ?? 0),
-                    0
-                  )}
+                  title="Đã thu của đơn trong kỳ"
+                  value={sales.collected}
                   suffix="đ"
                   formatter={(value) =>
                     new Intl.NumberFormat("vi-VN").format(Number(value))
@@ -404,20 +266,20 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
         </Col>
 
         <Col xs={24} xl={8}>
-          <Card className="dashboard-card" title="Tình trạng tồn kho" loading={loading}>
-            {inventoryStock.length > 0 ? (
+          <Card className="dashboard-card" title="Tình trạng tồn kho hiện tại">
+            {stockCount > 0 ? (
               <div className="dashboard-stock-summary">
                 <Progress
                   type="circle"
                   percent={stockPercent}
                   size={150}
-                  format={() => `${stockAvailableCount}/${inventoryStock.length}`}
+                  format={() => `${stockAvailableCount}/${stockCount}`}
                   strokeWidth={12}
                 />
                 <div className="dashboard-stock-copy">
                   <Text strong>{stockAvailableCount} mặt hàng đang có tồn</Text>
                   <Text type={stockEmptyCount > 0 ? "danger" : "secondary"}>
-                    {stockEmptyCount} mặt hàng hết hoặc âm kho
+                    {stock.zero} mặt hàng hết · {stock.negative} mặt hàng âm kho
                   </Text>
                   <Button size="small" onClick={() => onNavigate("stock")}>
                     Xem tồn kho
@@ -439,25 +301,24 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
           <Card
             className="dashboard-card"
             title={`Dòng tiền ${dashboardPeriodLabel(period)}`}
-            loading={loading}
           >
             <div className="dashboard-money-summary">
               <div>
                 <Text type="secondary">Thu</Text>
                 <Text strong className="dashboard-money-in">
-                  {formatMoney(periodIncomeTotal)}
+                  {formatMoney(cash.income)}
                 </Text>
               </div>
               <div>
                 <Text type="secondary">Chi</Text>
                 <Text strong type="danger">
-                  {formatMoney(periodExpenseTotal)}
+                  {formatMoney(cash.expense)}
                 </Text>
               </div>
               <div>
                 <Text type="secondary">Chênh lệch</Text>
                 <Text strong>
-                  {formatMoney(periodIncomeTotal - periodExpenseTotal)}
+                  {formatMoney(cash.income - cash.expense)}
                 </Text>
               </div>
             </div>
@@ -471,19 +332,11 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
           <Card
             className="dashboard-card"
             title={`Nhập hàng ${dashboardPeriodLabel(period)}`}
-            extra={<Tag>{periodReceipts.length} phiếu</Tag>}
-            loading={loading}
+            extra={<Tag>{purchases.count} phiếu</Tag>}
           >
-            {periodReceipts.length > 0 ? (
+            {purchases.count > 0 ? (
               <div className="dashboard-mini-list">
-                {periodReceipts
-                  .slice()
-                  .sort(
-                    (a, b) =>
-                      new Date(b.receipt_time).getTime() -
-                      new Date(a.receipt_time).getTime()
-                  )
-                  .slice(0, 4)
+                {data.recent_receipts.slice(0, 4)
                   .map((receipt) => (
                     <div className="dashboard-mini-row" key={receipt.id}>
                       <div>
@@ -510,7 +363,6 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
           <Card
             className="dashboard-card"
             title={`Hoạt động ${dashboardPeriodLabel(period)}`}
-            loading={loading}
           >
             {recentActivities.length > 0 ? (
               <div className="dashboard-activity-list">

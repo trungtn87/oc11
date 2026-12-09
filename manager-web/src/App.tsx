@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, useState } from "react";
 import { Card, Layout, Menu, Tabs, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
@@ -13,20 +13,24 @@ import type { SaleOrder, VoucherPrefill } from "./types";
 import FundTransactionCategoriesPage from "./FundTransactionCategoriesPage";
 import InventoryStockPage from "./InventoryStockPage";
 import ConsumptionPage from "./ConsumptionPage";
-import PurchaseOrdersPage from "./PurchaseOrdersPage";
-import CostRecipesPage from "./CostRecipesPage";
 import MenuGroupsPage from "./MenuGroupsPage";
-import MenuItemsPage from "./MenuItemsPage";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import SurchargesPage from "./SurchargesPage";
 
 import { isPageKey, pageTitles, type PageKey } from "./navigation";
 import Dashboard from "./Dashboard";
-import InventoryItemsPage from "./InventoryItemsPage";
 import ItemGroupsPage from "./ItemGroupsPage";
 import UnitsPage from "./UnitsPage";
 import SuppliersPage from "./SuppliersPage";
-import BackupSettingsPage from "./BackupSettingsPage";
+
+import ModuleBoundary from "./ModuleBoundary";
+import { useToday } from "./dashboardData";
+
+const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
+const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
+const PurchaseOrdersPage = lazy(() => import("./PurchaseOrdersPage"));
+const MenuItemsPage = lazy(() => import("./MenuItemsPage"));
+const BackupSettingsPage = lazy(() => import("./BackupSettingsPage"));
 
 const { Header, Content, Sider } = Layout;
 const { Title, Text } = Typography;
@@ -144,27 +148,12 @@ function App() {
   const [linkedPurchaseReceiptId, setLinkedPurchaseReceiptId] = useState<number | null>(null);
   const [linkedSaleOrderId, setLinkedSaleOrderId] = useState<number | null>(null);
   const [editingSaleOrder, setEditingSaleOrder] = useState<SaleOrder | null>(null);
-  const today = new Intl.DateTimeFormat("vi-VN").format(new Date());
+  const todayKey = useToday();
+  const today = new Intl.DateTimeFormat("vi-VN").format(new Date(todayKey + "T00:00:00"));
 
   const renderPage = () => {
     if (page === "dashboard") {
       return <Dashboard onNavigate={setPage} />;
-    }
-
-    if (page === "sales-pos") {
-      return (
-        <SalesPosPage
-          editingOrder={editingSaleOrder}
-          onEditDone={() => {
-            setEditingSaleOrder(null);
-            setPage("sales-orders");
-          }}
-          onOpenOrders={() => {
-            setEditingSaleOrder(null);
-            setPage("sales-orders");
-          }}
-        />
-      );
     }
 
     if (page === "sales-orders") {
@@ -264,7 +253,7 @@ function App() {
     if (page === "money-ledgers") {
       const openSourceDocument = (sourceType: string, sourceId: string) => {
         const documentId = Number(sourceId);
-        if (!Number.isInteger(documentId) || documentId <= 0) {
+        if (!Number.isSafeInteger(documentId) || documentId <= 0 || String(documentId) !== sourceId) {
           return;
         }
 
@@ -353,7 +342,13 @@ function App() {
           mode="inline"
           selectedKeys={[page]}
           items={menuItems}
-          onClick={({ key }) => { if (isPageKey(key)) setPage(key); }}
+          onClick={({ key }) => {
+            if (!isPageKey(key) || key === page) return;
+            setLinkedPurchaseReceiptId(null);
+            setLinkedSaleOrderId(null);
+            setVoucherPrefill(null);
+            setPage(key);
+          }}
           className="main-menu"
         />
       </Sider>
@@ -378,7 +373,25 @@ function App() {
           </div>
         </Header>
 
-        <Content className="content">{renderPage()}</Content>
+        <Content className="content">
+          {(page === "sales-pos" || editingSaleOrder !== null) && (
+            <div hidden={page !== "sales-pos"}>
+              <SalesPosPage
+                key={editingSaleOrder?.id ?? "new"}
+                editingOrder={editingSaleOrder}
+                onEditDone={() => {
+                  setEditingSaleOrder(null);
+                  setPage("sales-orders");
+                }}
+                onOpenOrders={() => {
+                  setEditingSaleOrder(null);
+                  setPage("sales-orders");
+                }}
+              />
+            </div>
+          )}
+          {page !== "sales-pos" && <ModuleBoundary key={page}>{renderPage()}</ModuleBoundary>}
+        </Content>
       </Layout>
     </Layout>
   );

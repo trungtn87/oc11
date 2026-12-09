@@ -879,3 +879,19 @@ export type SalePaymentInput = {
   customer_id?: number | null;
   request_einvoice?: boolean;
 };
+
+export type DashboardSummary = {
+  from_date: string;
+  to_date: string;
+  as_of: string;
+  sales: { count: number; revenue: number; collected: number; debt: number; debt_count: number };
+  purchases: { count: number; total: number; paid: number; debt: number; debt_count: number };
+  cash: { income: number; expense: number };
+  funds: { count: number; balance: number };
+  accounts: Pick<FundAccount, "id" | "name" | "type" | "bank_name" | "current_balance" | "is_active">[];
+  stock: { positive: number; zero: number; negative: number; estimated_value: number };
+  alerts: { id: number; name: string; quantity: number; unit: string; unit_price: number | null }[];
+  recent_receipts: Pick<PurchaseReceipt, "id" | "receipt_code" | "receipt_time" | "supplier_name" | "total_amount">[];
+  recent_transactions: { id: number; time: string; direction: "IN" | "OUT"; reference_code: string | null;
+    description: string; amount: number }[];
+};

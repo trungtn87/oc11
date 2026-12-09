@@ -1,4 +1,5 @@
 import type {
+  DashboardSummary,
   BackupStatus,
   FundAccount,
   FundAccountInput,
@@ -407,11 +408,13 @@ export function updateFundTransactionCategory(
 }
 
 
-export function getPurchaseReceipts(params?: {
+type ReceiptFilters = {
   supplier_id?: number;
   payment_status?: "PAID" | "DEBT";
   search?: string;
-}): Promise<PurchaseReceipt[]> {
+};
+
+function receiptQuery(params?: ReceiptFilters) {
   const query = new URLSearchParams();
   if (params?.supplier_id !== undefined) {
     query.set("supplier_id", String(params.supplier_id));
@@ -422,8 +425,19 @@ export function getPurchaseReceipts(params?: {
   if (params?.search?.trim()) {
     query.set("search", params.search.trim());
   }
-  const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<PurchaseReceipt[]>(`/api/purchase-receipts${suffix}`);
+  return query;
+}
+
+export function getPurchaseReceipts(params?: ReceiptFilters) {
+  return request<PurchaseReceipt[]>(`/api/purchase-receipts?${receiptQuery(params)}`);
+}
+
+export function getPurchaseReceiptPage(params: ReceiptFilters, page: number) {
+  const query = receiptQuery(params);
+  query.set("page", String(page));
+  return request<{ items: PurchaseReceipt[]; total_count: number; page: number }>(
+    `/api/purchase-receipts/page?${query}`
+  );
 }
 
 export function getPurchaseReceipt(id: number): Promise<PurchaseReceipt> {
@@ -915,4 +929,9 @@ export function printSaleOrderCancellation(orderId: number): Promise<PosPrintRes
   return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-cancel`, {
     method: "POST"
   });
+}
+
+export function getDashboardSummary(from: string, to: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ from_date: from, to_date: to });
+  return request<DashboardSummary>(`/api/dashboard/summary?${query}`, { signal });
 }
