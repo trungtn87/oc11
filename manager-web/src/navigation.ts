@@ -17,6 +17,7 @@ export const pageTitles = {
   "stock-sales": "Kho tiêu thụ",
   "fund-accounts": "Quỹ tiền mặt & tài khoản ngân hàng",
   "money-ledgers": "Sổ tiền mặt - Sổ tiền gửi",
+  "fund-vouchers": "Sổ thu chi",
   "cash-categories": "Loại thu/chi",
   "report-revenue": "Báo cáo doanh thu",
   "report-stock": "Báo cáo tồn kho",

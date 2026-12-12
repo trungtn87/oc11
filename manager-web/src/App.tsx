@@ -4,6 +4,7 @@ import type { MenuProps } from "antd";
 import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
 import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
 import { BankLedgerPage, CashLedgerPage } from "./MoneyLedgerPage";
+import FundVouchersPage from "./FundVouchersPage";
 import { SalesOrdersPage, SalesPosPage } from "./SalesPage";
 import { EinvoiceRequestsPage, EinvoiceSettingsPanel } from "./EinvoicePage";
 import { EINVOICE_ENABLED } from "./features";
@@ -100,6 +101,7 @@ const menuItems: MenuProps["items"] = [
     children: [
       pageItem("fund-accounts", <WalletOutlined />),
       pageItem("money-ledgers", <FileTextOutlined />),
+      pageItem("fund-vouchers", <AuditOutlined />),
       pageItem("cash-categories", <TagsOutlined />)
     ]
   },
@@ -143,6 +145,7 @@ function PlaceholderPage({ title }: { title: string }) {
 }
 
 function App() {
+  const [ledgerTab, setLedgerTab] = useState("cash");
   const [page, setPage] = useState<PageKey>("dashboard");
   const [voucherPrefill, setVoucherPrefill] = useState<VoucherPrefill | null>(null);
   const [linkedPurchaseReceiptId, setLinkedPurchaseReceiptId] = useState<number | null>(null);
@@ -268,13 +271,15 @@ function App() {
 
       return (
         <Tabs
-          defaultActiveKey="cash"
+          activeKey={ledgerTab}
+          onChange={setLedgerTab}
           items={[
             {
               key: "cash",
               label: "Sổ tiền mặt",
               children: (
                 <CashLedgerPage
+                  active={ledgerTab === "cash"}
                   initialVoucher={voucherPrefill}
                   onInitialVoucherConsumed={() => setVoucherPrefill(null)}
                   onOpenSourceDocument={openSourceDocument}
@@ -286,6 +291,7 @@ function App() {
               label: "Sổ tiền gửi",
               children: (
                 <BankLedgerPage
+                  active={ledgerTab === "bank"}
                   initialVoucher={voucherPrefill}
                   onInitialVoucherConsumed={() => setVoucherPrefill(null)}
                   onOpenSourceDocument={openSourceDocument}
@@ -293,6 +299,24 @@ function App() {
               )
             }
           ]}
+        />
+      );
+    }
+
+    if (page === "fund-vouchers") {
+      return (
+        <FundVouchersPage
+          onOpenSourceDocument={(sourceType, sourceId) => {
+            const documentId = Number(sourceId);
+            if (!Number.isInteger(documentId) || documentId <= 0) return;
+            if (sourceType === "PURCHASE_RECEIPT") {
+              setLinkedPurchaseReceiptId(documentId);
+              setPage("purchase-orders");
+            } else if (sourceType === "SALE") {
+              setLinkedSaleOrderId(documentId);
+              setPage("sales-orders");
+            }
+          }}
         />
       );
     }

@@ -129,6 +129,7 @@ export type FundTransaction = {
   description: string | null;
   note: string | null;
   running_balance: number;
+  can_edit: boolean;
 };
 
 export type FundTransactionList = {
@@ -165,6 +166,15 @@ export type FundTransactionCreateInput = {
 export type FundTransactionCreateOutput = {
   created_ids: number[];
   reference_codes: string[];
+};
+
+export type FundTransactionUpdateInput = {
+  fund_account_id: number;
+  transaction_time: string;
+  category_id: number;
+  amount: number;
+  description?: string | null;
+  note?: string | null;
 };
 
 
