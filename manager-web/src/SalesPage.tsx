@@ -13,6 +13,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
 
 import {
   createSaleOrder,
@@ -1522,13 +1523,13 @@ export function SalesOrdersPage({
     {
       title: "HĐĐT",
       dataIndex: "has_einvoice",
-      width: 95,
+      width: EINVOICE_ENABLED ? 95 : 175,
       responsive: ["xl"],
       render: (value: boolean, row) =>
         value ? (
           <Tag color="blue">Đã xuất</Tag>
         ) : row.einvoice_requested ? (
-          <Tag color="processing">Chờ phát hành</Tag>
+          <Tag color={EINVOICE_ENABLED ? "processing" : "default"}>{EINVOICE_DRAFT_LABEL}</Tag>
         ) : (
           <Tag>Chưa xuất</Tag>
         )
@@ -1725,7 +1726,7 @@ export function SalesOrdersPage({
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>
                   {selected.has_einvoice ? "Đã phát hành" :
-                    selected.einvoice_requested ? "Chờ phát hành" : "Chưa phát hành"}
+                    selected.einvoice_requested ? EINVOICE_DRAFT_LABEL : "Chưa phát hành"}
                 </strong>
               </div>
               <div>

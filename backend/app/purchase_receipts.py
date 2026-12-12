@@ -473,36 +473,42 @@ def insert_receipt_lines(
         )
 
 
-def select_receipt(
-    connection: sqlite3.Connection,
-    receipt_id: int,
-) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT
-            r.id,
-            r.receipt_code,
-            r.supplier_id,
-            s.name AS supplier_name,
-            r.receipt_time,
-            r.description,
-            r.goods_total,
-            r.shipping_fee,
-            r.total_amount,
-            r.actual_paid_amount,
-            r.payment_status,
-            r.payment_reference_code,
-            r.replaces_receipt_id,
-            r.is_void,
-            r.voided_at,
-            r.created_at,
-            r.updated_at
-        FROM purchase_receipts AS r
-        JOIN suppliers AS s ON s.id = r.supplier_id
-        WHERE r.id = ?
-        """,
-        (receipt_id,),
-    ).fetchone()
+def payment_lookup(component: str) -> str:
+    # Prefer a live component, then the old goods reference/combined payment.
+    # Historical payments are still visible when inspecting void documents.
+    source = "ft.source_type = 'PURCHASE_RECEIPT' AND ft.source_id = CAST(r.id AS TEXT)"
+    matches = [f"{source} AND ft.source_component = '{component}'"]
+    if component == "GOODS":
+        matches.extend(["ft.reference_code = NULLIF(r.payment_reference_code, '')",
+                        f"{source} AND ft.source_component IS NULL"])
+    lookups = [
+        f"(SELECT ft.id FROM fund_transactions ft JOIN fund_accounts fa ON fa.id = ft.fund_account_id "
+        f"WHERE ft.direction = 'OUT' AND {match} {active} ORDER BY ft.id DESC LIMIT 1)"
+        for active in ("AND ft.is_void = 0", "") for match in matches
+    ]
+    return "COALESCE(" + ", ".join(lookups) + ")"
+
+
+RECEIPT_HEADERS = f"""
+    SELECT r.*, s.name AS supplier_name, goods.fund_account_id AS payment_fund_account_id,
+           ga.type AS payment_account_type, shipping.reference_code AS shipping_payment_reference_code,
+           shipping.fund_account_id AS shipping_payment_fund_account_id, sa.type AS shipping_payment_account_type,
+           original.receipt_code AS replaces_receipt_code, replacement.id AS replacement_receipt_id,
+           replacement.receipt_code AS replacement_receipt_code
+    FROM purchase_receipts r JOIN suppliers s ON s.id = r.supplier_id
+    LEFT JOIN fund_transactions goods ON goods.id = {payment_lookup("GOODS")}
+    LEFT JOIN fund_accounts ga ON ga.id = goods.fund_account_id
+    LEFT JOIN fund_transactions shipping ON shipping.id = {payment_lookup("SHIPPING")}
+    LEFT JOIN fund_accounts sa ON sa.id = shipping.fund_account_id
+    LEFT JOIN purchase_receipts original ON original.id = r.replaces_receipt_id
+    LEFT JOIN purchase_receipts replacement ON replacement.id = (
+        SELECT id FROM purchase_receipts WHERE replaces_receipt_id = r.id AND is_void = 0
+        ORDER BY id DESC LIMIT 1)
+"""
+
+
+def select_receipt(connection: sqlite3.Connection, receipt_id: int) -> sqlite3.Row | None:
+    return connection.execute(RECEIPT_HEADERS + " WHERE r.id = ?", (receipt_id,)).fetchone()
 
 
 def select_receipt_items(
@@ -533,116 +539,6 @@ def select_receipt_items(
         """,
         (receipt_id,),
     ).fetchall()
-
-
-def select_payment_info(
-    connection: sqlite3.Connection,
-    receipt_id: int,
-    component: str,
-    payment_reference_code: str | None = None,
-) -> sqlite3.Row | None:
-    def by_component(*, active_only: bool) -> sqlite3.Row | None:
-        active_clause = "AND ft.is_void = 0" if active_only else ""
-        return connection.execute(
-            f"""
-            SELECT
-                ft.reference_code,
-                ft.fund_account_id,
-                fa.type AS account_type
-            FROM fund_transactions AS ft
-            JOIN fund_accounts AS fa ON fa.id = ft.fund_account_id
-            WHERE ft.source_type = 'PURCHASE_RECEIPT'
-              AND ft.source_id = ?
-              AND ft.direction = 'OUT'
-              AND ft.source_component = ?
-              {active_clause}
-            ORDER BY ft.id DESC
-            LIMIT 1
-            """,
-            (str(receipt_id), component),
-        ).fetchone()
-
-    def by_reference(*, active_only: bool) -> sqlite3.Row | None:
-        if not payment_reference_code:
-            return None
-        active_clause = "AND ft.is_void = 0" if active_only else ""
-        return connection.execute(
-            f"""
-            SELECT
-                ft.reference_code,
-                ft.fund_account_id,
-                fa.type AS account_type
-            FROM fund_transactions AS ft
-            JOIN fund_accounts AS fa ON fa.id = ft.fund_account_id
-            WHERE ft.reference_code = ?
-              AND ft.direction = 'OUT'
-              {active_clause}
-            ORDER BY ft.id DESC
-            LIMIT 1
-            """,
-            (payment_reference_code,),
-        ).fetchone()
-
-    def legacy_combined(*, active_only: bool) -> sqlite3.Row | None:
-        active_clause = "AND ft.is_void = 0" if active_only else ""
-        return connection.execute(
-            f"""
-            SELECT
-                ft.reference_code,
-                ft.fund_account_id,
-                fa.type AS account_type
-            FROM fund_transactions AS ft
-            JOIN fund_accounts AS fa ON fa.id = ft.fund_account_id
-            WHERE ft.source_type = 'PURCHASE_RECEIPT'
-              AND ft.source_id = ?
-              AND ft.direction = 'OUT'
-              AND ft.source_component IS NULL
-              {active_clause}
-            ORDER BY ft.id DESC
-            LIMIT 1
-            """,
-            (str(receipt_id),),
-        ).fetchone()
-
-    active_component = by_component(active_only=True)
-    if active_component is not None:
-        return active_component
-
-    if component == "GOODS":
-        active_reference = by_reference(active_only=True)
-        if active_reference is not None:
-            return active_reference
-
-        active_legacy = legacy_combined(active_only=True)
-        if active_legacy is not None:
-            return active_legacy
-
-    # When viewing an already voided receipt there is no active money row.
-    # Fall back to the latest historical row so the original payment account
-    # remains visible for audit/re-entry, while active rows always win above.
-    historical_component = by_component(active_only=False)
-    if historical_component is not None:
-        return historical_component
-
-    if component == "GOODS":
-        historical_reference = by_reference(active_only=False)
-        if historical_reference is not None:
-            return historical_reference
-        return legacy_combined(active_only=False)
-
-    return None
-
-
-def select_receipt_link(
-    connection: sqlite3.Connection,
-    receipt_id: int | None,
-) -> sqlite3.Row | None:
-    if receipt_id is None:
-        return None
-    return connection.execute(
-        "SELECT id, receipt_code FROM purchase_receipts WHERE id = ?",
-        (receipt_id,),
-    ).fetchone()
 
 
 def select_active_replacement(
@@ -688,20 +584,6 @@ def row_to_output(
             for item in select_receipt_items(connection, row["id"])
         ]
 
-    payment = select_payment_info(
-        connection,
-        row["id"],
-        "GOODS",
-        row["payment_reference_code"],
-    )
-    shipping_payment = select_payment_info(
-        connection,
-        row["id"],
-        "SHIPPING",
-    )
-    replaces = select_receipt_link(connection, row["replaces_receipt_id"])
-    replacement = select_active_replacement(connection, row["id"])
-
     return PurchaseReceiptOutput(
         id=row["id"],
         receipt_code=row["receipt_code"],
@@ -730,21 +612,15 @@ def row_to_output(
         ),
         payment_status=row["payment_status"],
         payment_reference_code=row["payment_reference_code"],
-        payment_fund_account_id=payment["fund_account_id"] if payment else None,
-        payment_account_type=payment["account_type"] if payment else None,
-        shipping_payment_reference_code=(
-            shipping_payment["reference_code"] if shipping_payment else None
-        ),
-        shipping_payment_fund_account_id=(
-            shipping_payment["fund_account_id"] if shipping_payment else None
-        ),
-        shipping_payment_account_type=(
-            shipping_payment["account_type"] if shipping_payment else None
-        ),
+        payment_fund_account_id=row["payment_fund_account_id"],
+        payment_account_type=row["payment_account_type"],
+        shipping_payment_reference_code=row["shipping_payment_reference_code"],
+        shipping_payment_fund_account_id=row["shipping_payment_fund_account_id"],
+        shipping_payment_account_type=row["shipping_payment_account_type"],
         replaces_receipt_id=row["replaces_receipt_id"],
-        replaces_receipt_code=replaces["receipt_code"] if replaces else None,
-        replacement_receipt_id=replacement["id"] if replacement else None,
-        replacement_receipt_code=replacement["receipt_code"] if replacement else None,
+        replaces_receipt_code=row["replaces_receipt_code"],
+        replacement_receipt_id=row["replacement_receipt_id"],
+        replacement_receipt_code=row["replacement_receipt_code"],
         is_void=bool(row["is_void"]),
         voided_at=row["voided_at"],
         created_at=row["created_at"],
@@ -786,6 +662,12 @@ def list_purchase_receipts(
     payment_status: str | None = Query(default=None),
     search: str | None = Query(default=None),
 ) -> list[PurchaseReceiptOutput]:
+    where, params = receipt_filters(supplier_id, payment_status, search)
+    with connect() as connection:
+        return receipt_rows(connection, where, params)
+
+
+def receipt_filters(supplier_id, payment_status, search):
     conditions: list[str] = []
     params: list[object] = []
 
@@ -806,35 +688,38 @@ def list_purchase_receipts(
 
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
+    return where, params
+
+
+def receipt_rows(connection, where, params, *, limit=None, offset=0):
+    query = RECEIPT_HEADERS + f" {where} ORDER BY r.receipt_time DESC, r.id DESC"
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        params = [*params, limit, offset]
+    return [row_to_output(connection, row, include_items=False)
+            for row in connection.execute(query, params)]
+
+
+class ReceiptPage(BaseModel):
+    items: list[PurchaseReceiptOutput]
+    total_count: int
+    page: int
+
+
+@router.get("/page", response_model=ReceiptPage)
+def purchase_receipt_page(page: int = Query(1, ge=1, le=2_147_483_647),
+                          page_size: int = Query(30, ge=1, le=100),
+                          supplier_id: int | None = None, payment_status: str | None = None,
+                          search: str | None = None):
+    where, params = receipt_filters(supplier_id, payment_status, search)
     with connect() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT
-                r.id,
-                r.receipt_code,
-                r.supplier_id,
-                s.name AS supplier_name,
-                r.receipt_time,
-                r.description,
-                r.goods_total,
-                r.shipping_fee,
-                r.total_amount,
-                r.actual_paid_amount,
-                r.payment_status,
-                r.payment_reference_code,
-                r.replaces_receipt_id,
-                r.is_void,
-                r.voided_at,
-                r.created_at,
-                r.updated_at
-            FROM purchase_receipts AS r
-            JOIN suppliers AS s ON s.id = r.supplier_id
-            {where}
-            ORDER BY r.receipt_time DESC, r.id DESC
-            """,
-            tuple(params),
-        ).fetchall()
-        return [row_to_output(connection, row, include_items=False) for row in rows]
+        connection.execute("BEGIN")
+        count = connection.execute(
+            "SELECT COUNT(*) FROM purchase_receipts r JOIN suppliers s ON s.id = r.supplier_id " + where, params
+        ).fetchone()[0]
+        page = min(page, max(1, (count + page_size - 1) // page_size))
+        rows = receipt_rows(connection, where, params, limit=page_size, offset=(page - 1) * page_size)
+        return ReceiptPage(items=rows, total_count=count, page=page)
 
 
 @router.get("/{receipt_id}", response_model=PurchaseReceiptOutput)
@@ -1077,22 +962,12 @@ def update_purchase_receipt(
                 goods_paid_amount=payload.goods_paid_amount,
                 shipping_fee=payload.shipping_fee,
             )
-            existing_shipping_payment = select_payment_info(
-                connection,
-                receipt_id,
-                "SHIPPING",
-            )
             goods_reference_code = (
                 str(existing["payment_reference_code"])
                 if existing["payment_reference_code"]
                 else None
             )
-            shipping_reference_code = (
-                str(existing_shipping_payment["reference_code"])
-                if existing_shipping_payment
-                and existing_shipping_payment["reference_code"]
-                else None
-            )
+            shipping_reference_code = existing["shipping_payment_reference_code"]
             if new_total_amount > 0 and payload.payment is None:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useRef, useEffect, useMemo, useState } from "react";
 import {
   Button,
   Card,
@@ -25,7 +25,7 @@ import {
   getInventoryStock,
   getItemGroups,
   getPurchaseReceipt,
-  getPurchaseReceipts,
+  getPurchaseReceiptPage,
   getSuppliers,
   getUnits,
   updateInventoryItem,
@@ -124,6 +124,10 @@ export default function PurchaseOrdersPage({
   initialReceiptId,
   onInitialReceiptConsumed
 }: PurchaseOrdersPageProps) {
+  const receiptRequest = useRef(0);
+  const appliedFilters = useRef<Parameters<typeof getPurchaseReceiptPage>[0]>({});
+  const [receiptPage, setReceiptPage] = useState(1);
+  const [receiptCount, setReceiptCount] = useState(0);
   const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -188,32 +192,36 @@ export default function PurchaseOrdersPage({
     setAccounts(nextAccounts);
   };
 
-  const loadReceipts = async () => {
+  const loadReceipts = async (page = 1, filters = appliedFilters.current) => {
+    const token = ++receiptRequest.current;
     try {
       setLoading(true);
-      setReceipts(
-        await getPurchaseReceipts({
-          supplier_id: supplierFilter === "all" ? undefined : supplierFilter,
-          payment_status: statusFilter === "all" ? undefined : statusFilter,
-          search: search || undefined
-        })
-      );
+      const result = await getPurchaseReceiptPage(filters, page);
+      if (token !== receiptRequest.current) return;
+      appliedFilters.current = filters;
+      setReceipts(result.items);
+      setReceiptCount(result.total_count);
+      setReceiptPage(result.page);
     } catch (error) {
+      if (token !== receiptRequest.current) return;
       messageApi.error(error instanceof Error ? error.message : "Không tải được phiếu nhập.");
     } finally {
-      setLoading(false);
+      if (token === receiptRequest.current) setLoading(false);
     }
   };
 
+  const applyReceiptFilters = () => loadReceipts(1, {
+    supplier_id: supplierFilter === "all" ? undefined : supplierFilter,
+    payment_status: statusFilter === "all" ? undefined : statusFilter,
+    search: search || undefined
+  });
+
   useEffect(() => {
-    void (async () => {
-      try {
-        await loadMasterData();
-        await loadReceipts();
-      } catch (error) {
-        messageApi.error(error instanceof Error ? error.message : "Không tải được dữ liệu nhập hàng.");
-      }
-    })();
+    void loadReceipts();
+    void loadMasterData().catch((error) =>
+      messageApi.error(error instanceof Error ? error.message : "Không tải được dữ liệu nhập hàng.")
+    );
+    return () => { receiptRequest.current++; };
   }, []);
 
   useEffect(() => {
@@ -881,7 +889,7 @@ export default function PurchaseOrdersPage({
           placeholder="Tìm số phiếu, nhà cung cấp, diễn giải..."
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          onSearch={() => void loadReceipts()}
+          onSearch={() => void applyReceiptFilters()}
           className="search-box"
         />
         <Select<number | "all">
@@ -906,7 +914,7 @@ export default function PurchaseOrdersPage({
             { value: "DEBT", label: "Chưa thanh toán" }
           ]}
         />
-        <Button type="primary" onClick={() => void loadReceipts()}>
+        <Button type="primary" onClick={() => void applyReceiptFilters()}>
           Lấy dữ liệu
         </Button>
       </div>
@@ -919,7 +927,8 @@ export default function PurchaseOrdersPage({
           loading={loading}
           columns={columns}
           dataSource={receipts}
-          pagination={{ pageSize: 30, showSizeChanger: false }}
+          pagination={{ current: receiptPage, pageSize: 30, total: receiptCount, showSizeChanger: false,
+            onChange: (page) => void loadReceipts(page) }}
           locale={{ emptyText: "Chưa có phiếu nhập." }}
           rowClassName={(row) => (row.is_void ? "purchase-row-void" : "")}
         />

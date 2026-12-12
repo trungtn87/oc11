@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
@@ -159,3 +161,52 @@ def test_linked_and_special_transactions_reject_mutations(tmp_path, monkeypatch)
         assert client.put(f"/api/fund-transactions/{manual_id}", json={
             **edit, "amount": 0,
         }).status_code == 422
+
+
+@pytest.mark.parametrize("account_type", ["CASH", "BANK"])
+@pytest.mark.parametrize("direction", ["IN", "OUT"])
+def test_edit_balance_matches_ledger_and_retry(tmp_path, monkeypatch, account_type, direction):
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "oc11.db"))
+    with TestClient(app) as client:
+        account, _ = add_account(client, "Quỹ thử", account_type, 1_000_000)
+        category = add_category(client, direction)
+        voucher_id = add_voucher(client, account, direction, category, 100_000)
+        payload = {
+            "fund_account_id": account["id"],
+            "transaction_time": "2026-10-12T09:00",
+            "category_id": category,
+            "amount": 250_000,
+        }
+        expected = 1_250_000 if direction == "IN" else 750_000
+        for _ in range(2):
+            response = client.put(f"/api/fund-transactions/{voucher_id}", json=payload)
+            assert response.status_code == 200, response.text
+            ledger = client.get("/api/fund-transactions", params={
+                "account_type": account_type, "fund_account_id": account["id"],
+            }).json()
+            assert ledger["closing_balance"] == expected
+            assert ledger["items"][-1]["running_balance"] == expected
+            assert balance(client, account_type, account["id"]) == expected
+            assert ledger["items"][-1]["can_edit"] is True
+            assert ledger["items"][0]["can_edit"] is False
+
+
+def test_rejected_move_rolls_back_both_balances(tmp_path, monkeypatch):
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "oc11.db"))
+    with TestClient(app) as client:
+        cash, _ = add_account(client, "Tiền mặt", "CASH", 1_000_000)
+        bank, _ = add_account(client, "Ngân hàng", "BANK", 50_000)
+        category = add_category(client, "OUT")
+        voucher_id = add_voucher(client, cash, "OUT", category, 100_000)
+        response = client.put(f"/api/fund-transactions/{voucher_id}", json={
+            "fund_account_id": bank["id"],
+            "transaction_time": "2026-10-12T09:00",
+            "category_id": category,
+            "amount": 100_000,
+        })
+        assert response.status_code == 409
+        assert balance(client, "CASH", cash["id"]) == 900_000
+        assert balance(client, "BANK", bank["id"]) == 50_000
+        ledger = client.get("/api/fund-transactions?account_type=CASH").json()
+        assert ledger["closing_balance"] == 900_000
+        assert ledger["items"][-1]["fund_account_id"] == cash["id"]

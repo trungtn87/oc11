@@ -84,11 +84,18 @@ export type InventoryItemInput = {
 
 export type FundAccountType = "CASH" | "BANK";
 
+export type PaymentBank = {
+  bin: string;
+  short_name: string;
+  name: string;
+};
+
 export type FundAccount = {
   id: number;
   name: string;
   type: FundAccountType;
   bank_name: string | null;
+  bank_bin: string | null;
   account_number: string | null;
   account_name: string | null;
   current_balance: number;
@@ -122,6 +129,7 @@ export type FundTransaction = {
   description: string | null;
   note: string | null;
   running_balance: number;
+  can_edit: boolean;
 };
 
 export type FundTransactionList = {
@@ -757,6 +765,28 @@ export type PosPrintResult = {
   printer_results: PrintDestinationResult[];
 };
 
+export type PaymentQrInput = {
+  fund_account_id: number;
+  expected_total_amount: number;
+};
+
+export type PaymentQrPrintInput = PaymentQrInput & {
+  expected_qr_payload: string;
+};
+
+export type PaymentQr = {
+  order_id: number;
+  order_code: string;
+  fund_account_id: number;
+  bank_bin: string;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  amount: number;
+  transfer_content: string;
+  qr_payload: string;
+};
+
 export type KitchenSendResult = Omit<PosPrintResult, "print_status"> & {
   print_status: "PRINTED" | "FAILED" | "NO_NEW_ITEMS";
   ticket_id: number | null;
@@ -887,4 +917,20 @@ export type SalePaymentInput = {
   expected_total_amount?: number;
   customer_id?: number | null;
   request_einvoice?: boolean;
+};
+
+export type DashboardSummary = {
+  from_date: string;
+  to_date: string;
+  as_of: string;
+  sales: { count: number; revenue: number; collected: number; debt: number; debt_count: number };
+  purchases: { count: number; total: number; paid: number; debt: number; debt_count: number };
+  cash: { income: number; expense: number };
+  funds: { count: number; balance: number };
+  accounts: Pick<FundAccount, "id" | "name" | "type" | "bank_name" | "current_balance" | "is_active">[];
+  stock: { positive: number; zero: number; negative: number; estimated_value: number };
+  alerts: { id: number; name: string; quantity: number; unit: string; unit_price: number | null }[];
+  recent_receipts: Pick<PurchaseReceipt, "id" | "receipt_code" | "receipt_time" | "supplier_name" | "total_amount">[];
+  recent_transactions: { id: number; time: string; direction: "IN" | "OUT"; reference_code: string | null;
+    description: string; amount: number }[];
 };

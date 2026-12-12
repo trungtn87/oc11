@@ -1,0 +1,156 @@
+from fastapi.testclient import TestClient
+import pytest
+
+from backend.app.database import connect, init_db
+from backend.app.main import app
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    init_db()
+    return TestClient(app)
+
+
+DAY = "2025-02-10"
+
+
+def summary(client, day=DAY):
+    response = client.get("/api/dashboard/summary", params={"from_date": day, "to_date": day})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_closed_sales_and_cash_follow_different_dates(client):
+    with connect() as db:
+        db.execute("INSERT INTO fund_accounts(name,type,current_balance) VALUES ('Cash','CASH',555)")
+        db.executemany("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount,
+                       actual_received_amount) VALUES (?,?,?,?,?,?)""", [
+            ("open", DAY + "T08:00", "OPEN", "DEBT", 800, None),
+            ("void", DAY + "T09:00", "VOID", "PAID", 900, 900),
+            ("old-debt", DAY + "T00:00", "PAID", "PAID", 120, 107),
+            ("debt", DAY + "T23:59:59", "PAID", "DEBT", 150, None),
+            ("legacy", "2025-02-11T00:20:00+07:00", "PAID", "PAID", 80, None),
+            ("next", "2025-02-11T00:00:00", "PAID", "PAID", 66, 62),
+        ])
+        db.executemany("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                       direction,amount,is_void,source_type,source_id) VALUES (1,?,?,?,?,?,?,?)""", [
+            ("2025-02-11T10:00", "NORMAL", "IN", 107, 0, "SALE", "3"),
+            (DAY, "NORMAL", "IN", 80, 0, "SALE", "5"),
+            (DAY, "NORMAL", "OUT", 20, 0, None, None),
+            (DAY, "TRANSFER", "OUT", 90, 0, None, None),
+            (DAY, "OPENING_BALANCE", "IN", 900, 0, None, None),
+            (DAY, "ADJUSTMENT", "OUT", 70, 0, None, None),
+            (DAY, "NORMAL", "IN", 77, 1, None, None),
+        ])
+    report = summary(client)
+    assert report["sales"] == dict(count=3, revenue=350, collected=187, debt=150, debt_count=1)
+    assert report["cash"] == dict(income=80, expense=20)
+    assert report["funds"] == dict(count=1, balance=555)
+    assert len(report["recent_transactions"]) == 2
+    tomorrow = summary(client, "2025-02-11")
+    assert tomorrow["sales"]["revenue"] == 66
+    assert tomorrow["cash"]["income"] == 107
+    old_filter = client.get("/api/sales/orders", params={"status": "PAID", "from_date": DAY, "to_date": DAY}).json()
+    assert {r["order_code"] for r in old_filter} == {"old-debt", "legacy"}
+
+
+def test_actual_purchase_paid_and_replacement(client):
+    with connect() as db:
+        db.execute("INSERT INTO suppliers(name) VALUES ('A')")
+        db.execute("INSERT INTO fund_accounts(name,type) VALUES ('C','CASH')")
+        db.executemany("""INSERT INTO purchase_receipts(receipt_code,supplier_id,receipt_time,total_amount,
+                       shipping_fee,actual_paid_amount,payment_status,is_void,replaces_receipt_id,payment_reference_code)
+                       VALUES (?,1,?,100,10,?,?,?,?,?)""", [
+            ("void", DAY, 99, "PAID", 1, None, None),
+            ("replacement", DAY, 89, "PAID", 0, 1, None),
+            ("debt-with-shipping", DAY, None, "DEBT", 0, None, None),
+            ("legacy-header", DAY, None, "PAID", 0, None, None),
+            ("paid-later", DAY, None, "PAID", 0, None, "PC5"),
+            ("legacy-ref", DAY, None, "PAID", 0, None, "old"),
+        ])
+        db.executemany("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                         direction,amount,source_type,source_id,source_component,reference_code,is_void)
+                         VALUES (1,?,'NORMAL','OUT',?,'PURCHASE_RECEIPT',?,?,?,?)""", [
+            (DAY, 79, "2", "GOODS", "goods", 0), (DAY, 10, "2", "SHIPPING", "ship", 0),
+            (DAY, 10, "3", "SHIPPING", "ps3", 0), (DAY, 20, "3", "SHIPPING", "void", 1),
+            ("2025-02-11", 100, "5", None, "PC5", 0), (DAY, 10, "5", "SHIPPING", "ps5", 0),
+            (DAY, 86, None, None, "old", 0), (DAY, 10, "6", "SHIPPING", "s6", 0),
+        ])
+    actual = summary(client)
+    assert actual["purchases"] == dict(count=5, total=500, paid=405, debt=90, debt_count=1)
+    assert actual["cash"]["expense"] == 205
+    assert summary(client, "2025-02-11")["cash"]["expense"] == 100
+    assert "void" not in [r["receipt_code"] for r in actual["recent_receipts"]]
+
+
+def test_inventory_scope_value_unit_and_alert_limit(client):
+    with connect() as db:
+        db.execute("INSERT INTO units(name) VALUES ('g'),('kg')")
+        db.execute("INSERT INTO item_groups(name) VALUES ('Test')")
+        db.execute("INSERT INTO suppliers(name) VALUES ('Test')")
+        for i in range(1, 29):
+            db.execute("""INSERT INTO items(name,item_group_id,smallest_unit_id,default_unit_id,is_active,is_stock_tracked)
+                          VALUES (?,1,1,2,?,?)""", (f"item{i}", i != 26, i != 27))
+            db.execute("INSERT INTO item_unit_conversions VALUES (NULL,?,2,1000,1)", (i,))
+        db.executemany("""INSERT INTO inventory_movements(item_id,movement_time,source_type,quantity_delta)
+                          VALUES (?,?,'OTHER',?)""", [(1, DAY, -500), (2, DAY, 1000), (26, DAY, 100), (27, DAY, -40),
+                                                        (28, "2999-01-01", 42)])
+        db.execute("""INSERT INTO purchase_receipts(receipt_code,supplier_id,receipt_time,payment_status)
+                      VALUES ('p',1,?,'DEBT')""", (DAY,))
+        db.executemany("""INSERT INTO purchase_receipt_items(purchase_receipt_id,item_id,unit_id,quantity,conversion_factor,
+                          quantity_in_smallest_unit,unit_price,line_total) VALUES (1,?,2,1,1000,1000,120,120)""", [(2,), (26,)])
+    actual = summary(client)
+    assert actual["stock"] == dict(positive=1, negative=1, zero=24, estimated_value=132)
+    assert len(actual["alerts"]) == 20
+    assert actual["alerts"][0] == dict(id=1, name="item1", quantity=-0.5, unit="kg", unit_price=None)
+
+
+def test_pagination_search_and_text_source_identity(client):
+    with connect() as db:
+        db.execute("INSERT INTO suppliers(name) VALUES ('A')")
+        db.execute("INSERT INTO fund_accounts(name,type) VALUES ('C','CASH')")
+        db.executemany("""INSERT INTO purchase_receipts(receipt_code,supplier_id,receipt_time,total_amount,payment_status)
+                          VALUES (?,1,?,10,'DEBT')""", [(f"P{i:03}", DAY) for i in range(65)])
+        db.executemany("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                          direction,amount,source_type,source_id) VALUES (1,?,'NORMAL','OUT',1,'PURCHASE_RECEIPT',?)""",
+                       [(DAY, s) for s in ["1", "1x", "01", "1.0"]])
+    base = "/api/purchase-receipts"
+    page = client.get(base + "/page?page=3").json()
+    assert page["total_count"] == 65 and len(page["items"]) == 5
+    assert page["items"][-1] == client.get(base + "/1").json()
+    assert client.get(base + "/page?search=P063").json()["items"][0]["id"] == 64
+    assert len(client.get(base).json()) == 65
+    assert summary(client)["purchases"]["total"] == 650
+    ledger = client.get("/api/fund-transactions?account_type=CASH").json()["items"]
+    assert [r["source_reference_code"] for r in ledger] == ["P000", None, None, None]
+
+
+@pytest.mark.parametrize("params", [{}, {"from_date": DAY}, {"from_date": "bad", "to_date": DAY},
+                                    {"from_date": DAY, "to_date": "2025-02-09"}])
+def test_invalid_ranges(client, params):
+    assert client.get("/api/dashboard/summary", params=params).status_code == 422
+
+
+def test_summary_read_count_and_payload_are_bounded(client, monkeypatch):
+    from backend.app import dashboard
+
+    reads = []
+
+    def traced():
+        db = connect()
+        db.set_trace_callback(lambda sql: reads.append(sql) if sql.lstrip().startswith(("SELECT", "WITH")) else None)
+        return db
+
+    monkeypatch.setattr(dashboard, "connect", traced)
+    assert summary(client)["sales"]["count"] == 0
+    empty_reads = len(reads)
+    with connect() as db:
+        db.executemany("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount)
+                          VALUES (?,?,'PAID','DEBT',7)""", [(f"S{i}", DAY) for i in range(1200)])
+    reads.clear()
+    response = client.get("/api/dashboard/summary", params={"from_date": DAY, "to_date": DAY})
+    assert response.json()["sales"]["revenue"] == 8400
+    assert len(reads) == empty_reads <= 10
+    assert len(response.content) < 2048

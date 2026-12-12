@@ -37,6 +37,7 @@ class FundTransactionOutput(BaseModel):
     description: str | None
     note: str | None
     running_balance: int
+    can_edit: bool
 
 
 class FundTransactionListOutput(BaseModel):
@@ -752,6 +753,8 @@ def list_fund_transactions(
         if from_date is not None:
             opening_where.append("date(t.transaction_time) < date(?)")
             opening_params.append(from_date.isoformat())
+        else:
+            opening_where.append("0")
 
         opening_row = connection.execute(
             f"""
@@ -795,6 +798,8 @@ def list_fund_transactions(
                 t.direction,
                 t.amount,
                 t.reference_code,
+                t.group_id,
+                t.source_component,
                 t.source_type,
                 t.source_id,
                 CASE
@@ -809,9 +814,11 @@ def list_fund_transactions(
             LEFT JOIN fund_transaction_categories AS c ON c.id = t.category_id
             LEFT JOIN purchase_receipts AS pr
               ON t.source_type = 'PURCHASE_RECEIPT'
+             AND pr.id = CAST(t.source_id AS INTEGER)
              AND CAST(pr.id AS TEXT) = t.source_id
             LEFT JOIN sales_orders AS so
               ON t.source_type = 'SALE'
+             AND so.id = CAST(t.source_id AS INTEGER)
              AND CAST(so.id AS TEXT) = t.source_id
             WHERE {" AND ".join(range_where)}
             ORDER BY t.transaction_time ASC, t.id ASC
@@ -853,6 +860,13 @@ def list_fund_transactions(
                 description=row["description"],
                 note=row["note"],
                 running_balance=running_balance,
+                can_edit=(
+                    row["transaction_type"] == "NORMAL"
+                    and not row["group_id"]
+                    and not row["source_type"]
+                    and not row["source_id"]
+                    and not row["source_component"]
+                ),
             )
         )
 

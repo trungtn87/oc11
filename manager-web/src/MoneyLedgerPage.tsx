@@ -18,7 +18,8 @@ import {
   createFundTransactionCategory,
   getFundAccounts,
   getFundTransactionCategories,
-  getFundTransactions
+  getFundTransactions,
+  updateFundTransaction
 } from "./api";
 import type {
   FundAccount,
@@ -35,6 +36,7 @@ const { TextArea } = Input;
 
 type LedgerRow = {
   key: string;
+  transaction?: FundTransaction;
   transaction_time: string | null;
   receipt_code: string | null;
   payment_code: string | null;
@@ -123,6 +125,7 @@ function preferredAccount(
 function transactionToRow(item: FundTransaction): LedgerRow {
   return {
     key: String(item.id),
+    transaction: item,
     transaction_time: item.transaction_time,
     receipt_code: item.direction === "IN" ? item.reference_code : null,
     payment_code: item.direction === "OUT" ? item.reference_code : null,
@@ -144,11 +147,13 @@ function MoneyLedgerPage({
   accountLabel,
   initialVoucher,
   onInitialVoucherConsumed,
-  onOpenSourceDocument
+  onOpenSourceDocument,
+  active = true
 }: {
   accountType: FundAccountType;
   title: string;
   accountLabel: string;
+  active?: boolean;
   initialVoucher?: VoucherPrefill | null;
   onInitialVoucherConsumed?: () => void;
   onOpenSourceDocument?: (sourceType: string, sourceId: string) => void;
@@ -165,6 +170,7 @@ function MoneyLedgerPage({
   const [totalIn, setTotalIn] = useState(0);
   const [totalOut, setTotalOut] = useState(0);
   const [closingBalance, setClosingBalance] = useState(0);
+  const [editingVoucher, setEditingVoucher] = useState<FundTransaction | null>(null);
   const [voucherOpen, setVoucherOpen] = useState(false);
   const [voucherDirection, setVoucherDirection] = useState<VoucherDirection>("IN");
   const [voucherSaving, setVoucherSaving] = useState(false);
@@ -252,13 +258,14 @@ function MoneyLedgerPage({
   };
 
   useEffect(() => {
+    if (!active) return;
     void loadAccounts();
     void loadCategories();
-  }, [accountType]);
+  }, [accountType, active]);
 
   useEffect(() => {
-    void loadLedger();
-  }, [accountType]);
+    if (active) void loadLedger();
+  }, [accountType, active]);
 
   useEffect(() => {
     if (!initialVoucher || allAccounts.length === 0 || categories.length === 0) {
@@ -295,7 +302,9 @@ function MoneyLedgerPage({
   }, [initialVoucher, allAccounts, categories, accountType]);
 
   const voucherAccounts = allAccounts.filter(
-    (account) => account.is_active && account.type === voucherAccountType
+    (account) =>
+      (account.is_active || account.id === editingVoucher?.fund_account_id) &&
+      account.type === voucherAccountType
   );
 
   const selectedVoucherAccount =
@@ -322,6 +331,7 @@ function MoneyLedgerPage({
             (account) => account.id === selectedAccountId && account.is_active
           );
 
+    setEditingVoucher(null);
     setVoucherDirection(direction);
     setVoucherSource(null);
     form.resetFields();
@@ -334,7 +344,27 @@ function MoneyLedgerPage({
     setVoucherOpen(true);
   };
 
+  const openEditVoucher = (voucher: FundTransaction) => {
+    if (!voucher.can_edit) return;
+    setEditingVoucher(voucher);
+    setVoucherDirection(voucher.direction);
+    setVoucherSource(null);
+    form.resetFields();
+    form.setFieldsValue({
+      account_type: voucher.account_type,
+      fund_account_id: voucher.fund_account_id,
+      transaction_type: "NORMAL",
+      transaction_time: voucher.transaction_time.replace(" ", "T"),
+      category_id: voucher.category_id ?? undefined,
+      amount: voucher.amount,
+      description: voucher.description ?? undefined,
+      note: voucher.note ?? undefined
+    });
+    setVoucherOpen(true);
+  };
+
   const closeVoucher = () => {
+    setEditingVoucher(null);
     setVoucherOpen(false);
     setVoucherSource(null);
     form.resetFields();
@@ -353,6 +383,22 @@ function MoneyLedgerPage({
     try {
       const values = await form.validateFields();
       setVoucherSaving(true);
+
+      if (editingVoucher) {
+        await updateFundTransaction(editingVoucher.id, {
+          fund_account_id: values.fund_account_id,
+          transaction_time: values.transaction_time,
+          category_id: values.category_id!,
+          amount: values.amount!,
+          description: values.description?.trim() || null,
+          note: values.note?.trim() || null
+        });
+        closeVoucher();
+        await loadAccounts();
+        await loadLedger();
+        messageApi.success("Đã cập nhật phiếu và số dư quỹ.");
+        return;
+      }
 
       const payload: FundTransactionCreateInput = {
         account_type: values.account_type,
@@ -447,14 +493,32 @@ function MoneyLedgerPage({
       dataIndex: "receipt_code",
       key: "receipt_code",
       width: "11%",
-      render: (value: string | null) => value || ""
+      render: (value: string | null, row) => (
+        <Space size={4} wrap>
+          {value || ""}
+          {row.transaction?.direction === "IN" && row.transaction.can_edit && (
+            <Button type="link" size="small" onClick={() => openEditVoucher(row.transaction!)}>
+              Sửa
+            </Button>
+          )}
+        </Space>
+      )
     },
     {
       title: "Phiếu chi",
       dataIndex: "payment_code",
       key: "payment_code",
       width: "11%",
-      render: (value: string | null) => value || ""
+      render: (value: string | null, row) => (
+        <Space size={4} wrap>
+          {value || ""}
+          {row.transaction?.direction === "OUT" && row.transaction.can_edit && (
+            <Button type="link" size="small" onClick={() => openEditVoucher(row.transaction!)}>
+              Sửa
+            </Button>
+          )}
+        </Space>
+      )
     },
     {
       title: "Loại thu/chi",
@@ -630,14 +694,16 @@ function MoneyLedgerPage({
       <Modal
         open={voucherOpen}
         width={650}
-        title={voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
+        title={editingVoucher
+          ? `Sửa ${voucherDirection === "IN" ? "phiếu thu" : "phiếu chi"} ${editingVoucher.reference_code || ""}`
+          : voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
         okText="Lưu phiếu"
         cancelText="Hủy"
         confirmLoading={voucherSaving}
         onCancel={closeVoucher}
         onOk={() => void saveVoucher()}
       >
-        <Form<VoucherForm> form={form} layout="vertical">
+        <Form<VoucherForm> name={`ledger-${accountType}`} form={form} layout="vertical">
           <div className="supplier-form-grid">
             <Form.Item
               label="Loại tiền"
@@ -684,7 +750,7 @@ function MoneyLedgerPage({
               name="transaction_type"
               rules={[{ required: true, message: "Chọn loại giao dịch." }]}
             >
-              <Select options={transactionTypeOptions} />
+              <Select disabled={!!editingVoucher} options={transactionTypeOptions} />
             </Form.Item>
           </div>
 
@@ -885,14 +951,17 @@ function MoneyLedgerPage({
 export function CashLedgerPage({
   initialVoucher,
   onInitialVoucherConsumed,
-  onOpenSourceDocument
+  onOpenSourceDocument,
+  active = true
 }: {
+  active?: boolean;
   initialVoucher?: VoucherPrefill | null;
   onInitialVoucherConsumed?: () => void;
   onOpenSourceDocument?: (sourceType: string, sourceId: string) => void;
 }) {
   return (
     <MoneyLedgerPage
+      active={active}
       accountType="CASH"
       title="Sổ tiền mặt"
       accountLabel="Quỹ tiền mặt"
@@ -906,14 +975,17 @@ export function CashLedgerPage({
 export function BankLedgerPage({
   initialVoucher,
   onInitialVoucherConsumed,
-  onOpenSourceDocument
+  onOpenSourceDocument,
+  active = true
 }: {
+  active?: boolean;
   initialVoucher?: VoucherPrefill | null;
   onInitialVoucherConsumed?: () => void;
   onOpenSourceDocument?: (sourceType: string, sourceId: string) => void;
 }) {
   return (
     <MoneyLedgerPage
+      active={active}
       accountType="BANK"
       title="Sổ tiền gửi"
       accountLabel="Tài khoản ngân hàng"

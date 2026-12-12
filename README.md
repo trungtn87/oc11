@@ -1,104 +1,215 @@
-# OC11
+# OC11 — Hệ thống quản lý Quán Ốc 11
 
-Hệ thống quản lý nội bộ cho Quán Ốc 11.
+OC11 là hệ thống quản lý nội bộ theo mô hình local-first: quản lý hàng hóa, nhập hàng, kho, thực đơn, bán hàng/POS và thu chi trên máy tính Windows; hỗ trợ nhập hàng và kiểm kho offline trên Android.
 
-## Mục tiêu phát hành
+## 1. Trạng thái chức năng
 
-Bản sử dụng thực tế trên Windows được phát hành dưới dạng:
+Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn nhánh `main`, không đồng nghĩa với việc tất cả đã được nghiệm thu hoặc LOCK.
 
+| Phân hệ | Phạm vi hiện có |
+| --- | --- |
+| Tổng quan | Manager và POS dùng chung [/api/dashboard/summary](docs/features/dashboard.md) để đọc số liệu bán hàng, nhập hàng, quỹ và tồn kho. Manager chọn kỳ, POS xem hôm nay. |
+| Hàng hóa | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi đơn vị, trạng thái hoạt động và cờ theo dõi tồn kho độc lập. |
+| Nhập hàng | Nhà cung cấp, phiếu nhập, dữ liệu giá nhập và mặc định nhập hàng. |
+| Kho | Tồn kho thực tế, lịch sử biến động, điều chỉnh/kiểm kho theo nhiều mặt hàng, kho tiêu thụ. |
+| Thực đơn & Cost | Nhóm thực đơn, món ăn, nguyên liệu, kiểu chế biến, định lượng/công thức và cảnh báo cost. |
+| Bán hàng | POS, đơn bán hàng, khách hàng, khu vực/bàn, phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |
+| In ấn POS | Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, tùy chọn QR chuyển khoản trên phiếu tạm tính, cấu hình máy in Windows và mẫu in. |
+| Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
+| Hóa đơn điện tử | **Tạm dừng.** Ẩn lựa chọn HĐĐT trên POS, menu HĐĐT và cấu hình MISA; backend chặn tạo yêu cầu mới. Bản nháp, lịch sử và cấu hình đã lưu được giữ nguyên. |
+| Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
+| Cài đặt | Khu vực/bàn, sao lưu; các cấu hình in được cung cấp trong giao diện quản lý/POS. Cấu hình HĐĐT tạm ẩn. |
+| Báo cáo chuyên sâu | Menu doanh thu, tồn kho, nhập hàng, thu chi, lợi nhuận hiện vẫn là trang placeholder; không nhầm với Dashboard đã lấy dữ liệu thật. |
+
+### Giới hạn cần giữ khi phát hành
+
+- HĐĐT đang tạm dừng trong OC11: không tạo thêm bản nháp (`DRAFT`) khi thanh toán hoặc qua API riêng; không thay đổi cấu hình MISA. Thanh toán tiền mặt/chuyển khoản, ghi nợ và in phiếu POS vẫn hoạt động. CUKCUK tiếp tục là nguồn phát hành thật; OC11 không gọi API phát hành thật hoặc sandbox. Xem [trạng thái tạm dừng và kế hoạch chuyển giao](docs/features/meinvoice-handoff.md).
+- Android: làm việc offline sau lần đồng bộ dữ liệu nền đầu tiên. Không tự đồng bộ nền; chỉ gửi dữ liệu khi người dùng bấm **Đồng bộ**.
+- Nghiệm thu thực tế trên Windows, máy in, LAN và Android phải thực hiện riêng; CI không thay thế kiểm thử tại quán.
+
+## 2. Kiến trúc và công nghệ
+
+```text
+Windows PC
+  OC11.exe
+    FastAPI + Manager Web (React)
+    SQLite: data/oc11.db
+    Backup: local / thư mục Google Drive Desktop
+       ^
+       | HTTP API
+       +-- OC11-POS.exe (mở giao diện POS trên cùng backend)
+       +-- Android (LAN, đồng bộ thủ công)
 ```
-OC11-Portable.zip
+
+- **Manager Web / POS UI:** React 19, TypeScript, Ant Design 5, Vite 7.
+- **Backend:** Python 3.12, FastAPI, Uvicorn; các router theo nghiệp vụ.
+- **Database:** SQLite; khởi tạo và nâng cấp schema trong `backend/app/database.py`.
+- **Windows Portable:** PyInstaller, hai EXE cùng phiên bản.
+- **Android:** Java 17, Android SDK 35 (minSdk 24), Gradle 8.9; lưu dữ liệu offline bằng SQLite riêng.
+- **CI/CD:** GitHub Actions, Pytest, build frontend, Windows Portable, Android APK.
+
+Manager Web, POS và Android giao tiếp qua backend chung, không mở trực tiếp database chính. Android có kho dữ liệu cục bộ riêng để làm việc offline.
+
+Máy chủ Portable lắng nghe cổng 8000 trên LAN (`0.0.0.0`). Giao diện quản lý tại `http://127.0.0.1:8000`, POS tại `http://127.0.0.1:8000/?mode=pos`. Chỉ sử dụng trong mạng nội bộ tin cậy; không mở cổng API trực tiếp ra Internet.
+
+## 3. Sử dụng trên Windows
+
+### Tải bản Portable
+
+1. Mở [Actions](https://github.com/trungtn87/oc11/actions).
+2. Chọn workflow **Build Windows Portable**, lần chạy thành công của phiên bản cần sử dụng.
+3. Tải artifact **OC11-Portable** và giải nén vào một thư mục trên Windows.
+4. Chạy `OC11.exe` để mở web quản lý hoặc `OC11-POS.exe` để mở giao diện bán hàng.
+
+```text
+OC11-Portable/
 ├── OC11.exe
+├── OC11-POS.exe
 ├── HUONG-DAN.txt
 └── data/
-    └── oc11.db   # tự tạo khi chạy lần đầu
+    ├── README.txt
+    ├── oc11.db       # tự tạo khi chạy lần đầu
+    ├── settings.json # cấu hình local
+    └── backups/      # mặc định nếu dùng sao lưu local
 ```
 
-Người dùng chỉ cần **tải ZIP, giải nén một lần rồi chạy `OC11.exe`**. Máy sử dụng bản portable không cần cài Python hay Node.js.
+Máy sử dụng Portable không cần cài Python hay Node.js. POS sẽ gọi EXE quản lý cùng phiên bản để khởi động backend nếu cần. OC11 có cơ chế đăng ký chạy nền khi đăng nhập Windows và nhận diện instance cũ khi cập nhật.
 
-Database luôn nằm ngoài EXE tại:
+### Nâng cấp an toàn
 
+1. Sao lưu database trước khi nâng cấp.
+2. Giữ hai EXE từ cùng một bản build trong cùng thư mục.
+3. Nếu Windows khóa file đang chạy, đóng ứng dụng/process liên quan trước khi ghi đè.
+4. Thay hai EXE và giữ nguyên toàn bộ thư mục `data/`.
+5. Khởi động lại, kiểm tra dữ liệu, POS và máy in.
+
+**Không xóa `data/oc11.db`, `data/settings.json` hoặc bản sao lưu khi cập nhật.** Không dùng database thật để thử nghiệm thay đổi schema chưa được kiểm chứng.
+
+### Sao lưu
+
+Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghiệp vụ có gọi backup; có thể sao lưu thủ công trong **Cài đặt > Sao lưu dữ liệu**.
+
+- Mặc định lưu tại `data/backups/`.
+- Có thể chọn thư mục Google Drive for desktop để Drive tự đồng bộ lên cloud. OC11 không gọi trực tiếp Google Drive API.
+- `oc11_latest.db`: bản sao mới nhất; `oc11_YYYY-MM-DD.db`: bản sao theo ngày.
+- Kiểm tra trạng thái sao lưu và khả năng khôi phục định kỳ; không coi đồng bộ Drive là bảo đảm duy nhất chống mất dữ liệu.
+
+## 4. Android — Nhập hàng và kiểm kho offline
+
+Tải artifact **OC11-NhapHang-APK** từ workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml). Workflow hiện tạo APK debug.
+
+1. Chạy OC11 trên máy tính và kết nối điện thoại vào LAN tin cậy.
+2. Cài APK, nhập địa chỉ API máy tính, ví dụ `http://192.168.1.50:8000` (thay bằng IP thực tế).
+3. Bấm **Đồng bộ** lần đầu để tải dữ liệu nền.
+4. Lập phiếu nhập hoặc kiểm kho khi offline; lưu phiếu trên điện thoại.
+5. Khi có kết nối, bấm **Đồng bộ** để gửi phiếu và cập nhật dữ liệu.
+
+Kiểm kho batch kiểm tra revision/số tồn dự kiến; nếu tồn đã thay đổi, server từ chối toàn bộ batch để tránh ghi chênh lệch cũ. ID đồng bộ giúp xử lý retry mà không tạo chứng từ kiểm kho trùng.
+
+**Cảnh báo nâng cấp APK:** APK debug từ các runner khác nhau có thể không cùng chữ ký. Nếu không cài đè được, không gỡ app khi còn phiếu chưa đồng bộ. Cần đồng bộ hết dữ liệu trước; phát hành lâu dài cần khóa ký ổn định được bảo vệ, không commit khóa vào repo.
+
+Chi tiết: [Kiểm kho offline](docs/features/stocktake-offline.md).
+
+## 5. Cấu trúc repository
+
+```text
+oc11/
+├── backend/
+│   ├── app/             # FastAPI, router nghiệp vụ, schema, backup, in POS
+│   ├── tests/           # Pytest
+│   └── requirements.txt
+├── manager-web/
+│   ├── src/             # Manager Web và POS, API client, types, CSS
+│   ├── scripts/         # kiểm tra CSS POS khi đóng gói
+│   └── package.json
+├── mobile-app/          # Android nhập hàng / kiểm kho offline
+├── docs/features/       # tài liệu nghiệp vụ và bàn giao
+├── .github/workflows/   # CI, Portable, APK
+├── launcher.py          # khởi động backend và web quản lý
+├── pos_launcher.py      # mở POS và bảo đảm backend cùng phiên bản
+├── setup-windows.bat
+└── start-oc11.bat
 ```
-data/oc11.db
-```
 
-Vì vậy khi nâng cấp ứng dụng chỉ thay `OC11.exe`, giữ nguyên thư mục `data`.
+Điểm bắt đầu khi đọc code:
+- Backend: [main.py](backend/app/main.py), [database.py](backend/app/database.py).
+- Frontend: [App.tsx](manager-web/src/App.tsx), [PosApp.tsx](manager-web/src/PosApp.tsx), [api.ts](manager-web/src/api.ts), [types.ts](manager-web/src/types.ts).
+- Dashboard: [định nghĩa KPI, cấu trúc các trang, kiểm thử và benchmark trước/sau](docs/features/dashboard.md).
+- Android: [MainActivity.java](mobile-app/app/src/main/java/com/oc11/purchase/MainActivity.java), [StocktakeActivity.java](mobile-app/app/src/main/java/com/oc11/purchase/StocktakeActivity.java), [LocalStore.java](mobile-app/app/src/main/java/com/oc11/purchase/LocalStore.java).
 
-## Trạng thái hiện tại
+## 6. Phát triển và kiểm thử
 
-- ✅ Khung **Ốc 11 Manager Web** với sidebar + topbar + dashboard.
-- ✅ Trang **Tổng quan** đã có layout chuẩn; số liệu nghiệp vụ đang để 0/chưa có dữ liệu cho đến khi module tương ứng được xây thật.
-- ✅ Feature 01 - **Nhóm hàng hóa**: Thêm / Sửa / Active-Inactive.
-- ✅ FastAPI + SQLite local.
-- ✅ GitHub Actions test backend và build frontend.
-- ✅ GitHub Actions build **Windows Portable ZIP**.
-- ⏳ Các module Hàng hóa, Nhập hàng, Kho, Thu chi, POS, Báo cáo sẽ được làm lần lượt.
+### Chạy source trên Windows
 
-## Kiến trúc giai đoạn 1
+Cài Python 3.12+ và Node.js 22+, sau đó chạy từ thư mục repo:
 
-- **Manager Web:** React + TypeScript + Ant Design
-- **Backend/API:** FastAPI
-- **Database:** SQLite chạy local
-- **Windows Portable:** PyInstaller đóng gói backend + Manager Web vào `OC11.exe`
-- **POS:** ứng dụng riêng, triển khai sau
-- **Backup:** bản sao SQLite lên Google Drive
-- **Source & CI:** GitHub + GitHub Actions
-
-Manager Web và POS không truy cập trực tiếp SQLite. Cả hai dùng Backend/API chung.
-
-## Quy trình phát triển
-
-```
-IDEA -> DATABASE -> UI -> IMPLEMENT -> TEST -> LOCK
-```
-
-## Tải bản Portable từ GitHub Actions
-
-Workflow **Build Windows Portable** chạy tự động mỗi khi code được đẩy lên `main`.
-
-Trong GitHub:
-
-1. Mở tab **Actions**.
-2. Chọn lần chạy **Build Windows Portable** mới nhất đã thành công.
-3. Tải artifact **OC11-Portable** — GitHub sẽ tải về file `OC11-Portable.zip`.
-4. Giải nén ZIP một lần vào thư mục muốn sử dụng.
-5. Chạy `OC11.exe`.
-
-## Dành cho phát triển
-
-Nếu cần chạy source code trực tiếp:
-
-### Windows lần đầu
-
-Cài Python 3.12+ và Node.js 22+, sau đó chạy:
-
-```
+```bat
 setup-windows.bat
-```
-
-Những lần sau:
-
-```
 start-oc11.bat
 ```
 
-### Test
+Lần sau chỉ cần `start-oc11.bat`. Backend ở cổng 8000, frontend dev ở `http://127.0.0.1:5173`. API health: `/api/health`; tài liệu OpenAPI: `/docs` trên backend.
 
-Backend:
+Khi chạy source, thư mục dữ liệu mặc định là `backend/data/` (khác với `data/` cạnh EXE khi chạy Portable). Có thể cấu hình thư mục riêng bằng biến môi trường `OC11_DATA_DIR`.
+
+### Kiểm thử backend (từ root repo)
 
 ```bash
+python -m pip install -r backend/requirements.txt
 python -m pytest backend/tests
 ```
 
-Frontend:
+Trên Windows nếu dùng virtualenv của script setup, dùng `.venv\Scripts\python.exe` thay cho `python`.
+
+### Build frontend (từ root repo)
 
 ```bash
 cd manager-web
+npm install
 npm run build
 ```
 
-GitHub Actions tự chạy test backend, build frontend và build bản Windows Portable.
+### Build Android (từ root repo)
 
-## Feature 01 - Nhóm hàng hóa
+Yêu cầu Java 17, Gradle 8.9, Android SDK 35.
 
-Chi tiết: `docs/features/01-item-groups.md`
+```bash
+cd mobile-app
+gradle :app:assembleDebug
+```
+
+APK: `mobile-app/app/build/outputs/apk/debug/app-debug.apk`.
+
+## 7. GitHub Actions
+
+| Workflow | Công việc | Artifact |
+| --- | --- | --- |
+| [OC11 CI](.github/workflows/ci.yml) | Pytest backend, build Manager Web; push/PR vào main | — |
+| [Build Windows Portable](.github/workflows/portable.yml) | Build frontend, kiểm tra CSS POS, PyInstaller, smoke test backend và nâng cấp; push main, PR liên quan hoặc chạy thủ công | `OC11-Portable` |
+| [Build Android APK](.github/workflows/android-apk.yml) | Build debug APK khi thay đổi các đường dẫn được workflow theo dõi hoặc chạy thủ công | `OC11-NhapHang-APK` |
+
+Artifact Windows và Android được cấu hình lưu 30 ngày. Kiểm tra trạng thái từng workflow trước khi tải bản dùng thực tế.
+
+## 8. Quy trình phát triển nghiệp vụ
+
+```text
+IDEA -> DATABASE -> UI -> IMPLEMENT -> TEST -> LOCK
+```
+
+- Chốt nghiệp vụ, schema và UI trước khi triển khai.
+- Kiểm tra ảnh hưởng chéo giữa bán hàng, kho, nhập hàng, thu chi và hóa đơn.
+- Kiểm thử tự động và nghiệm thu thực tế theo phạm vi thay đổi.
+- Chỉ LOCK khi test đạt và Owner duyệt; không tự coi chức năng đã có code là đã LOCK.
+- Khi thay đổi nghiệp vụ đã LOCK, cần thống nhất lại phạm vi và cập nhật tài liệu liên quan.
+
+### Tài liệu nghiệp vụ
+
+- [01 — Nhóm hàng hóa](docs/features/01-item-groups.md)
+- [02 — Nhà cung cấp](docs/features/02-suppliers.md)
+- [03 — Đơn vị tính](docs/features/03-units.md)
+- [04 — Hàng hóa](docs/features/04-items.md)
+- [Kiểm kho offline](docs/features/stocktake-offline.md)
+- [QR chuyển khoản trên phiếu tạm tính](docs/features/payment-qr.md)
+- [Bàn giao MISA meInvoice](docs/features/meinvoice-handoff.md)
+
+README là bản tổng quan kỹ thuật và vận hành; quy tắc chi tiết và trạng thái nghiệm thu theo tài liệu từng feature, mã nguồn và kết quả kiểm thử tương ứng.

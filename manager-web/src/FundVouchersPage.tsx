@@ -67,12 +67,7 @@ function normalizeSearch(value: string) {
 }
 
 function canEdit(transaction: FundTransaction) {
-  // The API also enforces this; UI disable is only a convenience.
-  return (
-    transaction.transaction_type === "NORMAL" &&
-    !transaction.source_type &&
-    !transaction.source_id
-  );
+  return transaction.can_edit;
 }
 
 export default function FundVouchersPage({

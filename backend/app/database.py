@@ -118,6 +118,7 @@ def init_db() -> None:
                 type TEXT NOT NULL
                     CHECK (type IN ('CASH', 'BANK')),
                 bank_name TEXT,
+                bank_bin TEXT,
                 account_number TEXT,
                 account_name TEXT,
                 current_balance INTEGER NOT NULL DEFAULT 0,
@@ -131,7 +132,7 @@ def init_db() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(fund_accounts)").fetchall()
         }
-        for column_name in ("bank_name", "account_number", "account_name"):
+        for column_name in ("bank_name", "bank_bin", "account_number", "account_name"):
             if column_name not in fund_columns:
                 connection.execute(
                     f"ALTER TABLE fund_accounts ADD COLUMN {column_name} TEXT"
@@ -1360,5 +1361,30 @@ def init_db() -> None:
                 """,
                 (item["id"], item["smallest_unit_id"]),
             )
+
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dashboard_sales_day "
+            "ON sales_orders(date(order_time)) WHERE status = 'PAID'"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dashboard_receipts_day "
+            "ON purchase_receipts(date(receipt_time)) WHERE is_void = 0"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dashboard_cash_day "
+            "ON fund_transactions(date(transaction_time)) WHERE is_void = 0 AND transaction_type = 'NORMAL'"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_receipt_payment_source "
+            "ON fund_transactions(source_id, source_component, id DESC) WHERE source_type = 'PURCHASE_RECEIPT' AND direction = 'OUT'"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_out_payment_reference "
+            "ON fund_transactions(reference_code, id DESC) WHERE direction = 'OUT'"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_purchase_lines_item "
+            "ON purchase_receipt_items(item_id, purchase_receipt_id)"
+        )
 
         connection.commit()

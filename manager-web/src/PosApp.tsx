@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AutoComplete,
   Button,
+  Checkbox,
   Input,
   InputNumber,
   message,
@@ -24,6 +25,7 @@ import {
   getSaleOrders,
   getSurchargePresets,
   getPosSettings,
+  getPosKitchenStatus,
   paySaleOrder,
   printSaleOrderCancellation,
   printSaleOrderEstimate,
@@ -34,6 +36,7 @@ import {
   updateSaleOrder,
   voidSaleOrder
 } from "./api";
+import type { PosKitchenStatus } from "./api";
 import type {
   FundAccount,
   FundAccountType,
@@ -57,6 +60,8 @@ import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import PosQuickActions from "./PosQuickActions";
 import type { PosQuickAction } from "./PosQuickActions";
+import { EINVOICE_ENABLED } from "./features";
+import PaymentQrPanel from "./PaymentQrPanel";
 
 type PosView = "DASHBOARD" | "MAP" | "ORDERS" | "SALE" | "CHECKOUT";
 
@@ -115,6 +120,7 @@ let newLineSequence = 0;
 
 export default function PosApp() {
   const [view, setView] = useState<PosView>("DASHBOARD");
+  const [salesRequested, setSalesRequested] = useState(false);
   const [areas, setAreas] = useState<RestaurantArea[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [orders, setOrders] = useState<SaleOrder[]>([]);
@@ -146,6 +152,7 @@ export default function PosApp() {
   const [editingOrder, setEditingOrder] = useState<SaleOrder | null>(null);
   const [tableId, setTableId] = useState<number | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [kitchenStatus, setKitchenStatus] = useState<PosKitchenStatus | null>(null);
   const [dirty, setDirty] = useState(false);
   const [optionItem, setOptionItem] = useState<MenuItem | null>(null);
   const [noteLineKey, setNoteLineKey] = useState<string | null>(null);
@@ -164,9 +171,14 @@ export default function PosApp() {
   const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelSaving, setCancelSaving] = useState(false);
   const [checkoutOrder, setCheckoutOrder] = useState<SaleOrder | null>(null);
+  const [estimateOpen, setEstimateOpen] = useState(false);
+  const [estimateWithQr, setEstimateWithQr] = useState(false);
+  const [estimateFundAccountId, setEstimateFundAccountId] = useState<number>();
+  const [qrPrinting, setQrPrinting] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "METHOD" | "CONFIRM">("CHOICE");
   const [requestInvoice, setRequestInvoice] = useState(false);
+  const shouldRequestInvoice = EINVOICE_ENABLED && requestInvoice;
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK" | "DEBT">("CASH");
   const [customers, setCustomers] = useState<PosCustomer[]>([]);
   const [customerId, setCustomerId] = useState<number>();
@@ -198,6 +210,7 @@ export default function PosApp() {
   }
 
   useEffect(() => {
+    if (!salesRequested) return;
     let cancelled = false;
     async function initialize() {
       try {
@@ -223,7 +236,7 @@ export default function PosApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [salesRequested]);
 
   const selectedArea =
     areas.find((area) => area.id === selectedAreaId) ?? null;
@@ -257,6 +270,48 @@ export default function PosApp() {
     [cart, editingOrder]
   );
 
+  // Derive unsent servings from acknowledged tickets, not volatile row IDs.
+  const hasKitchenPending = useMemo(() => {
+    if (!cart.length || kitchenStatus === null) return false;
+    if (kitchenStatus.retry_pending) return true;
+    const sent = new Map<string, number>();
+    const current = new Map<string, number>();
+    const keyFor = (name: string, option: string | null) =>
+      JSON.stringify([name.trim(), (option ?? "").trim()]);
+    for (const item of kitchenStatus.sent_items) {
+      const key = keyFor(item.name, item.option);
+      sent.set(key, (sent.get(key) ?? 0) + item.quantity);
+    }
+    for (const item of cart) {
+      const key = keyFor(item.name, item.optionName);
+      current.set(key, (current.get(key) ?? 0) + item.quantity);
+    }
+    return [...current].some(([key, count]) => count > (sent.get(key) ?? 0) + 0.000001);
+  }, [cart, kitchenStatus]);
+
+  const checkoutItems = useMemo(() => {
+    if (!checkoutOrder) return [];
+    const grouped = new Map<string, SaleOrder["items"][number]>();
+    for (const item of checkoutOrder.items) {
+      // Preserve annotated or surcharged rows; group plain matching dishes.
+      if (item.note || item.surcharges.length) {
+        grouped.set(`line-${item.id}`, item);
+        continue;
+      }
+      const key = JSON.stringify([
+        item.menu_item_id, item.menu_item_option_id,
+        item.item_name_snapshot, item.option_name_snapshot, item.unit_price
+      ]);
+      const previous = grouped.get(key);
+      grouped.set(key, previous
+        ? { ...previous, quantity: previous.quantity + item.quantity,
+            line_total: previous.line_total + item.line_total,
+            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges }
+        : item);
+    }
+    return [...grouped.values()];
+  }, [checkoutOrder]);
+
   const selectedTable = tables.find((table) => table.id === tableId);
 
   function changeKitchenNote(value: string) {
@@ -271,6 +326,7 @@ export default function PosApp() {
     setEditingOrder(null);
     setTableId(table.id);
     setCart([]);
+    setKitchenStatus({ sent_items: [], retry_pending: false });
     setKitchenNote(kitchenNoteDrafts.current.get(table.id) ?? "");
     setSelectedLineKey(null);
     setDirty(false);
@@ -282,7 +338,9 @@ export default function PosApp() {
   async function openExisting(orderId: number) {
     setBusy(true);
     try {
-      const order = await getSaleOrder(orderId);
+      const [order, status] = await Promise.all([
+        getSaleOrder(orderId), getPosKitchenStatus(orderId)
+      ]);
       if (order.status !== "OPEN" || order.order_type !== "DINE_IN") {
         messageApi.warning("Order này không còn đang phục vụ.");
         await refresh();
@@ -295,6 +353,7 @@ export default function PosApp() {
       }
 
       setEditingOrder(order);
+      setKitchenStatus(status);
       setTableId(order.table_id);
       setCart(
         order.items.map((item) => ({
@@ -317,6 +376,7 @@ export default function PosApp() {
       setDirty(false);
       setSearch("");
       setGroupId(null);
+      setCheckoutOrder(null);
       setView("SALE");
     } catch (error) {
       messageApi.error(
@@ -337,40 +397,23 @@ export default function PosApp() {
   }
 
   function addItem(item: MenuItem, option: MenuItemOption | null = null) {
-    const optionId = option?.id ?? null;
+    // Every tap creates an independent Order line, including repeated dishes.
     const unitPrice = option?.sale_price ?? item.base_price;
-    setCart((current) => {
-      // Only merge identical plain lines. Keep annotated lines independent.
-      const identical = current.find(
-        (line) =>
-          line.menuItemId === item.id &&
-          line.optionId === optionId &&
-          !line.note &&
-          line.surcharges.length === 0
-      );
-      if (identical) {
-        return current.map((line) =>
-          line.key === identical.key
-            ? { ...line, quantity: line.quantity + 1 }
-            : line
-        );
+    newLineSequence += 1;
+    setCart((current) => [
+      ...current,
+      {
+        key: `new-${newLineSequence}`,
+        menuItemId: item.id,
+        optionId: option?.id ?? null,
+        name: item.name,
+        optionName: option?.service_option_name ?? null,
+        unitPrice,
+        quantity: 1,
+        note: "",
+        surcharges: []
       }
-      newLineSequence += 1;
-      return [
-        ...current,
-        {
-          key: `new-${newLineSequence}`,
-          menuItemId: item.id,
-          optionId,
-          name: item.name,
-          optionName: option?.service_option_name ?? null,
-          unitPrice,
-          quantity: 1,
-          note: "",
-          surcharges: []
-        }
-      ];
-    });
+    ]);
     setDirty(true);
     setOptionItem(null);
   }
@@ -580,6 +623,7 @@ export default function PosApp() {
   }
 
   async function performSendKitchen() {
+    if (!hasKitchenPending) return;
     const saved = await saveOrder(false);
     if (!saved) return;
     setBusy(true);
@@ -612,6 +656,13 @@ export default function PosApp() {
     } catch (error) {
       messageApi.error(error instanceof Error ? error.message : "Không gửi được bếp.");
     } finally {
+      // Refresh the acknowledged quantities even after a partial printer error.
+      try {
+        setKitchenStatus(await getPosKitchenStatus(saved.id));
+      } catch {
+        setKitchenStatus(null);
+        messageApi.warning("Không kiểm tra được trạng thái gửi bếp. Hãy mở lại Order.");
+      }
       setBusy(false);
     }
   }
@@ -686,6 +737,61 @@ export default function PosApp() {
         onOk: () => tryPrintCancelSlip(orderId)
       });
     }
+  }
+
+  async function refreshCheckoutDetails() {
+    if (!checkoutOrder) return null;
+    const [order, funds] = await Promise.all([
+      getSaleOrder(checkoutOrder.id), getFundAccounts()
+    ]);
+    if (order.status !== "OPEN") {
+      messageApi.warning("Order không còn đang phục vụ. Đã cập nhật lại sơ đồ bàn.");
+      setEstimateOpen(false);
+      setPaymentOpen(false);
+      setCheckoutOrder(null);
+      setView("MAP");
+      await refresh();
+      return null;
+    }
+    setCheckoutOrder(order);
+    setAccounts(funds);
+    return { order, funds };
+  }
+
+  async function refreshPaymentQrDetails() {
+    const previousTotal = checkoutOrder?.total_amount;
+    const latest = await refreshCheckoutDetails();
+    if (!latest) return;
+    const keepActiveBank = (id: number | undefined) => latest.funds.some((account) =>
+      account.id === id && account.type === "BANK" && account.is_active
+    ) ? id : undefined;
+    setEstimateFundAccountId(keepActiveBank);
+    setPaymentFundAccountId(keepActiveBank);
+    // Follow a changed total only when the cashier has not entered a different
+    // received amount. A deliberate manual entry must never be overwritten.
+    setPaymentAmount((amount) => amount === previousTotal ? latest.order.total_amount : amount);
+  }
+
+  async function openEstimate() {
+    if (!checkoutOrder || busy) return;
+    setBusy(true);
+    try {
+      const latest = await refreshCheckoutDetails();
+      if (!latest) return;
+      const banks = latest.funds.filter((account) => account.is_active && account.type === "BANK");
+      setEstimateFundAccountId((banks.find((account) => account.is_default) ?? banks[0])?.id);
+      setEstimateWithQr(false);
+      setEstimateOpen(true);
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không tải được phiếu tạm tính.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function setQrPrintBusy(value: boolean) {
+    setQrPrinting(value);
+    setBusy(value);
   }
 
   async function printEstimate() {
@@ -779,7 +885,8 @@ export default function PosApp() {
   }
 
   function choosePayment(method: "CASH" | "BANK" | "DEBT", invoice = false) {
-    setRequestInvoice(invoice);
+    const withInvoice = EINVOICE_ENABLED && invoice;
+    setRequestInvoice(withInvoice);
     setPaymentMethod(method);
     if (method !== "DEBT") {
       setPaymentAccountType(method);
@@ -792,18 +899,27 @@ export default function PosApp() {
     } else {
       setPaymentFundAccountId(undefined);
     }
-    setPaymentStep(method === "DEBT" && !invoice ? "CUSTOMER" : "CONFIRM");
+    setPaymentStep(method === "DEBT" && !withInvoice ? "CUSTOMER" : "CONFIRM");
   }
 
-  function openPayment() {
+  async function openPayment() {
     if (!checkoutOrder || busy) return;
-    setPaymentOpen(true);
-    setPaymentStep("CHOICE");
-    setRequestInvoice(false);
-    setCustomerCreating(false);
-    setCustomerId(checkoutOrder.customer_id ?? undefined);
-    setPaymentAmount(checkoutOrder.total_amount);
-    void loadCustomers();
+    setBusy(true);
+    try {
+      const latest = await refreshCheckoutDetails();
+      if (!latest) return;
+      setPaymentOpen(true);
+      setPaymentStep("CHOICE");
+      setRequestInvoice(false);
+      setCustomerCreating(false);
+      setCustomerId(latest.order.customer_id ?? undefined);
+      setPaymentAmount(latest.order.total_amount);
+      void loadCustomers();
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không mở được thanh toán.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveCustomer() {
@@ -835,7 +951,7 @@ export default function PosApp() {
 
   async function confirmPayment() {
     if (!checkoutOrder || busy) return;
-    if ((requestInvoice || paymentMethod === "DEBT") && !customerId) {
+    if ((shouldRequestInvoice || paymentMethod === "DEBT") && !customerId) {
       messageApi.warning("Chọn khách hàng trước khi xác nhận.");
       return;
     }
@@ -857,7 +973,7 @@ export default function PosApp() {
         fund_account_id: paymentMethod === "DEBT" ? null : paymentFundAccountId,
         actual_received_amount: paymentMethod === "DEBT" ? null : Math.round(paymentAmount),
         customer_id: customerId ?? null,
-        request_einvoice: requestInvoice
+        request_einvoice: shouldRequestInvoice
       });
       setPaymentOpen(false);
       if (paid.table_id !== null) kitchenNoteDrafts.current.delete(paid.table_id);
@@ -873,7 +989,7 @@ export default function PosApp() {
       messageApi.success(paymentMethod === "DEBT"
         ? `Đã ghi nợ ${paid.order_code}; bàn đã được giải phóng.`
         : `Đã thanh toán ${paid.order_code} và ghi vào quỹ.`);
-      if (requestInvoice)
+      if (shouldRequestInvoice)
         messageApi.info("Đã lưu yêu cầu HĐĐT. Phát hành thủ công sau trên Web quản lý.");
       await refresh().catch(() => messageApi.warning(
         "Đơn đã kết thúc nhưng chưa cập nhật được sơ đồ."
@@ -887,6 +1003,18 @@ export default function PosApp() {
   }
 
   function setViewSafely(next: "DASHBOARD" | "MAP" | "ORDERS") {
+    if (busy) return;
+
+    function navigate() {
+      setView(next);
+      if (next === "DASHBOARD") {
+        if (view === next) setDashboardRevision((current) => current + 1);
+      } else if (!salesRequested) {
+        setSalesRequested(true);
+      } else {
+        void refresh().catch((error) => messageApi.error(error.message));
+      }
+    }
     if (view === "SALE" && dirty) {
       Modal.confirm({
         title: "Order chưa được lưu",
@@ -896,13 +1024,11 @@ export default function PosApp() {
         cancelText: "Ở lại",
         onOk: () => {
           setDirty(false);
-          setView(next);
-          void refresh();
+          navigate();
         }
       });
     } else {
-      setView(next);
-      void refresh();
+      navigate();
     }
   }
 
@@ -1286,7 +1412,7 @@ export default function PosApp() {
                 <strong>{money(total)} đ</strong>
               </div>
               <div className="pos-create-actions">
-                <Button className="pos-kitchen-button" disabled={busy || !cart.length}
+                <Button className="pos-kitchen-button" disabled={busy || !hasKitchenPending}
                   loading={busy} onClick={sendKitchen}>Gửi bếp</Button>
                 <Button danger disabled={busy} onClick={backToMap}>Huỷ</Button>
                 <Button className="pos-save-order" disabled={!cart.length} loading={busy}
@@ -1405,9 +1531,8 @@ export default function PosApp() {
         action={quickAction}
         onClose={() => setQuickAction(null)}
         onSaved={async () => {
-          const funds = await getFundAccounts();
-          setAccounts(funds);
           setDashboardRevision((current) => current + 1);
+          if (salesRequested) setAccounts(await getFundAccounts());
         }}
       />
 
@@ -1565,11 +1690,11 @@ export default function PosApp() {
                 <h2>Thanh toán · {checkoutOrder.area_name} / {checkoutOrder.table_name}</h2>
                 <span>{checkoutOrder.order_code}</span>
               </div>
-              <Button onClick={() => { setView("MAP"); setCheckoutOrder(null); }}>← Sơ đồ bàn</Button>
+              <Button disabled={busy} onClick={() => { setView("MAP"); setCheckoutOrder(null); }}>← Sơ đồ bàn</Button>
             </header>
             <div className="pos-checkout-items">
               <div className="pos-checkout-heading"><b>Món</b><b>SL</b><b>Thành tiền</b></div>
-              {checkoutOrder.items.map((line) => (
+              {checkoutItems.map((line) => (
                 <div className="pos-checkout-item" key={line.id}>
                   <div>
                     <strong>{line.item_name_snapshot}</strong>
@@ -1593,9 +1718,9 @@ export default function PosApp() {
               <div className="pos-checkout-total"><b>Tổng tiền</b>
                 <strong>{money(checkoutOrder.total_amount)} đ</strong></div>
               <div className="pos-checkout-actions">
-                <Button danger disabled={busy}
-                  onClick={() => confirmCancelOrder(checkoutOrder)}>Hủy order</Button>
-                <Button disabled={busy} loading={busy} onClick={() => void printEstimate()}>
+                <Button disabled={busy} loading={busy}
+                  onClick={() => void openExisting(checkoutOrder.id)}>Quay lại Order</Button>
+                <Button disabled={busy} loading={busy} onClick={openEstimate}>
                   In tạm tính
                 </Button>
                 <Button type="primary" disabled={busy} onClick={openPayment}>Thanh toán</Button>
@@ -1606,6 +1731,38 @@ export default function PosApp() {
       )}
 
       <Modal
+        open={estimateOpen}
+        title={`In phiếu tạm tính · ${checkoutOrder?.order_code ?? ""}`}
+        width={590}
+        onCancel={() => { if (!busy) setEstimateOpen(false); }}
+        footer={<Button disabled={busy} onClick={() => setEstimateOpen(false)}>Đóng</Button>}
+        destroyOnClose
+      >
+        <div className="pos-estimate-options">
+          <div className="pos-checkout-total"><b>Tổng tiền</b>
+            <strong>{money(checkoutOrder?.total_amount ?? 0)} đ</strong></div>
+          <Checkbox checked={estimateWithQr} disabled={busy}
+            onChange={(event) => setEstimateWithQr(event.target.checked)}>
+            In QR chuyển khoản trên phiếu tạm tính
+          </Checkbox>
+          {estimateWithQr ? <>
+            <label htmlFor="pos-estimate-bank">Tài khoản ngân hàng nhận tiền</label>
+            <Select<number> id="pos-estimate-bank" value={estimateFundAccountId}
+              disabled={busy} placeholder="Chọn tài khoản ngân hàng"
+              onChange={setEstimateFundAccountId}
+              options={accounts.filter((account) => account.is_active && account.type === "BANK")
+                .map((account) => ({ value: account.id,
+                  label: `${account.name}${account.account_number ? ` · ${account.account_number}` : ""}` }))} />
+            {estimateOpen && checkoutOrder && <PaymentQrPanel
+              orderId={checkoutOrder.id} totalAmount={checkoutOrder.total_amount}
+              fundAccountId={estimateFundAccountId} busy={busy} onBusyChange={setQrPrintBusy}
+              onRefresh={refreshPaymentQrDetails} />}
+          </> : <Button type="primary" loading={busy}
+            onClick={() => void printEstimate()}>In tạm tính</Button>}
+        </div>
+      </Modal>
+
+      <Modal
         open={paymentOpen}
         title={`Thanh toán · ${checkoutOrder?.order_code ?? ""}`}
         width={590}
@@ -1613,16 +1770,18 @@ export default function PosApp() {
         footer={[
           <Button key="back" disabled={busy} onClick={() => {
             if (paymentStep === "CHOICE") setPaymentOpen(false);
-            else if (requestInvoice && paymentStep === "CONFIRM") setPaymentStep("METHOD");
+            else if (shouldRequestInvoice && paymentStep === "CONFIRM") setPaymentStep("METHOD");
             else if (paymentStep === "METHOD") setPaymentStep("CUSTOMER");
             else setPaymentStep("CHOICE");
           }}>{paymentStep === "CHOICE" ? "Đóng" : "Quay lại"}</Button>,
           paymentStep === "CONFIRM" &&
-            <Button key="confirm" type="primary" loading={busy}
-              onClick={() => void confirmPayment()}>Xác nhận {paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}</Button>,
+            <Button key="confirm" type="primary" loading={busy && !qrPrinting} disabled={busy}
+              onClick={() => void confirmPayment()}>{paymentMethod === "BANK"
+                ? "Xác nhận đã nhận tiền"
+                : `Xác nhận ${paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}`}</Button>,
           paymentStep === "CUSTOMER" && customerId && !customerCreating &&
             <Button key="next" type="primary" onClick={() => {
-              if (requestInvoice) setPaymentStep("METHOD");
+              if (shouldRequestInvoice) setPaymentStep("METHOD");
               else setPaymentStep("CONFIRM");
             }}>Tiếp tục</Button>
         ]}
@@ -1636,15 +1795,15 @@ export default function PosApp() {
               <button type="button" onClick={() => choosePayment("CASH")}>💵<b>Tiền mặt</b></button>
               <button type="button" onClick={() => choosePayment("BANK")}>🏦<b>Chuyển khoản</b></button>
               <button type="button" onClick={() => choosePayment("DEBT")}>📝<b>Ghi nợ</b></button>
-              <button type="button" onClick={() => {
+              {EINVOICE_ENABLED && <button type="button" onClick={() => {
                 setRequestInvoice(true);
                 setPaymentStep("CUSTOMER");
-              }}>🧾<b>HĐĐT</b></button>
+              }}>🧾<b>HĐĐT</b></button>}
             </div>
           )}
           {paymentStep === "CUSTOMER" && (
             <div className="pos-customer-form">
-              <strong>{requestInvoice ? "Thông tin xuất HĐĐT" : "Khách hàng ghi nợ"}</strong>
+              <strong>{shouldRequestInvoice ? "Thông tin xuất HĐĐT" : "Khách hàng ghi nợ"}</strong>
               <Select<number>
                 showSearch allowClear placeholder="Tìm tên, số điện thoại hoặc MST"
                 optionFilterProp="label"
@@ -1686,7 +1845,7 @@ export default function PosApp() {
               )}
             </div>
           )}
-          {paymentStep === "METHOD" && (
+          {shouldRequestInvoice && paymentStep === "METHOD" && (
             <div className="pos-payment-method-grid">
               <button onClick={() => choosePayment("CASH", true)}>💵<b>Tiền mặt</b></button>
               <button onClick={() => choosePayment("BANK", true)}>🏦<b>Chuyển khoản</b></button>
@@ -1697,25 +1856,32 @@ export default function PosApp() {
             <div className="pos-payment-fields">
               <strong>{paymentMethod === "CASH" ? "Tiền mặt" :
                 paymentMethod === "BANK" ? "Chuyển khoản" : "Ghi nợ"}</strong>
-              {(requestInvoice || paymentMethod === "DEBT") && <div>
+              {(shouldRequestInvoice || paymentMethod === "DEBT") && <div>
                 Khách: {customers.find((customer) => customer.id === customerId)?.name
                   ?? checkoutOrder?.customer_name ?? "Chưa chọn"}
               </div>}
-              {requestInvoice && <div className="pos-invoice-draft-notice">
+              {shouldRequestInvoice && <div className="pos-invoice-draft-notice">
                 Yêu cầu HĐĐT sẽ được lưu chờ phát hành thủ công qua MISA meInvoice.
               </div>}
               {paymentMethod !== "DEBT" && (
                 <>
-                  <label>Quỹ / tài khoản nhận tiền</label>
-                  <Select value={paymentFundAccountId}
+                  <label htmlFor="pos-payment-fund">Quỹ / tài khoản nhận tiền</label>
+                  <Select id="pos-payment-fund" value={paymentFundAccountId} disabled={busy}
                     onChange={setPaymentFundAccountId}
                     options={accounts.filter((account) => account.is_active &&
                       account.type === paymentAccountType).map((account) =>
-                      ({ value: account.id, label: account.name }))} />
-                  <label>Tiền thực thu (đ)</label>
-                  <InputNumber<number> min={0} precision={0} value={paymentAmount}
+                      ({ value: account.id, label: `${account.name}${account.type === "BANK" && account.account_number ? ` · ${account.account_number}` : ""}` }))} />
+                  {paymentOpen && paymentMethod === "BANK" && checkoutOrder && <PaymentQrPanel
+                    orderId={checkoutOrder.id} totalAmount={checkoutOrder.total_amount}
+                    fundAccountId={paymentFundAccountId} busy={busy} onBusyChange={setQrPrintBusy}
+                    onRefresh={refreshPaymentQrDetails} />}
+                  <label htmlFor="pos-payment-received">Tiền thực thu (đ)</label>
+                  <InputNumber<number> id="pos-payment-received" min={0} precision={0} value={paymentAmount} disabled={busy}
                     onChange={(value) => setPaymentAmount(Number(value ?? 0))} />
                   <small>Chênh lệch: {money(paymentAmount - (checkoutOrder?.total_amount ?? 0))} đ</small>
+                  {paymentMethod === "BANK" && <small>
+                    Nhập số tiền thực tế đã nhận sau khi kiểm tra ngân hàng. Số tiền trong QR luôn là tổng hóa đơn.
+                  </small>}
                 </>
               )}
             </div>
