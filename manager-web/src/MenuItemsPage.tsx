@@ -580,6 +580,7 @@ export default function MenuItemsPage() {
       title: "Món",
       dataIndex: "name",
       key: "name",
+      minWidth: 160,
       render: (value: string) => <Text strong>{value}</Text>
     },
     {
@@ -593,6 +594,7 @@ export default function MenuItemsPage() {
       dataIndex: "base_price",
       key: "base_price",
       width: 140,
+      align: "right",
       render: formatMoney
     },
     {
@@ -605,6 +607,7 @@ export default function MenuItemsPage() {
       title: "Cost",
       key: "cost",
       width: 200,
+      align: "right",
       render: (_, row) => {
         const complete = row.options
           .filter((option) => option.current_cost !== null)
@@ -1107,6 +1110,7 @@ export default function MenuItemsPage() {
                     dataSource={filteredItems}
                     columns={itemColumns}
                     pagination={false}
+                    scroll={{ x: 1050 }}
                     locale={{ emptyText: "Chưa có món thực đơn." }}
                   />
                 </div>

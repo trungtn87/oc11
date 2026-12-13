@@ -1,5 +1,5 @@
 import { lazy, useState } from "react";
-import { Card, Layout, Menu, Tabs, Typography } from "antd";
+import { Card, ConfigProvider, Layout, Menu, Tabs, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
 import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
@@ -26,6 +26,7 @@ import SuppliersPage from "./SuppliersPage";
 
 import ModuleBoundary from "./ModuleBoundary";
 import { useToday } from "./dashboardData";
+import "./Manager.css";
 
 const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
 const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
@@ -40,7 +41,7 @@ function pageItem(key: PageKey, icon: React.ReactNode, label: string = pageTitle
   return { key, icon, label };
 }
 
-const menuItems: MenuProps["items"] = [
+const menuItems: NonNullable<MenuProps["items"]> = [
   pageItem("dashboard", <HomeOutlined />),
   {
     key: "sales",
@@ -120,14 +121,17 @@ const menuItems: MenuProps["items"] = [
   pageItem("settings", <SettingOutlined />)
 ];
 
-function BrandLogo({ collapsed }: { collapsed: boolean }) {
+const managerTheme = { token: { colorPrimary: "#1955a5" } };
+
+function BrandLogo() {
   return (
-    <div className={`brand ${collapsed ? "brand-collapsed" : ""}`}>
+    <div className="brand">
       <img
         src={oc11LogoDataUri}
         alt="Ốc 11"
         className="brand-home-logo"
       />
+      <span>Quản lý</span>
     </div>
   );
 }
@@ -153,6 +157,10 @@ function App() {
   const [editingSaleOrder, setEditingSaleOrder] = useState<SaleOrder | null>(null);
   const todayKey = useToday();
   const today = new Intl.DateTimeFormat("vi-VN").format(new Date(todayKey + "T00:00:00"));
+  const menuSection = menuItems.find((item) => item && "children" in item &&
+    item.children?.some((child) => child?.key === page));
+  const sectionTitle = page === "settings" ? pageTitles.settings :
+    menuSection && "label" in menuSection ? menuSection.label : null;
 
   const renderPage = () => {
     if (page === "dashboard") {
@@ -353,13 +361,13 @@ function App() {
     return <PlaceholderPage title={pageTitles[page]} />;
   };
 
-  return (
+  const shell = (
     <Layout className="app-shell">
       <Sider
-        width={238}
+        width={224}
         className="sidebar"
       >
-        <BrandLogo collapsed={false} />
+        <BrandLogo />
 
         <Menu
           theme="dark"
@@ -380,9 +388,11 @@ function App() {
       <Layout>
         <Header className="topbar">
           <div className="topbar-left">
-            <Text strong className="topbar-title">
-              {pageTitles[page]}
-            </Text>
+            <Text strong className="topbar-title">Web quản lý</Text>
+            {sectionTitle && <>
+              <span aria-hidden="true">/</span>
+              <Text className="topbar-section">{sectionTitle}</Text>
+            </>}
           </div>
 
           <div className="topbar-right">
@@ -419,6 +429,7 @@ function App() {
       </Layout>
     </Layout>
   );
+  return <ConfigProvider theme={managerTheme}>{shell}</ConfigProvider>;
 }
 
 export default App;

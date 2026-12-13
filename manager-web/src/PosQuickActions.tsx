@@ -5,12 +5,14 @@ import {
   createPurchaseReceipt,
   getFundAccounts,
   getInventoryItems,
+  getInventoryStock,
   getItemPurchaseDefaults,
   getSuppliers
 } from "./api";
 import type {
   FundAccount,
   InventoryItem,
+  InventoryStock,
   ItemPurchaseDefault,
   Supplier
 } from "./types";
@@ -35,6 +37,7 @@ type Props = {
 const MARKET_CASH_ID = 3; // Giữ cùng cấu hình với app Android.
 const MARKET_BANK_ID = 1; // BIDV trên app Android.
 const formatMoney = (amount: number) => new Intl.NumberFormat("vi-VN").format(Math.round(amount));
+const formatStock = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 3 });
 const makeRequestId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -92,6 +95,8 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [stockByItem, setStockByItem] = useState<Map<number, InventoryStock> | null>(null);
+  const [stockUnavailable, setStockUnavailable] = useState(false);
   const [defaults, setDefaults] = useState<ItemPurchaseDefault[]>([]);
   const [transferAmount, setTransferAmount] = useState<number | null>(null);
   const [supplierId, setSupplierId] = useState<number>();
@@ -132,6 +137,20 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
         if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
+  }, [action]);
+
+  useEffect(() => {
+    if (action !== "PURCHASE") return;
+    let cancelled = false;
+    setStockByItem(null);
+    setStockUnavailable(false);
+    // Inventory is informational, so a slow or failed lookup must not block a receipt.
+    void getInventoryStock({ tracking: "TRACKED" }).then((rows) => {
+      if (!cancelled) setStockByItem(new Map(rows.map((row) => [row.item_id, row])));
+    }).catch(() => {
+      if (!cancelled) setStockUnavailable(true);
+    });
     return () => { cancelled = true; };
   }, [action]);
 
@@ -396,11 +415,23 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
             </div>
             <div className="pos-quick-lines">
               <div className="pos-quick-line pos-quick-line-heading">
-                <span>Hàng hóa</span><span>ĐVT</span><span>SL</span>
+                <span>Hàng hóa</span><span>ĐVT</span>
+                <span className="pos-quick-stock-heading">Tồn kho</span><span>SL nhập</span>
                 <span>Giá nhập (đ)</span><span>Thành tiền</span><span />
               </div>
               {lines.map((line, index) => {
                 const item = items.find((row) => row.id === line.item_id);
+                const units = item?.conversions.filter((unit) => unit.is_active) ?? [];
+                const unit = units.find((unit) => unit.unit_id === line.unit_id);
+                const stock = item && stockByItem?.get(item.id);
+                const factor = unit?.quantity_in_smallest_unit ?? 0;
+                // Both quantities use the item's smallest unit as their basis.
+                const stockQuantity = stock?.is_stock_tracked && stock.smallest_unit_id === item?.smallest_unit_id &&
+                  Number.isFinite(stock.stock_quantity) && Number.isFinite(factor) && factor > 0
+                  ? stock.stock_quantity / factor
+                  : null;
+                const stockTone = stockQuantity === null ? "pos-quick-stock-missing" :
+                  stockQuantity < 0 ? "pos-quick-stock-negative" : "";
                 return (
                   <div className="pos-quick-line" key={line.key}>
                     <Select
@@ -420,9 +451,11 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
                       value={line.unit_id}
                       disabled={!item || loading || saving}
                       onChange={(value) => chooseUnit(line, value)}
-                      options={(item?.conversions ?? []).filter((unit) => unit.is_active)
-                        .map((unit) => ({ value: unit.unit_id, label: unit.unit_name }))}
+                      options={units.map((unit) => ({ value: unit.unit_id, label: unit.unit_name }))}
                     />
+                    <output className={`pos-quick-stock ${stockTone}`} aria-label={"Tồn kho dòng " + (index + 1)}>
+                      {stockQuantity === null || !unit ? "—" : `${formatStock.format(stockQuantity)} ${unit.unit_name}`}
+                    </output>
                     <InputNumber<number>
                       aria-label={"Số lượng dòng " + (index + 1)}
                       min={0.001} precision={3} step={1}
@@ -453,6 +486,11 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
               onClick={() => setLines((current) => [...current, { key: ++nextLineId.current }])}>
               + Thêm hàng hóa
             </Button>
+            <div className="pos-quick-stock-note" role="status">
+              {stockUnavailable ? "Không tải được tồn kho. Bạn vẫn có thể lập phiếu nhập." :
+                stockByItem === null ? "Đang tải tồn kho…" :
+                  "Tồn hiện tại theo ĐVT từng dòng, trước khi lưu phiếu."}
+            </div>
             <div className="pos-quick-note">Giá nhập và đơn vị tự điền theo lịch sử; có thể chỉnh trực tiếp. Phiếu lưu ngay lên máy tính, không cần đồng bộ như app Android.</div>
           </div>
         </Spin>
