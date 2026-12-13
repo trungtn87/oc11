@@ -506,14 +506,15 @@
   padding: 8px;
   background: #eef0f2;
 }
-.pos-kitchen-button {
+.pos-kitchen-button:not(:disabled) {
   background: #087bbb !important;
   color: #fff !important;
   border-color: #087bbb !important;
 }
-.pos-pay-button {
+.pos-pay-button:not(:disabled) {
   background: #f07e21 !important;
   border-color: #f07e21 !important;
+  color: #fff !important;
 }
 .pos-option-list {
   display: flex;
@@ -745,13 +746,12 @@
   overflow: hidden;
 }
 
-.pos-save-order {
+.pos-save-order:not(:disabled) {
   min-width: 0 !important;
   background: #168845 !important;
   border-color: #168845 !important;
   color: #fff !important;
 }
-.pos-pay-button { color: #fff !important; }
 
 @media (max-width: 1050px) {
   .pos-active-orders {
