@@ -58,7 +58,7 @@ async function openQuickPurchase(page: Page) {
 }
 
 async function chooseItem(page: Page, name: string) {
-  await page.getByRole("combobox", { name: "Hàng hóa dòng 1" }).click();
+  await page.getByRole("combobox", { name: "Hàng hóa dòng 1" }).press("ArrowDown");
   await clickVisibleOption(page, name);
 }
 
@@ -96,7 +96,7 @@ test("a failed stock lookup leaves quick purchase usable", async ({ page }) => {
   const { receipts } = await mockPurchase(page, true);
   const dialog = await openQuickPurchase(page);
   await expect(dialog.getByText(/Không tải được tồn kho/)).toBeVisible();
-  await dialog.getByRole("combobox").first().click();
+  await dialog.getByRole("combobox").first().press("ArrowDown");
   await clickVisibleOption(page, "Hải sản An Bình");
   await chooseItem(page, "Sò huyết");
   await expect(dialog.getByRole("status", { name: "Tồn kho dòng 1" })).toHaveText("—");
