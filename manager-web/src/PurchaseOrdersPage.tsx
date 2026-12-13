@@ -950,6 +950,16 @@ export default function PurchaseOrdersPage({
         onCancel={closeCreate}
         onOk={() => void saveReceipt()}
         className="purchase-modal"
+        footer={(buttons) => (
+          <div className="purchase-dialog-footer">
+            <strong className="purchase-footer-total">
+              {paymentStatus === "PAID"
+                ? `Tổng thực chi ${money((goodsPaidAmount ?? goodsTotal) + shippingFee)} đ`
+                : `Tổng phiếu ${money(totalAmount)} đ`}
+            </strong>
+            <div>{buttons}</div>
+          </div>
+        )}
       >
         <Form<ReceiptForm> form={form} layout="vertical">
           <div className="purchase-head-grid">

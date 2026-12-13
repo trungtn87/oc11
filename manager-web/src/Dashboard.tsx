@@ -136,10 +136,10 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
 
       <Card className="dashboard-card dashboard-quick-card" title="Thao tác nhanh">
         <div className="quick-actions">
-          {quickActions.map((action) => (
+          {quickActions.map((action, index) => (
             <Button
               key={action.label}
-              type={action.disabled ? "default" : "primary"}
+              type={index === 0 ? "primary" : "default"}
               disabled={action.disabled}
               onClick={() => onNavigate(action.target)}
               className="quick-action-btn"
@@ -272,7 +272,7 @@ function DashboardMetrics({ data, period, onNavigate }: {
                 <Progress
                   type="circle"
                   percent={stockPercent}
-                  size={150}
+                  size={88}
                   format={() => `${stockAvailableCount}/${stockCount}`}
                   strokeWidth={12}
                 />

@@ -312,7 +312,7 @@ export default function FundVouchersPage({
           </Text>
         </div>
       </div>
-      <div className="toolbar">
+      <div className="toolbar voucher-period-toolbar">
         <Space wrap size="middle">
           <span>
             <Text type="secondary">Từ ngày</Text>
@@ -327,7 +327,7 @@ export default function FundVouchersPage({
           <Button type="primary" onClick={() => void loadVouchers()}>Lấy dữ liệu</Button>
         </Space>
       </div>
-      <div className="toolbar">
+      <div className="toolbar voucher-filter-toolbar">
         <Space wrap size="middle">
           <Input.Search
             allowClear placeholder="Tìm mã phiếu, nội dung..."
@@ -357,6 +357,11 @@ export default function FundVouchersPage({
           <Text type="secondary">{filtered.length} phiếu</Text>
         </Space>
       </div>
+      <div className="voucher-totals">
+        <Text type="secondary">Tổng phát sinh đang lọc</Text>
+        <Text strong className="voucher-total-in">Thu: {formatMoney(totalIn)} đ</Text>
+        <Text strong className="voucher-total-out">Chi: {formatMoney(totalOut)} đ</Text>
+      </div>
       <div className="table-card">
         <Table<FundTransaction>
           rowKey="id" size="small" tableLayout="fixed"
@@ -367,14 +372,6 @@ export default function FundVouchersPage({
             onClick: () => openVoucher(row),
             className: "supplier-row"
           })}
-          summary={() => (
-            <Table.Summary.Row>
-              <Table.Summary.Cell index={0} colSpan={5}><Text strong>Tổng phát sinh đang lọc</Text></Table.Summary.Cell>
-              <Table.Summary.Cell index={5} align="right" colSpan={3}>
-                <Text strong>Thu: {formatMoney(totalIn)} đ — Chi: {formatMoney(totalOut)} đ</Text>
-              </Table.Summary.Cell>
-            </Table.Summary.Row>
-          )}
         />
       </div>
 
