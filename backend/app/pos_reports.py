@@ -178,7 +178,7 @@ def drive_root():
     return root
 
 
-def refresh(root, stamp):
+def refresh(root, stamp, *, check_yesterday=False):
     daily = root / "CSV theo ngày"
     archive = root / "05 — Báo cáo đã lưu"
     if not root.is_absolute() or not daily.is_dir() or not archive.is_dir():
@@ -186,6 +186,21 @@ def refresh(root, stamp):
 
     marker = get_data_dir() / "last_pos_export.txt"
     today = stamp.date()
+    if check_yesterday:
+        day = (today - timedelta(days=1)).isoformat()
+        if (daily / f"oc11_daily_{day}.csv").exists():
+            return {"status": "exists"}
+        rows, negative = snapshot(stamp)
+        if day not in rows:
+            return {"status": "empty"}
+        # Do not publish an in-progress day or advance the last close marker.
+        if not (daily / f"oc11_daily_{today}.csv").exists():
+            history = {k: v for k, v in rows.items() if k <= day}
+            content = summary_text(history, negative, stamp)
+            publish(daily / SUMMARY, content, content.splitlines()[0])
+        save_day(daily, day, rows[day], negative, stamp)
+        return {"status": "saved", "business_date": day}
+
     since = date.fromisoformat(marker.read_text(encoding="ascii")) if marker.exists() else today - timedelta(days=1)
     if since > today:
         raise ValueError("Kiểm tra đồng hồ máy POS.")
@@ -194,7 +209,7 @@ def refresh(root, stamp):
         return {"status": "empty"}
 
     for day, values in rows.items():
-        if day >= since.isoformat():
+        if day == today.isoformat() or (day >= since.isoformat() and not (daily / f"oc11_daily_{day}.csv").exists()):
             save_day(daily, day, values, negative, stamp)
     content = summary_text(rows, negative, stamp)
     publish(daily / SUMMARY, content, content.splitlines()[0])
@@ -206,13 +221,13 @@ def refresh(root, stamp):
     return {"status": "saved", "as_of": stamp.isoformat()}
 
 
-def export_pos():
+def export_pos(*, check_yesterday=False):
     with _export_lock:
         try:
             root = drive_root()
             if root is None:
                 return {"status": "disabled"}
-            return refresh(root, datetime.now(VN))
+            return refresh(root, datetime.now(VN), check_yesterday=check_yesterday)
         except Exception:
             logging.exception("Không thể lưu báo cáo POS vào thư mục Drive")
             return {"status": "error"}

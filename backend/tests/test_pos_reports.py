@@ -53,3 +53,27 @@ class TestPosReports(TestCase):
                            "ngày kết thúc 2026-02-01"]:
                 path = self.archive / f"Ốc 11 - Báo cáo {period}.txt"
                 self.assertIn("Chưa xác nhận", path.read_text(encoding="utf-8-sig"))
+
+    def test_open_only_recovers_missing_yesterday(self):
+        stamp = datetime(2026, 2, 1, 8, tzinfo=reports.VN)
+        rows = {"2026-02-01": (300, 1, 300, 0, 0, 0)}
+        yesterday = self.daily / "oc11_daily_2026-01-31.csv"
+        today = self.daily / "oc11_daily_2026-02-01.csv"
+        with patch.object(reports, "snapshot", return_value=(rows, 0)) as snapshot:
+            def open_pos():
+                return reports.refresh(self.root, stamp, check_yesterday=True)["status"]
+
+            self.assertEqual(open_pos(), "empty")
+            self.assertFalse(yesterday.exists())
+            rows["2026-01-31"] = (200, 1, 200, 0, 0, 0)
+            self.assertEqual(open_pos(), "saved")
+            original = yesterday.read_bytes()
+            self.assertFalse(today.exists())
+            self.assertNotIn("2026-02-01 |", (self.daily / reports.SUMMARY).read_text(encoding="utf-8-sig"))
+            self.assertFalse(any(self.archive.iterdir()))
+            snapshot.reset_mock()
+            self.assertEqual(open_pos(), "exists")
+            snapshot.assert_not_called()
+            reports.refresh(self.root, stamp)
+            self.assertTrue(today.exists())
+            self.assertEqual(yesterday.read_bytes(), original)

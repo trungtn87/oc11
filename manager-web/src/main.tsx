@@ -11,13 +11,14 @@ if (mode === "pos") {
   const reportUrl = "/api/backup/pos-reports";
   // The desktop launcher exits before the POS window closes. Ask the running backend
   // to save on page exit and catch up after interrupted sessions on the next open.
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("pagehide", event => {
+    if (event.persisted) return;
     if (!navigator.sendBeacon?.(reportUrl)) {
       void fetch(reportUrl, { method: "POST", keepalive: true }).catch(() => {});
     }
   });
   window.addEventListener("pageshow", () => {
-    void fetch(reportUrl, { method: "POST" })
+    void fetch(reportUrl + "?check_yesterday=true", { method: "POST" })
       .then(async response => {
         if (!response.ok || (await response.json()).status === "error") {
           throw new Error("Không thể lưu báo cáo POS. Kiểm tra thư mục Google Drive.");

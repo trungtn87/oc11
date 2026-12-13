@@ -17,8 +17,8 @@ def backup_status() -> dict:
 
 
 @router.post("/pos-reports")
-def save_pos_reports() -> dict:
-    return export_pos()
+def save_pos_reports(check_yesterday: bool = False) -> dict:
+    return export_pos(check_yesterday=check_yesterday)
 
 
 @router.post("/run")
