@@ -191,6 +191,7 @@ export default function PosApp() {
   const [paymentFundAccountId, setPaymentFundAccountId] = useState<number>();
   const [paymentAmount, setPaymentAmount] = useState(0);
   const [messageApi, contextHolder] = message.useMessage();
+  const [navigationModal, navigationModalHolder] = Modal.useModal();
 
   async function refresh() {
     const [areaRows, tableRows, openOrders] = await Promise.all([
@@ -438,26 +439,6 @@ export default function PosApp() {
     );
     if (quantity <= 0) setSelectedLineKey((current) => current === key ? null : current);
     setDirty(true);
-  }
-
-  function backToMap() {
-    if (dirty) {
-      Modal.confirm({
-        title: "Chưa lưu thay đổi",
-        content: "Những thay đổi trong Order chưa được lưu. Bạn muốn bỏ thay đổi?",
-        okText: "Bỏ thay đổi",
-        okButtonProps: { danger: true },
-        cancelText: "Ở lại",
-        onOk: () => {
-          setDirty(false);
-          setView("MAP");
-          void refresh();
-        }
-      });
-      return;
-    }
-    setView("MAP");
-    void refresh();
   }
 
   function openSurcharge(key: string) {
@@ -1006,6 +987,7 @@ export default function PosApp() {
     if (busy) return;
 
     function navigate() {
+      setDirty(false);
       setView(next);
       if (next === "DASHBOARD") {
         if (view === next) setDashboardRevision((current) => current + 1);
@@ -1015,17 +997,14 @@ export default function PosApp() {
         void refresh().catch((error) => messageApi.error(error.message));
       }
     }
-    if (view === "SALE" && dirty) {
-      Modal.confirm({
-        title: "Order chưa được lưu",
-        content: "Bạn muốn bỏ các thay đổi và rời Order?",
-        okText: "Rời Order",
+    if (view === "SALE" && dirty && (editingOrder !== null || cart.length > 0)) {
+      navigationModal.confirm({
+        title: "Chưa lưu thay đổi",
+        content: "Những thay đổi trong Order chưa được lưu. Bạn muốn bỏ thay đổi?",
+        okText: "Bỏ thay đổi",
         okButtonProps: { danger: true },
         cancelText: "Ở lại",
-        onOk: () => {
-          setDirty(false);
-          navigate();
-        }
+        onOk: navigate
       });
     } else {
       navigate();
@@ -1038,6 +1017,7 @@ export default function PosApp() {
       onClick={() => menuOpen && setMenuOpen(false)}
     >
       {contextHolder}
+      {navigationModalHolder}
       <header className="pos-topbar">
         <button
           className="pos-home"
@@ -1414,7 +1394,7 @@ export default function PosApp() {
               <div className="pos-create-actions">
                 <Button className="pos-kitchen-button" disabled={busy || !hasKitchenPending}
                   loading={busy} onClick={sendKitchen}>Gửi bếp</Button>
-                <Button danger disabled={busy} onClick={backToMap}>Huỷ</Button>
+                <Button danger disabled={busy} onClick={() => setViewSafely("MAP")}>Huỷ</Button>
                 <Button className="pos-save-order" disabled={!cart.length} loading={busy}
                   onClick={() => void saveOrder()}>Lưu</Button>
                 <Button className="pos-pay-button" type="primary" disabled={!cart.length || busy}
