@@ -7,6 +7,25 @@ import "./styles.css";
 const mode = new URLSearchParams(window.location.search).get("mode");
 // The body flag also covers dialogs rendered outside the app root.
 document.body.classList.toggle("oc11-pos-mode", mode === "pos");
+if (mode === "pos") {
+  const reportUrl = "/api/backup/pos-reports";
+  // The desktop launcher exits before the POS window closes. Ask the running backend
+  // to save on page exit and catch up after interrupted sessions on the next open.
+  window.addEventListener("pagehide", () => {
+    if (!navigator.sendBeacon?.(reportUrl)) {
+      void fetch(reportUrl, { method: "POST", keepalive: true }).catch(() => {});
+    }
+  });
+  window.addEventListener("pageshow", () => {
+    void fetch(reportUrl, { method: "POST" })
+      .then(async response => {
+        if (!response.ok || (await response.json()).status === "error") {
+          throw new Error("Không thể lưu báo cáo POS. Kiểm tra thư mục Google Drive.");
+        }
+      })
+      .catch(error => console.warn(error));
+  });
+}
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 
 const entries = {
