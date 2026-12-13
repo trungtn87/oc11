@@ -58,8 +58,10 @@ async function openQuickPurchase(page: Page) {
 }
 
 async function chooseItem(page: Page, name: string) {
-  await page.getByRole("combobox", { name: "Hàng hóa dòng 1" }).press("ArrowDown");
-  await clickVisibleOption(page, name);
+  const item = page.getByRole("combobox", { name: "Hàng hóa dòng 1" });
+  await item.fill(name);
+  await expect(page.getByRole("option", { name, exact: true })).toHaveCount(1);
+  await item.press("Enter");
 }
 
 async function clickVisibleOption(page: Page, name: string) {
