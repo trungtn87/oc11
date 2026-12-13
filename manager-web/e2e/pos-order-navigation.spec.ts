@@ -6,6 +6,11 @@ async function openNewOrder(page: Page) {
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    // Opening POS checks yesterday's export independently of order navigation.
+    if (request.method() === "POST" && path === "/api/backup/pos-reports"
+        && new URL(request.url()).search === "?check_yesterday=true") {
+      return route.fulfill({ json: { status: "exists" } });
+    }
     if (request.method() !== "GET") {
       orderWrites.push(path);
       return route.fulfill({ status: 500, json: { detail: `Unexpected write: ${path}` } });
