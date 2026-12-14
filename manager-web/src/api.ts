@@ -359,7 +359,7 @@ export function getFundTransactions(params: {
   fund_account_id?: number;
   from_date?: string;
   to_date?: string;
-}): Promise<FundTransactionList> {
+}, signal?: AbortSignal): Promise<FundTransactionList> {
   const search = new URLSearchParams();
   search.set("account_type", params.account_type);
 
@@ -374,7 +374,7 @@ export function getFundTransactions(params: {
   }
 
   return request<FundTransactionList>(
-    `/api/fund-transactions?${search.toString()}`
+    `/api/fund-transactions?${search.toString()}`, { signal }
   );
 }
 
@@ -458,8 +458,8 @@ function receiptQuery(params?: ReceiptFilters) {
   return query;
 }
 
-export function getPurchaseReceipts(params?: ReceiptFilters) {
-  return request<PurchaseReceipt[]>(`/api/purchase-receipts?${receiptQuery(params)}`);
+export function getPurchaseReceipts(params?: ReceiptFilters, signal?: AbortSignal) {
+  return request<PurchaseReceipt[]>(`/api/purchase-receipts?${receiptQuery(params)}`, { signal });
 }
 
 export function getPurchaseReceiptPage(params: ReceiptFilters, page: number) {
@@ -509,7 +509,7 @@ export function getInventoryStock(params?: {
   group_id?: number;
   as_of?: string;
   tracking?: "ALL" | "TRACKED" | "UNTRACKED";
-}): Promise<InventoryStock[]> {
+}, signal?: AbortSignal): Promise<InventoryStock[]> {
   const query = new URLSearchParams();
 
   if (params?.search?.trim()) {
@@ -526,7 +526,7 @@ export function getInventoryStock(params?: {
   }
 
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<InventoryStock[]>(`/api/inventory/stock${suffix}`);
+  return request<InventoryStock[]>(`/api/inventory/stock${suffix}`, { signal });
 }
 
 export function getInventoryItemHistory(
@@ -720,7 +720,7 @@ export function getSaleOrders(params?: {
   from_date?: string;
   to_date?: string;
   fund_account_id?: number;
-}): Promise<SaleOrder[]> {
+}, signal?: AbortSignal): Promise<SaleOrder[]> {
   const query = new URLSearchParams();
   if (params?.status) query.set("status", params.status);
   if (params?.search?.trim()) query.set("search", params.search.trim());
@@ -729,7 +729,7 @@ export function getSaleOrders(params?: {
   if (params?.fund_account_id !== undefined)
     query.set("fund_account_id", String(params.fund_account_id));
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<SaleOrder[]>(`/api/sales/orders${suffix}`);
+  return request<SaleOrder[]>(`/api/sales/orders${suffix}`, { signal });
 }
 
 export function getSaleOrder(id: number): Promise<SaleOrder> {

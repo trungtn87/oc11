@@ -1,10 +1,11 @@
 import type { PageKey } from "./navigation";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Button, Card, Col, Input, Progress, Row, Select, Space, Statistic, Tag, Typography } from "antd";
 import { localDay, useDashboard, useToday } from "./dashboardData";
 import type { DashboardSummary } from "./types";
 
 const { Title, Text } = Typography;
+const DashboardInsights = lazy(() => import("./DashboardInsights"));
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("vi-VN").format(value) + " đ";
@@ -78,6 +79,7 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
   const [period, setPeriod] = useState<DashboardPeriod>("TODAY");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  const [showInsights, setShowInsights] = useState(false);
 
   const today = useToday();
   const range = dashboardPeriodRange(period, today, customFrom, customTo);
@@ -150,7 +152,20 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
         </div>
       </Card>
 
-      {data && <DashboardMetrics data={data} period={period} onNavigate={onNavigate} />}
+      {data && <>
+        <DashboardMetrics data={data} period={period} onNavigate={onNavigate} />
+        <Card className="dashboard-card" title="Phân tích chi tiết Tổng quan"
+          extra={<Button size="small" aria-expanded={showInsights} aria-controls="dashboard-insights"
+            onClick={() => setShowInsights((open) => !open)}>
+            {showInsights ? "Thu gọn" : "Xem phân tích"}
+          </Button>}>
+          <div id="dashboard-insights" hidden={!showInsights}>
+            {showInsights && <Suspense fallback={<Text role="status">Đang mở phân tích…</Text>}>
+              <DashboardInsights key={data.as_of} summary={data} onNavigate={onNavigate} />
+            </Suspense>}
+          </div>
+        </Card>
+      </>}
     </>
   );
 }
