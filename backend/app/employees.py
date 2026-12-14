@@ -48,6 +48,19 @@ class PosClock(BaseModel):
     action: ClockAction
 
 
+class PosDayEntry(BaseModel):
+    employee_id: str
+    expected_revision: int = Field(ge=0)
+    clock_in: datetime | None
+    clock_out: datetime | None
+
+
+class PosDaySave(BaseModel):
+    work_date: date
+    shift_start: ShiftTime
+    entries: list[PosDayEntry]
+
+
 def shop_now() -> datetime:
     return datetime.now(SHOP_TIMEZONE).replace(tzinfo=None, second=0, microsecond=0)
 
@@ -72,6 +85,19 @@ def paid_minutes(work_date: date, shift_start: str, clock_in: datetime, clock_ou
     start, end = shift_bounds(work_date, shift_start)
     overlap = min(end, clock_out) - max(start, clock_in)
     return max(0, int(overlap.total_seconds() // 60))
+
+
+def validate_clock_range(
+    work_date: date, end: datetime, clock_in: datetime | None, clock_out: datetime | None,
+) -> tuple[datetime, datetime]:
+    if (clock_in is None or clock_out is None
+            or clock_in.tzinfo is not None or clock_out.tzinfo is not None
+            or clock_in.second or clock_out.second or clock_in.microsecond or clock_out.microsecond
+            or not work_date <= clock_in.date() <= end.date()
+            or not clock_in < clock_out <= clock_in + timedelta(days=1)
+            or clock_out.date() > work_date + timedelta(days=1)):
+        raise HTTPException(422, "Nhập đủ giờ vào, giờ ra hợp lệ theo giờ cửa hàng.")
+    return clock_in, clock_out
 
 
 def read_employee(connection: sqlite3.Connection, employee_id: str) -> sqlite3.Row:
@@ -310,14 +336,7 @@ def edit_attendance(work_date: date, employee_id: str, payload: AttendanceEdit) 
             if payload.clock_in is None and payload.clock_out is None and (not record or not record["clock_in"]):
                 clock_in, clock_out = start, end
             else:
-                clock_in, clock_out = payload.clock_in, payload.clock_out
-                if (clock_in is None or clock_out is None
-                        or clock_in.tzinfo is not None or clock_out.tzinfo is not None
-                        or clock_in.second or clock_out.second or clock_in.microsecond or clock_out.microsecond
-                        or not work_date <= clock_in.date() <= end.date()
-                        or not clock_in < clock_out <= clock_in + timedelta(days=1)
-                        or clock_out.date() > work_date + timedelta(days=1)):
-                    raise HTTPException(422, "Nhập đủ giờ vào, giờ ra hợp lệ theo giờ cửa hàng.")
+                clock_in, clock_out = validate_clock_range(work_date, end, payload.clock_in, payload.clock_out)
             minutes = paid_minutes(work_date, shift_start, clock_in, clock_out)
         result = saved_attendance(
             connection, employee, work_date, payload.state, "WEB",
@@ -344,6 +363,92 @@ def recent_overnight_record(
     if end.date() == now.date() and now < datetime.fromisoformat(previous["clock_in"]) + timedelta(days=1):
         return previous
     return None
+
+
+def pos_day_rows(connection: sqlite3.Connection, work_date: date, shift_start: str) -> list[dict]:
+    active_ids = {
+        row["id"] for row in connection.execute(
+            "SELECT id FROM employees WHERE is_active = 1 AND (start_date IS NULL OR start_date <= ?)",
+            (work_date.isoformat(),),
+        )
+    }
+    rows = []
+    for row in read_attendance_day(connection, work_date, shift_start):
+        active = row["employee_id"] in active_ids
+        if not active and row["revision"] == 0:
+            continue
+        editable = active and (row["source"] != "WEB" or row["state"] == "UNRECORDED")
+        if editable and not row["clock_in"]:
+            row["shift_start"] = shift_start
+        rows.append({**row, "editable": editable})
+    return rows
+
+
+@router.get("/pos/attendance/day")
+def get_pos_attendance_day() -> dict:
+    with closing(connect()) as connection, connection:
+        connection.execute("BEGIN")
+        shift_start = get_shift_start(connection)
+        work_date = pos_work_date(shop_now(), shift_start)
+        return {
+            "work_date": work_date.isoformat(), "shift_start": shift_start,
+            "rows": pos_day_rows(connection, work_date, shift_start),
+        }
+
+
+@router.put("/pos/attendance/day")
+def save_pos_attendance_day(payload: PosDaySave) -> dict:
+    changed = False
+    with closing(connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        shift_start = get_shift_start(connection)
+        work_date = pos_work_date(shop_now(), shift_start)
+        if payload.work_date != work_date:
+            raise HTTPException(409, "Ngày công đã thay đổi. Vui lòng tải lại danh sách.")
+        if payload.shift_start != shift_start:
+            raise HTTPException(409, "Giờ làm mặc định đã thay đổi. Vui lòng tải lại danh sách.")
+
+        current = {
+            row["employee_id"]: row for row in pos_day_rows(connection, work_date, shift_start)
+            if row["editable"]
+        }
+        entries = {entry.employee_id: entry for entry in payload.entries}
+        if len(entries) != len(payload.entries) or entries.keys() != current.keys():
+            raise HTTPException(409, "Danh sách nhân viên có thể chấm công đã thay đổi. Vui lòng tải lại.")
+
+        for employee_id, entry in entries.items():
+            row = current[employee_id]
+            row_shift = row["shift_start"]
+            clock_in, clock_out = entry.clock_in, entry.clock_out
+            state: AttendanceState = "ABSENT"
+            minutes = 0
+            if clock_in is not None or clock_out is not None:
+                _, end = shift_bounds(work_date, row_shift)
+                try:
+                    clock_in, clock_out = validate_clock_range(work_date, end, clock_in, clock_out)
+                except HTTPException as error:
+                    raise HTTPException(422, f'{row["employee_name"]}: {error.detail}') from error
+                state = "PRESENT"
+                minutes = paid_minutes(work_date, row_shift, clock_in, clock_out)
+
+            # Identical retries can return success without a second write or backup.
+            if (row["state"] == state
+                    and row["clock_in"] == (clock_in.isoformat(timespec="minutes") if clock_in else None)
+                    and row["clock_out"] == (clock_out.isoformat(timespec="minutes") if clock_out else None)):
+                continue
+            if row["revision"] != entry.expected_revision:
+                raise HTTPException(409, "Dữ liệu chấm công vừa thay đổi. Vui lòng tải lại.")
+            employee = read_employee(connection, employee_id)
+            saved_attendance(connection, employee, work_date, state, "POS", row_shift, clock_in, clock_out, minutes)
+            changed = True
+
+        result = {
+            "work_date": work_date.isoformat(), "shift_start": shift_start,
+            "rows": pos_day_rows(connection, work_date, shift_start),
+        }
+    if changed:
+        backup_database(reason="pos-employee-attendance")
+    return result
 
 
 @router.get("/pos/attendance")
