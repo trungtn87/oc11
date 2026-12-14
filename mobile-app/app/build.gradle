@@ -2,6 +2,8 @@ plugins {
     id "com.android.application"
 }
 
+def releaseKeystore = System.getenv("OC11_ANDROID_KEYSTORE")
+
 android {
     namespace "com.oc11.purchase"
     compileSdk 35
@@ -10,13 +12,27 @@ android {
         applicationId "com.oc11.purchase"
         minSdk 24
         targetSdk 35
-        versionCode 10
-        versionName "1.0.9"
+        versionCode 11
+        versionName "1.0.10"
+    }
+
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("OC11_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("OC11_ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("OC11_ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (releaseKeystore) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
