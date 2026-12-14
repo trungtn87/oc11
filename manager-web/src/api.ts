@@ -1,6 +1,6 @@
 import type {
   AttendanceDay, AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
-  PosAttendanceRow, PosClockAction
+  PosAttendanceDay, PosDayEntry
 } from "./employeeTypes";
 import type {
   DashboardSummary,
@@ -1015,14 +1015,14 @@ export function updateAttendance(workDate: string, id: string, input: Attendance
   });
 }
 
-export function getPosAttendance() {
-  return request<{ work_date: string; rows: PosAttendanceRow[] }>("/api/pos/attendance");
+export function getPosAttendanceDay() {
+  return request<PosAttendanceDay>("/api/pos/attendance/day");
 }
 
-export function clockPosAttendance(row: PosAttendanceRow, action: PosClockAction) {
-  return request<AttendanceRow>("/api/pos/attendance", {
-    method: "POST",
-    body: JSON.stringify({ employee_id: row.employee_id, work_date: row.work_date, action })
+export function savePosAttendanceDay(work_date: string, shift_start: string, entries: PosDayEntry[]) {
+  return request<PosAttendanceDay>("/api/pos/attendance/day", {
+    method: "PUT",
+    body: JSON.stringify({ work_date, shift_start, entries })
   });
 }
 

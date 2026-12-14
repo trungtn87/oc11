@@ -71,7 +71,7 @@ async function mockPos(page: Page) {
 
 async function openCheckout(page: Page) {
   await page.goto("/?mode=pos");
-  await page.getByRole("button", { name: "▥ Sơ đồ", exact: true }).click();
+  await page.getByRole("button", { name: "Sơ đồ", exact: true }).click();
   await page.locator(".pos-table").filter({ hasText: "Bàn QR Test" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Thanh toán", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Thanh toán · Tầng 1 / Bàn QR Test" })).toBeVisible();

@@ -1,14 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Input, Modal, Space, Table, Typography } from "antd";
+import { Alert, Button, Checkbox, Input, Modal, Space, Table, Typography } from "antd";
 import type { TableProps } from "antd";
-import { clockPosAttendance, getPosAttendance } from "./api";
-import { attendanceLabel, displayClock, displayDate, formatMinutes } from "./employeeFormat";
-import type { PosAttendanceRow } from "./employeeTypes";
+import { getPosAttendanceDay, savePosAttendanceDay } from "./api";
+import { attendanceLabel, displayClock, displayDate, shiftRange } from "./employeeFormat";
+import type { PosAttendanceDay, PosAttendanceRow } from "./employeeTypes";
+
+type Draft = { working: boolean; clockIn: string; clockOut: string };
+
+function makeDrafts(rows: PosAttendanceRow[]) {
+  return new Map(rows.map((row) => {
+    const [start, end] = shiftRange(row.work_date, row.shift_start);
+    return [row.employee_id, {
+      working: row.state === "PRESENT",
+      clockIn: row.clock_in ?? start,
+      clockOut: row.clock_out ?? end,
+    }];
+  }));
+}
 
 export default function PosAttendance({ onClose }: { onClose: () => void }) {
-  const [rows, setRows] = useState<PosAttendanceRow[]>([]);
-  const [day, setDay] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
+  const [attendance, setAttendance] = useState<PosAttendanceDay>();
+  const [drafts, setDrafts] = useState<Map<string, Draft>>(new Map());
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -16,15 +28,19 @@ export default function PosAttendance({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState("");
   const submitLock = useRef(false);
 
+  function showDay(value: PosAttendanceDay) {
+    setAttendance(value);
+    setDrafts(makeDrafts(value.rows));
+  }
+
   async function load() {
     setLoading(true);
     setError("");
+    setNotice("");
     try {
-      const response = await getPosAttendance();
-      setRows(response.rows);
-      setDay(response.work_date);
+      showDay(await getPosAttendanceDay());
     } catch (failure) {
-      setRows([]);
+      setAttendance(undefined);
       setError((failure as Error).message);
     } finally {
       setLoading(false);
@@ -33,27 +49,49 @@ export default function PosAttendance({ onClose }: { onClose: () => void }) {
 
   useEffect(() => { void load(); }, []);
 
+  function changeDraft(id: string, values: Partial<Draft>) {
+    setNotice("");
+    setDrafts((previous) => {
+      const current = previous.get(id);
+      if (!current) return previous;
+      return new Map(previous).set(id, { ...current, ...values });
+    });
+  }
+
+  const rows = attendance?.rows ?? [];
   const keyword = query.trim().toLocaleLowerCase("vi");
   const filtered = rows.filter((row) =>
     row.employee_name.toLocaleLowerCase("vi").includes(keyword) || row.employee_id.toLowerCase().includes(keyword)
   );
-  const selected = filtered.find((row) => row.employee_id === selectedId);
+  const editable = rows.filter((row) => row.editable);
+  const workingCount = editable.filter((row) => drafts.get(row.employee_id)?.working).length;
+  const absentCount = editable.length - workingCount;
 
-  async function clock() {
-    if (submitLock.current || !selected?.next_action) return;
-    const action = selected.next_action;
+  async function save() {
+    if (!attendance || submitLock.current || loading || !editable.length) return;
+    const entries = [];
+    for (const row of editable) {
+      const draft = drafts.get(row.employee_id);
+      if (!draft) return;
+      if (draft.working && (!draft.clockIn || !draft.clockOut || draft.clockIn >= draft.clockOut)) {
+        setError(`${row.employee_name}: Giờ ra phải sau giờ vào.`);
+        return;
+      }
+      entries.push({
+        employee_id: row.employee_id,
+        expected_revision: row.revision,
+        clock_in: draft.working ? draft.clockIn : null,
+        clock_out: draft.working ? draft.clockOut : null,
+      });
+    }
+
     submitLock.current = true;
     setSaving(true);
     setError("");
     setNotice("");
     try {
-      const result = await clockPosAttendance(selected, action);
-      setRows((before) => before.map((row) => row.employee_id === result.employee_id
-        ? { ...result, next_action: result.clock_out ? null : "OUT" } : row));
-      const time = displayClock(action === "IN" ? result.clock_in : result.clock_out, result.work_date);
-      setNotice(action === "IN"
-        ? `${result.employee_name} · Đã vào làm lúc ${time}.`
-        : `${result.employee_name} · Đã tan làm lúc ${time} · ${formatMinutes(result.paid_minutes)}.`);
+      showDay(await savePosAttendanceDay(attendance.work_date, attendance.shift_start, entries));
+      setNotice(`Đã lưu chấm công · ${workingCount} đi làm · ${absentCount} nghỉ làm.`);
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -62,38 +100,65 @@ export default function PosAttendance({ onClose }: { onClose: () => void }) {
     }
   }
 
+  function timeInput(row: PosAttendanceRow, field: "clockIn" | "clockOut", label: string) {
+    if (!row.editable) return displayClock(field === "clockIn" ? row.clock_in : row.clock_out, row.work_date);
+    const draft = drafts.get(row.employee_id);
+    const [, shiftEnd] = shiftRange(row.work_date, row.shift_start);
+    const withDate = [shiftEnd, row.clock_in, row.clock_out].some((time) =>
+      time && time.slice(0, 10) !== row.work_date);
+    const time = draft?.[field] ?? "";
+    return <Input type={withDate ? "datetime-local" : "time"} step={60}
+      aria-label={`${label} · ${row.employee_name}`}
+      disabled={!draft?.working || loading || saving}
+      value={withDate ? time : time.slice(11, 16)}
+      onChange={(event) => {
+        const value = event.target.value;
+        changeDraft(row.employee_id, {
+          [field]: value && !withDate ? row.work_date + "T" + value : value,
+        });
+      }} />;
+  }
+
   const columns: TableProps<PosAttendanceRow>["columns"] = [
-    { title: "Nhân viên", render: (_, row) => <Button type="link" disabled={saving} onClick={() => {
-      setSelectedId(row.employee_id); setNotice("");
-    }}>{row.employee_name} · {row.employee_id}</Button> },
-    { title: "Giờ vào", render: (_, row) => displayClock(row.clock_in, row.work_date) },
-    { title: "Giờ ra", render: (_, row) => displayClock(row.clock_out, row.work_date) },
-    { title: "Trạng thái", render: (_, row) => attendanceLabel(row, true) }
+    { title: "Đi làm", width: 75, align: "center", render: (_, row) => <Checkbox
+      aria-label={`Đi làm · ${row.employee_name}`}
+      checked={drafts.get(row.employee_id)?.working ?? false}
+      disabled={!row.editable || loading || saving}
+      onChange={(event) => changeDraft(row.employee_id, { working: event.target.checked })} /> },
+    { title: "Nhân viên", render: (_, row) => <Space direction="vertical" size={0}>
+      <Typography.Text strong>{row.employee_name} · {row.employee_id}</Typography.Text>
+      {!row.editable && <Typography.Text type="secondary">
+        {attendanceLabel(row)}{row.source === "WEB" ? " · Web quản lý" : " · Đã ngừng làm"}
+      </Typography.Text>}
+    </Space> },
+    { title: "Giờ vào", width: 195, render: (_, row) => timeInput(row, "clockIn", "Giờ vào") },
+    { title: "Giờ ra", width: 195, render: (_, row) => timeInput(row, "clockOut", "Giờ ra") },
   ];
 
-  return <Modal open width={740} title="Chấm công" closable={!saving} maskClosable={!saving} keyboard={!saving}
+  return <Modal open width={880} title="Chấm công" closable={!saving} maskClosable={!saving} keyboard={!saving}
     onCancel={saving ? undefined : onClose}
-    footer={<Space>
+    footer={<Space wrap>
+      {editable.length > 0 && <Typography.Text type="secondary" role="status">
+        Sẽ lưu {workingCount} đi làm · {absentCount} nghỉ làm
+      </Typography.Text>}
       <Button onClick={onClose} disabled={saving}>Đóng</Button>
-      <Button type="primary" disabled={!selected?.next_action || loading} loading={saving} onClick={() => void clock()}>
-        {selected?.next_action === "OUT" ? "Tan làm" : selected?.next_action === "IN" ? "Vào làm" : "Chọn nhân viên"}
+      <Button type="primary" disabled={!editable.length || loading} loading={saving} onClick={() => void save()}>
+        Lưu chấm công
       </Button>
     </Space>}>
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-      {day && <Typography.Text type="secondary">Ngày công {displayDate(day)} · Chọn nhân viên để chấm công.</Typography.Text>}
+      {attendance && <Typography.Text type="secondary">
+        Ngày công {displayDate(attendance.work_date)} · Tích người đi làm. Bỏ tích để lưu nghỉ làm.
+      </Typography.Text>}
       <Input.Search allowClear placeholder="Tìm tên hoặc mã nhân viên" value={query}
         onChange={(event) => setQuery(event.target.value)} />
+      {keyword && <Typography.Text type="secondary">
+        Tìm thấy {filtered.length}/{rows.length} nhân viên. Nút lưu áp dụng cho cả danh sách.
+      </Typography.Text>}
       {error && <Alert type="error" showIcon message={error} action={<Button disabled={saving} onClick={() => void load()}>Tải lại</Button>} />}
       {notice && <Alert type="success" showIcon message={notice} />}
       <Table rowKey="employee_id" columns={columns} dataSource={filtered} loading={loading}
-        rowSelection={{
-          type: "radio", selectedRowKeys: selected ? [selected.employee_id] : [],
-          getCheckboxProps: () => ({ disabled: saving }),
-          onChange: ([key]) => { setSelectedId(key ? String(key) : undefined); setNotice(""); }
-        }}
-        size="small" scroll={{ x: 530, y: 335 }} pagination={false} locale={{ emptyText: "Không có nhân viên." }} />
-      {selected?.work_date && selected.work_date !== day &&
-        <Typography.Text type="secondary">Ngày công của lượt đang chọn: {displayDate(selected.work_date)}.</Typography.Text>}
+        size="small" scroll={{ x: 650, y: 335 }} pagination={false} locale={{ emptyText: "Không có nhân viên." }} />
     </Space>
   </Modal>;
 }

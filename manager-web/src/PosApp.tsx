@@ -10,6 +10,7 @@ import {
   Select,
   Tabs
 } from "antd";
+import { AppstoreOutlined, DashboardOutlined, MenuOutlined, OrderedListOutlined } from "@ant-design/icons";
 
 import {
   createSaleOrder,
@@ -1021,35 +1022,25 @@ export default function PosApp() {
       {contextHolder}
       {navigationModalHolder}
       <header className="pos-topbar">
-        <button
-          className="pos-home"
-          type="button"
-          onClick={() => setViewSafely("DASHBOARD")}
-          aria-label="Trang chủ"
-        >
-          ⌂
+        <button className="pos-home" type="button" aria-label="Trang chủ Ốc 11"
+          onClick={() => setViewSafely("DASHBOARD")}>
+          <span aria-hidden="true">Ốc 11</span>
         </button>
-        <button
-          type="button"
-          className={view === "DASHBOARD" ? "active" : ""}
-          onClick={() => setViewSafely("DASHBOARD")}
-        >
-          ◫ Tổng quan
-        </button>
-        <button
-          type="button"
-          className={view === "ORDERS" ? "active" : ""}
-          onClick={() => setViewSafely("ORDERS")}
-        >
-          🧾 Order
-        </button>
-        <button
-          type="button"
-          className={view === "MAP" ? "active" : ""}
-          onClick={() => setViewSafely("MAP")}
-        >
-          ▥ Sơ đồ
-        </button>
+        <nav className="pos-primary-nav" aria-label="Điều hướng POS">
+          <button type="button" aria-current={view === "DASHBOARD" ? "page" : undefined}
+            onClick={() => setViewSafely("DASHBOARD")}>
+            <DashboardOutlined aria-hidden="true" /> Tổng quan
+          </button>
+          <button type="button"
+            aria-current={view === "ORDERS" || view === "SALE" || view === "CHECKOUT" ? "page" : undefined}
+            onClick={() => setViewSafely("ORDERS")}>
+            <OrderedListOutlined aria-hidden="true" /> Order
+          </button>
+          <button type="button" aria-current={view === "MAP" ? "page" : undefined}
+            onClick={() => setViewSafely("MAP")}>
+            <AppstoreOutlined aria-hidden="true" /> Sơ đồ
+          </button>
+        </nav>
         <div className="pos-topbar-spacer" />
         <div
           className="pos-menu-wrap"
@@ -1059,9 +1050,10 @@ export default function PosApp() {
             type="button"
             className="pos-menu-button"
             aria-label="Menu"
+            aria-expanded={menuOpen}
             onClick={() => setMenuOpen((current) => !current)}
           >
-            ☰
+            <MenuOutlined aria-hidden="true" />
           </button>
           {menuOpen && (
             <div className="pos-menu-popup">
@@ -1139,7 +1131,8 @@ export default function PosApp() {
             </span>
           </div>
           <div className="pos-map-body">
-            <aside className="pos-area-list">
+            <aside className="pos-area-list" aria-label="Khu vực bàn">
+              <h2>Khu vực</h2>
               {areas.map((area) => {
                 const rows = tables.filter((table) => table.area_id === area.id);
                 const empty = rows.filter((table) => !table.open_order_id).length;
@@ -1147,10 +1140,10 @@ export default function PosApp() {
                   <button
                     key={area.id}
                     type="button"
-                    className={selectedAreaId === area.id ? "active" : ""}
+                    aria-pressed={selectedAreaId === area.id}
                     onClick={() => setSelectedAreaId(area.id)}
                   >
-                    <b>{area.name} ({rows.length})</b>
+                    <b>{area.name}</b>
                     <span>{empty}/{rows.length} trống</span>
                   </button>
                 );
@@ -1230,9 +1223,9 @@ export default function PosApp() {
       {view === "SALE" && (
         <main className="pos-sale-view">
           <section className="pos-menu-side">
-            <div className="pos-group-tabs">
-              <button
-                className={groupId === null ? "active" : ""}
+            <div className="pos-group-tabs" role="group" aria-label="Nhóm món">
+              <button type="button"
+                aria-pressed={groupId === null}
                 onClick={() => setGroupId(null)}
               >
                 Tất cả
@@ -1240,7 +1233,8 @@ export default function PosApp() {
               {groups.map((group) => (
                 <button
                   key={group.id}
-                  className={groupId === group.id ? "active" : ""}
+                  type="button"
+                  aria-pressed={groupId === group.id}
                   onClick={() => setGroupId(group.id)}
                 >
                   {group.name}

@@ -42,8 +42,15 @@ export type AttendanceEdit = {
   expected_revision: number;
 };
 
-export type PosClockAction = "IN" | "OUT";
-export type PosAttendanceRow = AttendanceRow & { next_action: PosClockAction | null };
+export type PosAttendanceRow = AttendanceRow & { editable: boolean };
+
+export type PosAttendanceDay = {
+  work_date: string;
+  shift_start: string;
+  rows: PosAttendanceRow[];
+};
+
+export type PosDayEntry = Omit<AttendanceEdit, "state"> & { employee_id: string };
 
 export type PayrollRow = {
   employee_id: string;
