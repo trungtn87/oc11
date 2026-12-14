@@ -1083,8 +1083,11 @@ def build_cashier_receipt(connection, order, *, provisional: bool = False,
     rows = []
     for line in select_order_items(connection, int(order["id"])):
         rows.append({
+            "menu_item_id": line["menu_item_id"],
+            "option_id": line["menu_item_option_id"],
             "name": line["item_name_snapshot"],
             "option": line["option_name_snapshot"],
+            "unit": line["unit_name_snapshot"],
             "quantity": float(line["quantity"]),
             "unit_price": int(line["unit_price"]),
             "line_total": int(line["line_total"]),

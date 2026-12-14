@@ -174,6 +174,28 @@ def _table_money(value: int | float) -> str:
     return f"{round(value):,}".replace(",", ".")
 
 
+def _group_cashier_items(items: list[dict]) -> list[dict]:
+    groups: dict[tuple, dict] = {}
+    for item in items:
+        extras = tuple(sorted(
+            (_table_cell(extra["name"]), int(extra["amount"]))
+            for extra in item.get("surcharges") or []
+        ))
+        key = (
+            item.get("menu_item_id"), _table_cell(item["name"]),
+            item.get("option_id"), _table_cell(item.get("option")), _table_cell(item.get("unit")),
+            int(item.get("unit_price", 0)), _table_cell(item.get("note")), extras,
+        )
+        if key not in groups:
+            groups[key] = {**item, "quantity": 0.0, "line_total": 0, "surcharge_total": 0}
+        group = groups[key]
+        group["quantity"] += float(item["quantity"])
+        # Keep the original billed amounts, including rounding and add-ons per line.
+        group["line_total"] += int(item["line_total"])
+        group["surcharge_total"] += sum(amount for _, amount in extras)
+    return list(groups.values())
+
+
 def render_money_template(order: dict, items: list[dict],
                           surcharges: list[dict], kind: TemplateKind,
                           tpl: PrintTemplate, *,
@@ -185,14 +207,14 @@ def render_money_template(order: dict, items: list[dict],
     # The web preview understands the same markers, so print/preview stay aligned.
     lines.append("__OC11_TABLE_START__")
     goods_total = 0
-    for number, item in enumerate(items, 1):
+    for number, item in enumerate(_group_cashier_items(items), 1):
         name = _table_cell(item["name"])
         option = _table_cell(item.get("option"))
         if tpl.show_options and option and option.casefold() not in name.casefold():
             name += " " + option
 
-        item_extras = item.get("surcharges") or [] if tpl.show_surcharges else []
-        extra_amount = sum(int(extra["amount"]) for extra in item_extras)
+        item_extras = (item.get("surcharges") or []) if tpl.show_surcharges else []
+        extra_amount = item["surcharge_total"] if tpl.show_surcharges else 0
         if item_extras:
             names = ", ".join(_table_cell(extra["name"]) for extra in item_extras)
             name += " (+" + names + ")"
