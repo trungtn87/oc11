@@ -96,6 +96,54 @@ def migrate_legacy_items(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
 
 
+def init_employee_management(connection: sqlite3.Connection) -> None:
+    employee_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(employees)")
+    }
+    for column in ("start_date", "last_work_date"):
+        if column not in employee_columns:
+            connection.execute(f"ALTER TABLE employees ADD COLUMN {column} TEXT")
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS employee_salaries (
+            employee_id TEXT NOT NULL REFERENCES employees(id),
+            effective_month TEXT NOT NULL,
+            monthly_salary INTEGER NOT NULL CHECK (monthly_salary >= 0),
+            PRIMARY KEY (employee_id, effective_month)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS employee_attendance (
+            employee_id TEXT NOT NULL REFERENCES employees(id),
+            work_date TEXT NOT NULL,
+            clock_in TEXT,
+            clock_out TEXT,
+            shift_start TEXT NOT NULL,
+            paid_minutes INTEGER CHECK (paid_minutes BETWEEN 0 AND 480),
+            state TEXT NOT NULL CHECK (state IN ('PRESENT', 'ABSENT', 'UNRECORDED')),
+            source TEXT NOT NULL CHECK (source IN ('POS', 'WEB')),
+            revision INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (employee_id, work_date)
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_employee_attendance_date "
+        "ON employee_attendance (work_date)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS employee_attendance_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            shift_start TEXT NOT NULL
+        )
+        """
+    )
+
+
 def init_db() -> None:
     with connect() as connection:
         connection.execute(
@@ -110,6 +158,7 @@ def init_db() -> None:
             )
             """
         )
+        init_employee_management(connection)
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS fund_accounts (

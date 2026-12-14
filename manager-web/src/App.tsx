@@ -32,6 +32,9 @@ const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
 const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
 const PurchaseOrdersPage = lazy(() => import("./PurchaseOrdersPage"));
 const MenuItemsPage = lazy(() => import("./MenuItemsPage"));
+const EmployeesPage = lazy(() => import("./EmployeesPage"));
+const AttendancePage = lazy(() => import("./AttendancePage"));
+const PayrollPage = lazy(() => import("./PayrollPage"));
 const BackupSettingsPage = lazy(() => import("./BackupSettingsPage"));
 
 const { Header, Content, Sider } = Layout;
@@ -116,6 +119,16 @@ const menuItems: NonNullable<MenuProps["items"]> = [
       pageItem("report-purchases", <FileTextOutlined />, "Nhập hàng"),
       pageItem("report-cash", <FileTextOutlined />, "Thu chi"),
       pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận (sau này)")
+    ]
+  },
+  {
+    key: "employees",
+    icon: <TeamOutlined />,
+    label: "Nhân viên",
+    children: [
+      pageItem("employee-list", <TeamOutlined />),
+      pageItem("employee-attendance", <CalendarOutlined />),
+      pageItem("employee-payroll", <WalletOutlined />)
     ]
   },
   pageItem("settings", <SettingOutlined />)
@@ -332,6 +345,10 @@ function App() {
     if (page === "cash-categories") {
       return <FundTransactionCategoriesPage />;
     }
+
+    if (page === "employee-list") return <EmployeesPage />;
+    if (page === "employee-attendance") return <AttendancePage />;
+    if (page === "employee-payroll") return <PayrollPage />;
 
     if (page === "settings") {
       return (
