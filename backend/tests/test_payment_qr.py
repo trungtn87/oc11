@@ -1,10 +1,16 @@
 """VietQR interoperability, exact invoice amount and read-only estimate printing."""
 import binascii
+from codecs import BOM_UTF8
+from pathlib import Path
 import sqlite3
+from subprocess import CompletedProcess
+from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app import pos
 from backend.app.main import app
 from backend.app.payment_qr import QR_PRINT_PREFIX, build_vietqr_payload
 from backend.tests.test_pos import seed_menu
@@ -152,6 +158,49 @@ def test_print_includes_the_estimate_and_qr_and_retry_does_not_settle(checkout, 
     assert all(row[:4] == row[-4:] == "0000" for row in matrix)
     assert database_snapshot(db_path) == before
     assert client.get(f"/api/sales/orders/{order['id']}").json()["status"] == "OPEN"
+
+
+def test_windows_qr_estimate_preserves_the_square_matrix_in_the_spool_file(checkout, monkeypatch):
+    client, db_path, order, account = checkout
+    client.put("/api/pos/settings", json={"cashier_printer_name": "XP-80C"})
+
+    def windows_tempfile(*args, **kwargs):
+        # Windows translates each LF to CRLF in text mode when newline is None.
+        if kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"
+        return NamedTemporaryFile(*args, **kwargs)
+
+    def receive_spool_file(command, **kwargs):
+        assert command[0] == "powershell"
+        assert command[7] == "XP-80C"
+        raw = Path(command[8]).read_bytes()
+        assert raw.startswith(BOM_UTF8)
+
+        # Match File.ReadAllText followed by Print's C# line splitting. Python
+        # read_text/splitlines would swallow the extra CR and miss the regression.
+        content = raw.decode("utf-8-sig").replace("\r\n", "\n")
+        marker = next(line for line in content.split("\n") if line.startswith(QR_PRINT_PREFIX))
+        rows = marker[len(QR_PRINT_PREFIX):].split("/")
+        assert rows and set(map(len, rows)) == {len(rows)}
+        assert all(set(row) <= {"0", "1"} for row in rows)
+        assert "PHIẾU TẠM TÍNH" in content and "Số tiền chuyển: 173.000 đ" in content
+        assert "CHƯA THANH TOÁN" in content
+        return CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pos, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(pos, "tempfile", SimpleNamespace(NamedTemporaryFile=windows_tempfile))
+    monkeypatch.setattr(pos.subprocess, "run", receive_spool_file)
+    before = database_snapshot(db_path)
+    base = f"/api/pos/orders/{order['id']}"
+    payload = request_body(order, account)
+    preview = client.post(base + "/payment-qr", json=payload)
+    assert preview.status_code == 200
+    response = client.post(
+        base + "/print-payment-qr",
+        json={**payload, "expected_qr_payload": preview.json()["qr_payload"]},
+    )
+    assert response.status_code == 200 and response.json()["print_status"] == "PRINTED"
+    assert database_snapshot(db_path) == before
 
 
 @pytest.mark.parametrize("endpoint", ["payment-qr", "print-payment-qr"])

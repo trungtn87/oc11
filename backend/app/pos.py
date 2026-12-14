@@ -729,8 +729,10 @@ def print_text(printer_name: str, content: str) -> tuple[bool, str | None]:
     text_path: Path | None = None
     script_path: Path | None = None
     try:
+        # Templates already use CRLF. Windows text-mode translation would
+        # add an extra CR to each line, including the QR matrix marker.
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8-sig", suffix=".txt", delete=False
+            mode="w", encoding="utf-8-sig", newline="", suffix=".txt", delete=False
         ) as handle:
             handle.write(content)
             text_path = Path(handle.name)
