@@ -29,17 +29,17 @@ export function useToday() {
   return today;
 }
 
-export function useDashboard(from: string, to: string) {
+export function useDashboard(from: string, to: string, includeAllAccounts = false) {
   const [snapshot, setSnapshot] = useState<DashboardSummary>();
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState({ key: "", error: "" });
-  const key = JSON.stringify([from, to, revision]);
+  const key = JSON.stringify([from, to, revision, includeAllAccounts]);
   const valid = Boolean(from && to && from <= to);
   useEffect(() => {
     if (!valid) return;
     setResult({ key: "", error: "" });
     const controller = new AbortController();
-    getDashboardSummary(from, to, controller.signal).then(
+    getDashboardSummary(from, to, controller.signal, includeAllAccounts).then(
       (value) => {
         if (controller.signal.aborted) return;
         setSnapshot(value);
@@ -52,7 +52,7 @@ export function useDashboard(from: string, to: string) {
       }
     );
     return () => controller.abort();
-  }, [from, to, key, valid]);
+  }, [from, to, key, valid, includeAllAccounts]);
   const data = valid && snapshot?.from_date === from && snapshot.to_date === to ? snapshot : undefined;
   const loading = valid && result.key !== key;
   const error = !valid ? "Chọn đủ khoảng ngày, từ ngày phải trước hoặc bằng đến ngày."

@@ -66,7 +66,7 @@ ORDER BY alerts.quantity, alerts.name COLLATE NOCASE, alerts.id
 
 
 @router.get("/summary")
-def dashboard_summary(from_date: date, to_date: date):
+def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool = False):
     if from_date > to_date:
         raise HTTPException(422, "Từ ngày không được lớn hơn đến ngày.")
     period = (from_date.isoformat(), to_date.isoformat())
@@ -91,8 +91,8 @@ def dashboard_summary(from_date: date, to_date: date):
         funds = db.execute("SELECT COUNT(*) AS count, COALESCE(SUM(current_balance), 0) AS balance FROM fund_accounts").fetchone()
         accounts = db.execute("""
             SELECT id, name, type, bank_name, current_balance, is_active FROM fund_accounts
-            ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE, id LIMIT 20
-        """).fetchall()
+            ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE, id LIMIT ?
+        """, (-1 if include_all_accounts else 20,)).fetchall()
         stock = db.execute(STOCK, {"as_of": now.replace(tzinfo=None).isoformat(timespec="microseconds")}).fetchall()
         receipts = db.execute("""
             SELECT r.id, r.receipt_code, r.receipt_time, s.name AS supplier_name, r.total_amount

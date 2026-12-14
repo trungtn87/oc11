@@ -81,7 +81,7 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
 
   const today = useToday();
   const range = dashboardPeriodRange(period, today, customFrom, customTo);
-  const { data, loading, status, valid, refresh } = useDashboard(range.from, range.to);
+  const { data, loading, status, valid, refresh } = useDashboard(range.from, range.to, true);
   const quickActions: { label: string; target: PageKey; disabled: boolean }[] = [
     { label: "Bán hàng (POS)", target: "sales-pos", disabled: false },
     { label: "Nhập hàng", target: "purchase-orders", disabled: false },
@@ -158,7 +158,7 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
 function DashboardMetrics({ data, period, onNavigate }: {
   data: DashboardSummary; period: DashboardPeriod; onNavigate: (key: PageKey) => void;
 }) {
-  const { sales, purchases, funds, stock, cash } = data;
+  const { sales, purchases, funds, accounts, stock, cash } = data;
   const stockAvailableCount = stock.positive;
   const stockEmptyCount = stock.zero + stock.negative;
   const stockCount = stockAvailableCount + stockEmptyCount;
@@ -227,6 +227,38 @@ function DashboardMetrics({ data, period, onNavigate }: {
           </Col>
         ))}
       </Row>
+
+      <Card
+        className="dashboard-card dashboard-account-balances"
+        title="Số dư quỹ và tài khoản"
+        extra={<Button size="small" onClick={() => onNavigate("fund-accounts")}>Quản lý quỹ và tài khoản</Button>}
+      >
+        {accounts.length === 0 ? (
+          <div className="compact-empty">
+            <Text strong>Chưa có quỹ tiền mặt hoặc tài khoản ngân hàng.</Text>
+          </div>
+        ) : (
+          <>
+            <Text type="secondary" className="dashboard-account-caption">Số dư hiện tại</Text>
+            <Row gutter={[10, 10]}>
+              {accounts.map((account) => (
+                <Col xs={24} sm={12} xl={6} key={account.id}>
+                  <div className="dashboard-account-balance">
+                    <Text strong>{account.name}</Text>
+                    <Text type="secondary">
+                      {account.type === "BANK" ? account.bank_name || "Ngân hàng" : "Tiền mặt"}
+                      {!account.is_active && " · Ngừng sử dụng"}
+                    </Text>
+                    <Text strong type={account.current_balance < 0 ? "danger" : undefined}>
+                      {formatMoney(account.current_balance)}
+                    </Text>
+                  </div>
+                </Col>
+              ))}
+            </Row>
+          </>
+        )}
+      </Card>
 
       <Row gutter={[14, 14]} className="dashboard-grid">
         <Col xs={24} xl={16}>
