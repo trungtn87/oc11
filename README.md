@@ -96,7 +96,7 @@ Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghi
 
 ## 4. Android — Nhập hàng và kiểm kho offline
 
-Tải artifact **OC11-NhapHang-APK** từ workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml). Workflow hiện tạo APK debug.
+Workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml) tạo artifact **OC11-NhapHang-APK** để thử nghiệm. Để tạo **OC11-NhapHang-APK-Release** đã ký, chạy workflow thủ công và bật lựa chọn `release`. GitHub Actions cần bốn secrets `OC11_ANDROID_KEYSTORE_BASE64`, `OC11_ANDROID_KEYSTORE_PASSWORD`, `OC11_ANDROID_KEY_ALIAS` và `OC11_ANDROID_KEY_PASSWORD`. Để cài đè và giữ dữ liệu offline, dùng khóa ký của bản đang cài.
 
 1. Chạy OC11 trên máy tính và kết nối điện thoại vào LAN tin cậy.
 2. Cài APK, nhập địa chỉ API máy tính, ví dụ `http://192.168.1.50:8000` (thay bằng IP thực tế).
@@ -186,7 +186,7 @@ APK: `mobile-app/app/build/outputs/apk/debug/app-debug.apk`.
 | --- | --- | --- |
 | [OC11 CI](.github/workflows/ci.yml) | Pytest backend, build Manager Web; push/PR vào main | — |
 | [Build Windows Portable](.github/workflows/portable.yml) | Build frontend, kiểm tra CSS POS, PyInstaller, smoke test backend và nâng cấp; push main, PR liên quan hoặc chạy thủ công | `OC11-Portable` |
-| [Build Android APK](.github/workflows/android-apk.yml) | Build debug APK khi thay đổi các đường dẫn được workflow theo dõi hoặc chạy thủ công | `OC11-NhapHang-APK` |
+| [Build Android APK](.github/workflows/android-apk.yml) | Build APK thử nghiệm khi thay đổi mã liên quan. Chạy thủ công với `release` để tạo bản đã ký | `OC11-NhapHang-APK`, `OC11-NhapHang-APK-Release` |
 
 Artifact Windows và Android được cấu hình lưu 30 ngày. Kiểm tra trạng thái từng workflow trước khi tải bản dùng thực tế.
 

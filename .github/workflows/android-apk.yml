@@ -2,6 +2,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Build and sign the release APK"
+        type: boolean
+        default: false
   pull_request:
     branches: ["main"]
     paths:
@@ -22,6 +27,7 @@ concurrency:
 
 jobs:
   build-apk:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.release }}
     runs-on: ubuntu-latest
 
     steps:
@@ -39,15 +45,60 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK
+      - name: Build debug APK and check the release build
         working-directory: mobile-app
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app:assembleDebug :app:assembleRelease --stacktrace
 
-      - name: Upload APK
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: OC11-NhapHang-APK
           path: mobile-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  build-signed-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build and verify signed release APK
+        working-directory: mobile-app
+        env:
+          OC11_ANDROID_KEYSTORE_BASE64: ${{ secrets.OC11_ANDROID_KEYSTORE_BASE64 }}
+          OC11_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OC11_ANDROID_KEYSTORE_PASSWORD }}
+          OC11_ANDROID_KEY_ALIAS: ${{ secrets.OC11_ANDROID_KEY_ALIAS }}
+          OC11_ANDROID_KEY_PASSWORD: ${{ secrets.OC11_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$OC11_ANDROID_KEYSTORE_BASE64" || -z "$OC11_ANDROID_KEYSTORE_PASSWORD" ||
+                -z "$OC11_ANDROID_KEY_ALIAS" || -z "$OC11_ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::Configure the four OC11 Android signing secrets before building a release."
+            exit 1
+          fi
+          umask 077
+          export OC11_ANDROID_KEYSTORE="$(mktemp "$RUNNER_TEMP/oc11-release.XXXXXX")"
+          trap 'rm -f "$OC11_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$OC11_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$OC11_ANDROID_KEYSTORE"
+          gradle :app:assembleRelease --stacktrace
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$signer"
+          "$signer" verify --print-certs app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OC11-NhapHang-APK-Release
+          path: mobile-app/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 

@@ -28,6 +28,7 @@ import org.json.JSONObject;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.Date;
@@ -41,6 +42,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String PREFS = "oc11_mobile_prefs";
     private static final String KEY_API_URL = "api_url";
+    private static final String KEY_OPEN_LATEST_RECEIPT_DAY = "open_latest_receipt_day";
     private static final DecimalFormat MONEY = new DecimalFormat("#,###");
     private static final int MARKET_BANK_FUND_ID = 1; // BIDV
     private static final int MARKET_CASH_FUND_ID = 3; // Đi chợ
@@ -113,8 +115,7 @@ public class MainActivity extends Activity {
         heading.addView(text("Nhập hàng", 28, true));
         header.addView(heading, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button settingsButton = ui.button("Kết nối", AppUi.BUTTON_QUIET);
-        settingsButton.setContentDescription("Cấu hình kết nối máy tính");
+        Button settingsButton = ui.button("Cài đặt", AppUi.BUTTON_QUIET);
         settingsButton.setOnClickListener(v -> showSettings());
         header.addView(settingsButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -194,7 +195,9 @@ public class MainActivity extends Activity {
 
         String newest = days.get(0).key;
         if (!newest.equals(latestReceiptDay)) {
-            expandedReceiptDays.add(newest);
+            if (prefs.getBoolean(KEY_OPEN_LATEST_RECEIPT_DAY, true)) {
+                expandedReceiptDays.add(newest);
+            }
             latestReceiptDay = newest;
         }
         JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
@@ -426,23 +429,44 @@ public class MainActivity extends Activity {
 
     private void showSettings() {
         LinearLayout form = ui.page();
+        form.addView(text("Tùy chỉnh tổng quan", 18, true));
+        form.addView(spacer(12));
+        Spinner layout = new Spinner(this, Spinner.MODE_DROPDOWN);
+        layout.setAdapter(ui.choices(Arrays.asList("Mở ngày mới nhất", "Thu gọn tất cả")));
+        boolean wasOpen = prefs.getBoolean(KEY_OPEN_LATEST_RECEIPT_DAY, true);
+        layout.setSelection(wasOpen ? 0 : 1);
+        ui.field(form, "Bố cục phiếu nhập", layout);
+        form.addView(ui.muted("Tổng chi từng quỹ vẫn hiển thị khi thu gọn. Chạm vào ngày để mở các phiếu."));
+        form.addView(spacer(16));
+        form.addView(ui.divider());
+        form.addView(spacer(16));
+
+        form.addView(text("Kết nối máy tính", 18, true));
+        form.addView(spacer(8));
         form.addView(ui.muted("Nhập địa chỉ hiển thị trên máy tính Ốc 11. " +
                 "Địa chỉ này chỉ được dùng khi bạn bấm Đồng bộ."));
-        form.addView(spacer(20));
+        form.addView(spacer(12));
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setHint("Ví dụ: http://192.168.1.50:8000");
         input.setText(prefs.getString(KEY_API_URL, ""));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         ui.field(form, "Địa chỉ máy tính", input);
-        form.addView(ui.muted("Ví dụ: http://192.168.1.50:8000"));
 
-        ui.show(ui.dialog("Kết nối máy tính")
+        ui.show(ui.dialog("Cài đặt")
                 .setView(ui.scroll(form))
                 .setNegativeButton("Hủy", null)
                 .setPositiveButton("Lưu", (d, w) -> {
+                    boolean openLatestDay = layout.getSelectedItemPosition() == 0;
                     String value = ApiClient.normalizeBaseUrl(input.getText().toString());
-                    prefs.edit().putString(KEY_API_URL, value).apply();
+                    prefs.edit()
+                            .putString(KEY_API_URL, value)
+                            .putBoolean(KEY_OPEN_LATEST_RECEIPT_DAY, openLatestDay)
+                            .apply();
+                    if (openLatestDay != wasOpen) {
+                        expandedReceiptDays.clear();
+                        latestReceiptDay = null;
+                    }
                     refreshHome();
                 }));
     }

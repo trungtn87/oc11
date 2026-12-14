@@ -307,10 +307,36 @@ def seed():
 
 def header_is_reachable():
     title = find("Nhập hàng", cls="TextView")
-    settings = find("Kết nối", cls="Button")
+    settings = find("Cài đặt", cls="Button")
     a, b = bounds(title), bounds(settings)
     overlap = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
     assert not overlap, "Home title overlaps the connection button"
+
+
+def receipt_layout_preferences():
+    def choose_layout(label):
+        tap("Cài đặt", cls="Button", scroll=True)
+        find("Tùy chỉnh tổng quan")
+        tap_node(field("Bố cục phiếu nhập", "Spinner"))
+        tap(label, last=True)
+        tap("Lưu", cls="Button")
+
+    latest = "08/12/2026 · 2 phiếu"
+    choose_layout("Thu gọn tất cả")
+    button = find(contains=latest, cls="Button", scroll=True)
+    assert "mở phiếu nhập" in button.get("content-desc", "")
+    find("50,000 đ", cls="TextView", scroll=True)
+    launch()
+    button = find(contains=latest, cls="Button", scroll=True)
+    assert "mở phiếu nhập" in button.get("content-desc", "")
+    tap_node(button)
+    find(contains="QA0001", scroll=True)
+    launch()
+    choose_layout("Mở ngày mới nhất")
+    launch()
+    button = find(contains=latest, cls="Button", scroll=True)
+    assert "thu gọn phiếu nhập" in button.get("content-desc", "")
+    launch()
 
 
 def daily_receipt_history():
@@ -348,8 +374,8 @@ def daily_receipt_history():
 
 def receipt_flow():
     before = len(payloads("receipts"))
-    tap("Kết nối", cls="Button")
-    find("Kết nối máy tính")
+    tap("Cài đặt", cls="Button")
+    find("Kết nối máy tính", scroll=True)
     snapshot("02-settings-360dp")
     tap("Hủy", cls="Button")
     tap(contains="Tạo phiếu nhập", cls="Button")
@@ -496,7 +522,7 @@ def narrow_screens():
     launch()
     header_is_reachable()
     snapshot("11-home-320dp-font130")
-    tap("Kết nối", cls="Button")
+    tap("Cài đặt", cls="Button")
     snapshot("12-settings-320dp-font130")
     tap("Hủy", cls="Button")
     tap(contains="Tạo phiếu nhập", cls="Button")
@@ -593,6 +619,7 @@ def main():
                     except Exception:
                         (OUTPUT / f"{name}-{suffix}-error.txt").write_text(traceback.format_exc())
 
+        run_scenario("receipt-layout", receipt_layout_preferences)
         run_scenario("daily-receipt-history", daily_receipt_history)
         run_scenario("receipt", receipt_flow)
         run_scenario("stocktake", stocktake_flow)
