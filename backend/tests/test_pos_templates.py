@@ -255,3 +255,94 @@ def test_cukcuk_table_keeps_item_surcharges_and_notes_on_same_row():
     assert "Phụ thu Đóng hộp: 30.000 đ" in slip
     assert "Tiền hàng: 160.000 đ" in slip
     assert "TỔNG THANH TOÁN: 190.000 đ" in slip
+
+
+def test_cashier_slips_group_matching_items_and_keep_original_amounts():
+    from backend.app.pos_templates import default_template, render_money_template
+
+    bread = {
+        "menu_item_id": 1, "name": "Bánh mỳ", "unit": "ổ", "unit_price": 10001,
+        "quantity": 0.5, "line_total": 5000,
+        "surcharges": [{"name": "Sốt", "amount": 2000}, {"name": "Bơ", "amount": 1000}],
+    }
+    dishes = [
+        bread,
+        {**bread, "menu_item_id": 2, "name": "Mực", "unit": "đĩa", "quantity": 1,
+         "unit_price": 18000, "line_total": 18000, "surcharges": []},
+        {**bread, "surcharges": list(reversed(bread["surcharges"]))},
+        {**bread, "option_id": 4, "option": "Nướng"},
+        {**bread, "note": "Không hành"},
+        {**bread, "unit_price": 12000, "line_total": 6000},
+        {**bread, "surcharges": [{"name": "Sốt", "amount": 2000}]},
+    ]
+    order = {"order_code": "BH001", "order_type": "TAKEAWAY", "total_amount": 66000}
+    for kind in ("ESTIMATE", "RECEIPT"):
+        template = default_template(kind).model_copy(update={"show_notes": True})
+        slip = render_money_template(order, dishes, [], kind, template)
+        rows = [line.split("\t")[1:] for line in slip.splitlines()
+                if line.startswith("__OC11_TABLE_ROW__\t")]
+        assert rows == [
+            ["1", "Bánh mỳ (+Sốt, Bơ)", "1", "10.001", "", "16.000"],
+            ["2", "Mực", "1", "18.000", "", "18.000"],
+            ["3", "Bánh mỳ Nướng (+Sốt, Bơ)", "0.5", "10.001", "", "8.000"],
+            ["4", "Bánh mỳ (+Sốt, Bơ) (Không hành)", "0.5", "10.001", "", "8.000"],
+            ["5", "Bánh mỳ (+Sốt, Bơ)", "0.5", "12.000", "", "9.000"],
+            ["6", "Bánh mỳ (+Sốt)", "0.5", "10.001", "", "7.000"],
+        ]
+        assert "Tiền hàng: 66.000 đ" in slip
+        assert "TỔNG THANH TOÁN: 66.000 đ" in slip
+    assert bread["quantity"] == 0.5 and bread["line_total"] == 5000
+
+
+def test_print_endpoints_group_repeat_order_lines_without_merging_saved_items(tmp_path, monkeypatch):
+    from backend.tests.test_pos import seed_menu
+
+    db_path = tmp_path / "oc11.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path / "data"))
+    printed = []
+    monkeypatch.setattr("backend.app.pos.print_text",
+                        lambda _, text: (printed.append(text) or True, None))
+    with TestClient(app) as client:
+        menu_id = seed_menu(db_path)
+        assert client.put("/api/pos/settings", json={"cashier_printer_name": "XP-80C"}).status_code == 200
+        created = client.post("/api/sales/orders", json={
+            "order_type": "TAKEAWAY",
+            "items": [{"menu_item_id": menu_id, "quantity": quantity} for quantity in (1, 2)],
+        })
+        assert created.status_code == 201, created.text
+        path = f"/api/pos/orders/{created.json()['id']}"
+        sale_path = f"/api/sales/orders/{created.json()['id']}"
+        estimate = client.post(path + "/print-estimate")
+        assert estimate.status_code == 200 and estimate.json()["print_status"] == "PRINTED"
+        assert "CHƯA THANH TOÁN" in printed[-1]
+        assert len(client.get(sale_path).json()["items"]) == 2
+
+        bank = client.post("/api/fund-accounts", json={
+            "name": "Ngân hàng kiểm thử", "type": "BANK", "bank_bin": "970422",
+            "account_number": "001234567890", "account_name": "TAI KHOAN KIEM THU",
+        })
+        assert bank.status_code == 201, bank.text
+        qr_request = {"fund_account_id": bank.json()["id"], "expected_total_amount": 240000}
+        preview = client.post(path + "/payment-qr", json=qr_request)
+        assert preview.status_code == 200, preview.text
+        estimate_qr = client.post(path + "/print-payment-qr", json={
+            **qr_request, "expected_qr_payload": preview.json()["qr_payload"],
+        })
+        assert estimate_qr.status_code == 200 and estimate_qr.json()["print_status"] == "PRINTED"
+        assert "__OC11_QR__\t" in printed[-1]
+        assert "Số tiền chuyển: 240.000 đ" in printed[-1]
+        assert client.get(sale_path).json()["status"] == "OPEN"
+
+        cash = client.get("/api/fund-accounts?type=CASH").json()[0]["id"]
+        assert client.post(sale_path + "/pay", json={"fund_account_id": cash}).status_code == 200
+        payment_slip = client.post(path + "/print-receipt")
+        assert payment_slip.status_code == 200 and payment_slip.json()["print_status"] == "PRINTED"
+        assert "ĐÃ THANH TOÁN" in printed[-1]
+        assert len(client.get(sale_path).json()["items"]) == 2
+
+    for slip in printed:
+        assert [line for line in slip.splitlines() if line.startswith("__OC11_TABLE_ROW__\t")] == [
+            "__OC11_TABLE_ROW__\t1\tỐc luộc\t3\t80.000\t\t240.000",
+        ]
+        assert "TỔNG THANH TOÁN: 240.000 đ" in slip
