@@ -1,4 +1,8 @@
 import type {
+  AttendanceDay, AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
+  PosAttendanceRow, PosClockAction
+} from "./employeeTypes";
+import type {
   DashboardSummary,
   BackupStatus,
   FundAccount,
@@ -975,4 +979,53 @@ export function getDashboardSummary(
   const query = new URLSearchParams({ from_date: from, to_date: to });
   if (includeAllAccounts) query.set("include_all_accounts", "true");
   return request<DashboardSummary>(`/api/dashboard/summary?${query}`, { signal });
+}
+
+export function getEmployees() {
+  return request<Employee[]>("/api/employees");
+}
+
+export function createEmployee(input: EmployeeInput & { code: string; start_date: string }) {
+  return request<Employee>("/api/employees", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateEmployee(id: string, input: EmployeeInput) {
+  return request<Employee>("/api/employees/" + encodeURIComponent(id), {
+    method: "PUT", body: JSON.stringify(input)
+  });
+}
+
+export function stopEmployee(id: string) {
+  return request<Employee>("/api/employees/" + encodeURIComponent(id) + "/stop", { method: "POST" });
+}
+
+export function getAttendance(workDate: string) {
+  return request<AttendanceDay>("/api/attendance?work_date=" + encodeURIComponent(workDate));
+}
+
+export function updateAttendanceShift(shift_start: string) {
+  return request<{ shift_start: string }>("/api/attendance/settings", {
+    method: "PUT", body: JSON.stringify({ shift_start })
+  });
+}
+
+export function updateAttendance(workDate: string, id: string, input: AttendanceEdit) {
+  return request<AttendanceRow>(`/api/attendance/${encodeURIComponent(workDate)}/${encodeURIComponent(id)}`, {
+    method: "PUT", body: JSON.stringify(input)
+  });
+}
+
+export function getPosAttendance() {
+  return request<{ work_date: string; rows: PosAttendanceRow[] }>("/api/pos/attendance");
+}
+
+export function clockPosAttendance(row: PosAttendanceRow, action: PosClockAction) {
+  return request<AttendanceRow>("/api/pos/attendance", {
+    method: "POST",
+    body: JSON.stringify({ employee_id: row.employee_id, work_date: row.work_date, action })
+  });
+}
+
+export function getPayroll(month: string) {
+  return request<PayrollMonth>("/api/payroll?month=" + encodeURIComponent(month));
 }

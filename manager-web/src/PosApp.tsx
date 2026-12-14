@@ -59,6 +59,7 @@ import PosDashboard from "./PosDashboard";
 import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import PosQuickActions from "./PosQuickActions";
+import PosAttendance from "./PosAttendance";
 import type { PosQuickAction } from "./PosQuickActions";
 import { EINVOICE_ENABLED } from "./features";
 import PaymentQrPanel from "./PaymentQrPanel";
@@ -132,6 +133,7 @@ export default function PosApp() {
   const [groupId, setGroupId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [quickAction, setQuickAction] = useState<PosQuickAction>(null);
   const [dashboardRevision, setDashboardRevision] = useState(0);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
@@ -1065,6 +1067,12 @@ export default function PosApp() {
             <div className="pos-menu-popup">
               <button type="button" onClick={() => {
                 setMenuOpen(false);
+                setAttendanceOpen(true);
+              }}>
+                Chấm công
+              </button>
+              <button type="button" onClick={() => {
+                setMenuOpen(false);
                 setQuickAction("TRANSFER");
               }}>
                 ↗ Chuyển tiền đi chợ
@@ -1507,6 +1515,7 @@ export default function PosApp() {
         </div>
       </Modal>
 
+      {attendanceOpen && <PosAttendance onClose={() => setAttendanceOpen(false)} />}
       <PosQuickActions
         action={quickAction}
         onClose={() => setQuickAction(null)}
