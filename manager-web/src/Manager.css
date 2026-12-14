@@ -313,6 +313,28 @@
   font-variant-numeric: tabular-nums;
 }
 
+.app-shell .dashboard-account-balances {
+  margin-bottom: 12px;
+}
+
+.app-shell .dashboard-account-caption {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.app-shell .dashboard-account-balance {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  height: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--manager-border);
+  border-radius: 7px;
+  background: var(--manager-wash);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
 .app-shell .dashboard-grid .dashboard-card {
   height: 100%;
 }
@@ -622,6 +644,19 @@
 @media (max-width: 700px) {
   .app-shell.ant-layout-has-sider {
     flex-direction: column;
+  }
+
+  .app-shell.ant-layout-has-sider > .ant-layout {
+    width: 100%;
+  }
+
+  .app-shell .dashboard-account-balances .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .app-shell .dashboard-account-balances .ant-card-head-title {
+    white-space: normal;
   }
 
   .app-shell .sidebar {

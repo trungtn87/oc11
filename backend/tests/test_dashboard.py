@@ -154,3 +154,29 @@ def test_summary_read_count_and_payload_are_bounded(client, monkeypatch):
     assert response.json()["sales"]["revenue"] == 8400
     assert len(reads) == empty_reads <= 10
     assert len(response.content) < 2048
+
+
+def test_dashboard_can_include_each_current_account_without_changing_default_limit(client):
+    with connect() as db:
+        db.executemany(
+            """INSERT INTO fund_accounts(name, type, bank_name, current_balance, is_active)
+               VALUES (?, ?, ?, ?, ?)""",
+            [
+                (f"Quỹ {number:02d}", "CASH", None, number * 1000, 1) for number in range(21)
+            ] + [("Tài khoản cũ", "BANK", "BIDV", -500, 0)],
+        )
+
+    default = summary(client)
+    full = client.get("/api/dashboard/summary", params={
+        "from_date": "2025-02-09", "to_date": "2025-02-09", "include_all_accounts": True,
+    }).json()
+
+    assert len(default["accounts"]) == 20
+    assert len(full["accounts"]) == full["funds"]["count"] == 22
+    assert full["funds"] == default["funds"]
+    accounts = {account["name"]: account for account in full["accounts"]}
+    assert accounts["Quỹ 00"]["current_balance"] == 0
+    assert accounts["Quỹ 20"]["current_balance"] == 20_000
+    assert accounts["Tài khoản cũ"]["bank_name"] == "BIDV"
+    assert accounts["Tài khoản cũ"]["current_balance"] == -500
+    assert accounts["Tài khoản cũ"]["is_active"] is False

@@ -969,7 +969,10 @@ export function printSaleOrderCancellation(orderId: number): Promise<PosPrintRes
   });
 }
 
-export function getDashboardSummary(from: string, to: string, signal: AbortSignal) {
+export function getDashboardSummary(
+  from: string, to: string, signal: AbortSignal, includeAllAccounts = false
+) {
   const query = new URLSearchParams({ from_date: from, to_date: to });
+  if (includeAllAccounts) query.set("include_all_accounts", "true");
   return request<DashboardSummary>(`/api/dashboard/summary?${query}`, { signal });
 }
