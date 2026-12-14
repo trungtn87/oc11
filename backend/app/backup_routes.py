@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from .backup import backup_database, get_backup_status
+from .pos_reports import export_pos
 from .settings import load_settings, save_settings
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
@@ -13,6 +14,11 @@ router = APIRouter(prefix="/api/backup", tags=["backup"])
 @router.get("/status")
 def backup_status() -> dict:
     return get_backup_status()
+
+
+@router.post("/pos-reports")
+def save_pos_reports(check_yesterday: bool = False) -> dict:
+    return export_pos(check_yesterday=check_yesterday)
 
 
 @router.post("/run")

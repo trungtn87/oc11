@@ -52,6 +52,9 @@ jobs:
           python -m pip install -r backend/requirements.txt
           python -m pip install pyinstaller
 
+      - name: Check native QR drawing without a printer
+        run: python backend/scripts/check_payment_qr_windows.py
+
       - name: Build OC11.exe
         shell: pwsh
         run: |

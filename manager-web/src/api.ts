@@ -1,10 +1,20 @@
 import type {
+  AttendanceDay, AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
+  PosAttendanceDay, PosDayEntry
+} from "./employeeTypes";
+import type {
+  DashboardSummary,
   BackupStatus,
   FundAccount,
   FundAccountInput,
   FundAccountType,
+  PaymentBank,
+  PaymentQr,
+  PaymentQrInput,
+  PaymentQrPrintInput,
   FundTransactionCreateInput,
   FundTransactionCreateOutput,
+  FundTransactionUpdateInput,
   FundTransactionList,
   FundTransactionCategory,
   FundTransactionCategoryInput,
@@ -97,6 +107,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export type EinvoiceSettings = {
+  enabled: boolean;
   provider: "MISA_MEINVOICE";
   issuance_source: "CUKCUK";
   environment: "SANDBOX" | "PRODUCTION";
@@ -311,6 +322,10 @@ export function getFundAccounts(type?: FundAccountType): Promise<FundAccount[]> 
   return request<FundAccount[]>(`/api/fund-accounts${query}`);
 }
 
+export function getPaymentBanks(): Promise<PaymentBank[]> {
+  return request<PaymentBank[]>("/api/fund-accounts/banks");
+}
+
 export function createFundAccount(
   payload: FundAccountInput
 ): Promise<FundAccount> {
@@ -344,7 +359,7 @@ export function getFundTransactions(params: {
   fund_account_id?: number;
   from_date?: string;
   to_date?: string;
-}): Promise<FundTransactionList> {
+}, signal?: AbortSignal): Promise<FundTransactionList> {
   const search = new URLSearchParams();
   search.set("account_type", params.account_type);
 
@@ -359,7 +374,7 @@ export function getFundTransactions(params: {
   }
 
   return request<FundTransactionList>(
-    `/api/fund-transactions?${search.toString()}`
+    `/api/fund-transactions?${search.toString()}`, { signal }
   );
 }
 
@@ -370,6 +385,23 @@ export function createFundTransaction(
   return request<FundTransactionCreateOutput>("/api/fund-transactions", {
     method: "POST",
     body: JSON.stringify(payload)
+  });
+}
+
+
+export function updateFundTransaction(
+  id: number,
+  payload: FundTransactionUpdateInput
+): Promise<{ updated: boolean }> {
+  return request<{ updated: boolean }>(`/api/fund-transactions/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload)
+  });
+}
+
+export function deleteFundTransaction(id: number): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/fund-transactions/${id}`, {
+    method: "DELETE"
   });
 }
 
@@ -406,11 +438,13 @@ export function updateFundTransactionCategory(
 }
 
 
-export function getPurchaseReceipts(params?: {
+type ReceiptFilters = {
   supplier_id?: number;
   payment_status?: "PAID" | "DEBT";
   search?: string;
-}): Promise<PurchaseReceipt[]> {
+};
+
+function receiptQuery(params?: ReceiptFilters) {
   const query = new URLSearchParams();
   if (params?.supplier_id !== undefined) {
     query.set("supplier_id", String(params.supplier_id));
@@ -421,8 +455,19 @@ export function getPurchaseReceipts(params?: {
   if (params?.search?.trim()) {
     query.set("search", params.search.trim());
   }
-  const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<PurchaseReceipt[]>(`/api/purchase-receipts${suffix}`);
+  return query;
+}
+
+export function getPurchaseReceipts(params?: ReceiptFilters, signal?: AbortSignal) {
+  return request<PurchaseReceipt[]>(`/api/purchase-receipts?${receiptQuery(params)}`, { signal });
+}
+
+export function getPurchaseReceiptPage(params: ReceiptFilters, page: number) {
+  const query = receiptQuery(params);
+  query.set("page", String(page));
+  return request<{ items: PurchaseReceipt[]; total_count: number; page: number }>(
+    `/api/purchase-receipts/page?${query}`
+  );
 }
 
 export function getPurchaseReceipt(id: number): Promise<PurchaseReceipt> {
@@ -464,7 +509,7 @@ export function getInventoryStock(params?: {
   group_id?: number;
   as_of?: string;
   tracking?: "ALL" | "TRACKED" | "UNTRACKED";
-}): Promise<InventoryStock[]> {
+}, signal?: AbortSignal): Promise<InventoryStock[]> {
   const query = new URLSearchParams();
 
   if (params?.search?.trim()) {
@@ -481,7 +526,7 @@ export function getInventoryStock(params?: {
   }
 
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<InventoryStock[]>(`/api/inventory/stock${suffix}`);
+  return request<InventoryStock[]>(`/api/inventory/stock${suffix}`, { signal });
 }
 
 export function getInventoryItemHistory(
@@ -675,7 +720,7 @@ export function getSaleOrders(params?: {
   from_date?: string;
   to_date?: string;
   fund_account_id?: number;
-}): Promise<SaleOrder[]> {
+}, signal?: AbortSignal): Promise<SaleOrder[]> {
   const query = new URLSearchParams();
   if (params?.status) query.set("status", params.status);
   if (params?.search?.trim()) query.set("search", params.search.trim());
@@ -684,7 +729,7 @@ export function getSaleOrders(params?: {
   if (params?.fund_account_id !== undefined)
     query.set("fund_account_id", String(params.fund_account_id));
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return request<SaleOrder[]>(`/api/sales/orders${suffix}`);
+  return request<SaleOrder[]>(`/api/sales/orders${suffix}`, { signal });
 }
 
 export function getSaleOrder(id: number): Promise<SaleOrder> {
@@ -892,6 +937,18 @@ export function printSaleOrderReceipt(orderId: number): Promise<PosPrintResult> 
   );
 }
 
+export function getSaleOrderPaymentQr(orderId: number, payload: PaymentQrInput): Promise<PaymentQr> {
+  return request<PaymentQr>(`/api/pos/orders/${orderId}/payment-qr`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
+}
+
+export function printSaleOrderPaymentQr(orderId: number, payload: PaymentQrPrintInput): Promise<PosPrintResult> {
+  return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-payment-qr`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
+}
+
 export function getPosCustomers(query = ""): Promise<PosCustomer[]> {
   return request<PosCustomer[]>(
     `/api/pos/customers?q=${encodeURIComponent(query)}`
@@ -914,4 +971,61 @@ export function printSaleOrderCancellation(orderId: number): Promise<PosPrintRes
   return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-cancel`, {
     method: "POST"
   });
+}
+
+export function getDashboardSummary(
+  from: string, to: string, signal: AbortSignal, includeAllAccounts = false
+) {
+  const query = new URLSearchParams({ from_date: from, to_date: to });
+  if (includeAllAccounts) query.set("include_all_accounts", "true");
+  return request<DashboardSummary>(`/api/dashboard/summary?${query}`, { signal });
+}
+
+export function getEmployees() {
+  return request<Employee[]>("/api/employees");
+}
+
+export function createEmployee(input: EmployeeInput & { code: string; start_date: string }) {
+  return request<Employee>("/api/employees", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateEmployee(id: string, input: EmployeeInput) {
+  return request<Employee>("/api/employees/" + encodeURIComponent(id), {
+    method: "PUT", body: JSON.stringify(input)
+  });
+}
+
+export function stopEmployee(id: string) {
+  return request<Employee>("/api/employees/" + encodeURIComponent(id) + "/stop", { method: "POST" });
+}
+
+export function getAttendance(workDate: string) {
+  return request<AttendanceDay>("/api/attendance?work_date=" + encodeURIComponent(workDate));
+}
+
+export function updateAttendanceShift(shift_start: string) {
+  return request<{ shift_start: string }>("/api/attendance/settings", {
+    method: "PUT", body: JSON.stringify({ shift_start })
+  });
+}
+
+export function updateAttendance(workDate: string, id: string, input: AttendanceEdit) {
+  return request<AttendanceRow>(`/api/attendance/${encodeURIComponent(workDate)}/${encodeURIComponent(id)}`, {
+    method: "PUT", body: JSON.stringify(input)
+  });
+}
+
+export function getPosAttendanceDay() {
+  return request<PosAttendanceDay>("/api/pos/attendance/day");
+}
+
+export function savePosAttendanceDay(work_date: string, shift_start: string, entries: PosDayEntry[]) {
+  return request<PosAttendanceDay>("/api/pos/attendance/day", {
+    method: "PUT",
+    body: JSON.stringify({ work_date, shift_start, entries })
+  });
+}
+
+export function getPayroll(month: string) {
+  return request<PayrollMonth>("/api/payroll?month=" + encodeURIComponent(month));
 }

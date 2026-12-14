@@ -1,0 +1,201 @@
+import sqlite3
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import employees
+from backend.app.main import app
+
+
+@pytest.fixture()
+def clock(monkeypatch, tmp_path):
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "oc11.db"))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    now = [datetime(2026, 10, 31, 8, 0)]
+    monkeypatch.setattr(employees, "shop_now", lambda: now[0])
+    return now
+
+
+def create_staff(client, code="NV01", salary=9_000_000):
+    response = client.post("/api/employees", json={
+        "code": code, "name": "Nguyễn Minh An", "start_date": "2026-10-01",
+        "monthly_salary": salary,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def clock_pos(client, action, work_date="2026-10-31"):
+    response = client.post("/api/pos/attendance", json={
+        "employee_id": "NV01", "work_date": work_date, "action": action,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_pos_partial_day_31_and_retry_use_actual_minutes(clock):
+    with TestClient(app) as client:
+        create_staff(client)
+        full_day = client.put("/api/attendance/2026-10-30/NV01", json={
+            "state": "PRESENT", "expected_revision": 0,
+        })
+        assert full_day.json()["paid_minutes"] == 480
+        clock[0] = datetime(2026, 10, 31, 8, 30)
+        started = clock_pos(client, "IN")
+        assert started["clock_in"] == "2026-10-31T08:30"
+        assert started["paid_minutes"] is None
+        pos_row = client.get("/api/pos/attendance").json()["rows"][0]
+        assert pos_row["next_action"] == "OUT"
+        assert "monthly_salary" not in pos_row
+        pending = client.get("/api/payroll?month=2026-10").json()["rows"][0]
+        assert pending["pending_days"] == 1
+        assert pending["amount"] == 300_000
+
+        clock[0] = datetime(2026, 10, 31, 15, 30)
+        assert clock_pos(client, "IN") == started
+        finished = clock_pos(client, "OUT")
+        assert finished["paid_minutes"] == 420
+        assert clock_pos(client, "OUT") == finished
+        assert client.get("/api/pos/attendance").json()["rows"][0]["next_action"] is None
+
+        response = client.get("/api/payroll?month=2026-10").json()
+        row = response["rows"][0]
+        assert (row["minutes_days_1_to_30"], row["minutes_day_31"]) == (480, 420)
+        assert row["pending_days"] == 0
+        assert response["total_amount"] == 562_500
+
+
+def test_shift_caps_time_and_preserves_overnight_clocking(clock):
+    clock[0] = datetime(2026, 10, 31, 17, 30)
+    with TestClient(app) as client:
+        create_staff(client)
+        assert client.put("/api/attendance/settings", json={"shift_start": "18:00"}).is_success
+        assert clock_pos(client, "IN")["shift_start"] == "18:00"
+        # Changing the default must not change a clock-in's scheduled window.
+        assert client.put("/api/attendance/settings", json={"shift_start": "08:00"}).is_success
+        clock[0] = datetime(2026, 11, 1, 2, 30)
+        row = client.get("/api/pos/attendance").json()["rows"][0]
+        assert row["work_date"] == "2026-10-31"
+        assert row["next_action"] == "OUT"
+        assert clock_pos(client, "OUT")["paid_minutes"] == 480
+        assert client.get("/api/payroll?month=2026-10").json()["total_amount"] == 300_000
+        assert client.get("/api/payroll?month=2026-11").json()["total_amount"] == 0
+
+
+def test_manager_edit_requires_current_revision_and_cannot_be_overwritten_by_pos(clock):
+    with TestClient(app) as client:
+        create_staff(client)
+        started = clock_pos(client, "IN")
+        url = "/api/attendance/2026-10-31/NV01"
+        stale = client.put(url, json={"state": "ABSENT", "expected_revision": 0})
+        assert stale.status_code == 409
+        missing = client.put(url, json={"state": "PRESENT", "expected_revision": started["revision"]})
+        assert missing.status_code == 422
+        fixed = client.put(url, json={
+            "state": "PRESENT", "expected_revision": started["revision"],
+            "clock_in": "2026-10-31T09:30", "clock_out": "2026-10-31T16:30",
+        })
+        assert fixed.json()["paid_minutes"] == 390
+        assert client.get("/api/attendance?work_date=2026-10-31").json()["rows"][0]["source"] == "WEB"
+        denied = client.post("/api/pos/attendance", json={
+            "employee_id": "NV01", "work_date": "2026-10-31", "action": "OUT",
+        })
+        assert denied.status_code == 409
+
+
+def test_employee_migration_salary_history_and_archive(clock, tmp_path):
+    with sqlite3.connect(tmp_path / "oc11.db") as db:
+        db.execute(
+            "CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+            "phone TEXT, is_active INTEGER NOT NULL DEFAULT 1, note TEXT)"
+        )
+        db.execute("INSERT INTO employees (id, name, phone) VALUES ('legacy1', 'Nhân viên cũ', '0900')")
+
+    with TestClient(app) as client:
+        legacy = client.get("/api/employees").json()[0]
+        assert legacy["id"] == "legacy1" and legacy["monthly_salary"] is None
+        create_staff(client)
+        client.put("/api/attendance/2026-10-31/NV01", json={"state": "PRESENT", "expected_revision": 0})
+        changed = client.put("/api/employees/NV01", json={"name": "Minh An", "monthly_salary": 12_000_000}).json()
+        assert changed["monthly_salary"] == 9_000_000
+        assert changed["upcoming_month"] == "2026-11-01"
+        assert changed["upcoming_salary"] == 12_000_000
+
+        clock[0] = datetime(2026, 11, 1, 17)
+        client.put("/api/attendance/2026-11-01/NV01", json={"state": "PRESENT", "expected_revision": 0})
+        assert client.get("/api/payroll?month=2026-10").json()["total_amount"] == 300_000
+        assert client.get("/api/payroll?month=2026-11").json()["total_amount"] == 400_000
+        assert client.post("/api/employees/NV01/stop").is_success
+
+        clock[0] = datetime(2026, 11, 2, 8)
+        assert {row["employee_id"] for row in client.get("/api/pos/attendance").json()["rows"]} == {"legacy1"}
+        assert client.get("/api/payroll?month=2026-11").json()["total_amount"] == 400_000
+        with sqlite3.connect(tmp_path / "oc11.db") as db:
+            assert db.execute("SELECT phone FROM employees WHERE id = 'legacy1'").fetchone() == ("0900",)
+
+
+def pos_day_entry(employee_id, clock_in=None, clock_out=None, revision=0):
+    return {
+        "employee_id": employee_id,
+        "expected_revision": revision,
+        "clock_in": clock_in,
+        "clock_out": clock_out,
+    }
+
+
+def test_pos_saves_entire_day_once_and_calculates_each_persons_hours(clock):
+    with TestClient(app) as client:
+        for code in ("NV01", "NV02", "NV03"):
+            create_staff(client, code=code)
+        assert client.put("/api/attendance/settings", json={"shift_start": "09:30"}).is_success
+        day = client.get("/api/pos/attendance/day").json()
+        assert day["work_date"] == "2026-10-31"
+        assert all(row["editable"] and row["shift_start"] == "09:30" for row in day["rows"])
+
+        payload = {
+            "work_date": day["work_date"],
+            "shift_start": day["shift_start"],
+            "entries": [
+                pos_day_entry("NV01", "2026-10-31T10:30", "2026-10-31T17:30"),
+                pos_day_entry("NV02", "2026-10-31T09:30", "2026-10-31T17:30"),
+                pos_day_entry("NV03"),
+            ],
+        }
+        saved = client.put("/api/pos/attendance/day", json=payload)
+        assert saved.is_success, saved.text
+        rows = {row["employee_id"]: row for row in saved.json()["rows"]}
+        assert rows["NV01"]["state"] == "PRESENT" and rows["NV01"]["paid_minutes"] == 420
+        assert rows["NV02"]["state"] == "PRESENT" and rows["NV02"]["paid_minutes"] == 480
+        assert rows["NV03"]["state"] == "ABSENT" and rows["NV03"]["paid_minutes"] == 0
+        assert all(row["source"] == "POS" and row["revision"] == 1 for row in rows.values())
+        assert client.put("/api/pos/attendance/day", json=payload).json() == saved.json()
+        assert client.get("/api/payroll?month=2026-10").json()["total_amount"] == 562_500
+
+
+def test_pos_batch_is_atomic_and_preserves_web_edits(clock):
+    with TestClient(app) as client:
+        create_staff(client, code="NV01")
+        create_staff(client, code="NV02")
+        payload = {
+            "work_date": "2026-10-31",
+            "shift_start": "08:00",
+            "entries": [
+                pos_day_entry("NV01"),
+                pos_day_entry("NV02", "2026-10-31T09:00", "2026-10-31T08:00"),
+            ],
+        }
+        assert client.put("/api/pos/attendance/day", json=payload).status_code == 422
+        assert all(row["revision"] == 0 for row in client.get("/api/pos/attendance/day").json()["rows"])
+        web = client.put("/api/attendance/2026-10-31/NV02", json={
+            "state": "PRESENT", "expected_revision": 0,
+        })
+        assert web.is_success
+        assert client.put("/api/pos/attendance/day", json=payload).status_code == 409
+
+        payload["entries"] = payload["entries"][:1]
+        saved = client.put("/api/pos/attendance/day", json=payload).json()
+        rows = {row["employee_id"]: row for row in saved["rows"]}
+        assert rows["NV01"]["state"] == "ABSENT"
+        assert not rows["NV02"]["editable"]
+        assert rows["NV02"]["source"] == "WEB" and rows["NV02"]["paid_minutes"] == 480

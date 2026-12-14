@@ -1,0 +1,76 @@
+import { expect, test, type Page } from "@playwright/test";
+import fixture from "./fixtures/payment-qr.json" with { type: "json" };
+
+async function openNewOrder(page: Page) {
+  const orderWrites: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    // Opening POS checks yesterday's export independently of order navigation.
+    if (request.method() === "POST" && path === "/api/backup/pos-reports"
+        && new URL(request.url()).search === "?check_yesterday=true") {
+      return route.fulfill({ json: { status: "exists" } });
+    }
+    if (request.method() !== "GET") {
+      orderWrites.push(path);
+      return route.fulfill({ status: 500, json: { detail: `Unexpected write: ${path}` } });
+    }
+    if (path === "/api/pos/areas") {
+      return route.fulfill({ json: [{ id: 1, name: "Tầng 1", is_active: true, display_order: 0 }] });
+    }
+    if (path === "/api/pos/tables") {
+      return route.fulfill({ json: [{ ...fixture.table, open_order_id: null }] });
+    }
+    if (path === "/api/menu/items") {
+      return route.fulfill({ json: [{
+        id: 1, name: "Chân gà sốt thái", is_active: true,
+        menu_group_id: 1, menu_group_name: "Ăn vặt", base_price: 12000, options: [],
+      }] });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/?mode=pos");
+  await page.getByRole("button", { name: /Sơ đồ/ }).click();
+  await page.getByRole("button", { name: /Bàn QR Test/ }).click();
+  await expect(page.getByText("Order mới", { exact: true })).toBeVisible();
+  return orderWrites;
+}
+
+test("cancel returns an untouched empty order to the table map", async ({ page }) => {
+  const orderWrites = await openNewOrder(page);
+  for (const name of ["Gửi bếp", "Lưu", "Tính tiền"]) {
+    await expect(page.getByRole("button", { name, exact: true })).toBeDisabled();
+  }
+  await page.getByRole("button", { name: "Huỷ", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Bàn QR Test/ })).toBeVisible();
+  expect(orderWrites).toEqual([]);
+});
+
+for (const destination of ["Huỷ", "Order", "Sơ đồ", "Tổng quan"]) {
+  test(`leaving an emptied new order via ${destination} needs no confirmation`, async ({ page }) => {
+    const orderWrites = await openNewOrder(page);
+    await page.getByRole("button", { name: /Chân gà sốt thái/ }).click();
+    await page.getByTitle("Bỏ món").click();
+    await expect(page.getByText(/Chọn món ở phần thực đơn/)).toBeVisible();
+
+    const controls = destination === "Huỷ" ? page.locator(".pos-create-actions") : page.locator(".pos-topbar");
+    await controls.getByRole("button", { name: new RegExp(`${destination}$`) }).click();
+    await expect(page.locator(".pos-sale-view")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(orderWrites).toEqual([]);
+  });
+}
+
+test("cancel keeps unsaved dishes until the user confirms discarding them", async ({ page }) => {
+  const orderWrites = await openNewOrder(page);
+  await page.getByRole("button", { name: /Chân gà sốt thái/ }).click();
+  const cancel = page.getByRole("button", { name: "Huỷ", exact: true });
+  await cancel.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Ở lại", exact: true }).click();
+  await expect(page.getByTitle("Bỏ món")).toBeVisible();
+  await cancel.click();
+  await dialog.getByRole("button", { name: "Bỏ thay đổi", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Bàn QR Test/ })).toBeVisible();
+  expect(orderWrites).toEqual([]);
+});

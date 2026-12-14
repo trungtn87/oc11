@@ -50,3 +50,51 @@ jobs:
           path: mobile-app/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+  ui-smoke:
+    name: Android UI smoke (API 35)
+    if: github.event_name == 'pull_request'
+    needs: build-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the tested APK
+        uses: actions/download-artifact@v4
+        with:
+          name: OC11-NhapHang-APK
+          path: mobile-app/build/smoke-apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Exercise screens and offline forms on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          disable-spellchecker: true
+          script: python3 mobile-app/tools/ui_smoke.py mobile-app/build/smoke-apk/app-debug.apk
+
+      - name: Upload native screenshots, UI trees and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OC11-Android-UI-Smoke
+          path: mobile-app/build/ui-smoke/
+          if-no-files-found: warn
+          retention-days: 14

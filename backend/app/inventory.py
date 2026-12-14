@@ -310,6 +310,32 @@ def next_adjustment_code(
     return f"DC-{day_key}-{int(row['total']) + 1:03d}"
 
 
+# Shared as-of quantity, last valid purchase and unit selection for stock views.
+STOCK_SNAPSHOT = """
+    SELECT i.id, i.name, i.is_active, i.is_stock_tracked, i.item_group_id, i.smallest_unit_id,
+        su.name AS smallest_unit_name, p.purchase_receipt_id, p.unit_id, pu.name AS purchase_unit_name,
+        CASE WHEN dc.quantity_in_smallest_unit > 0 THEN du.name ELSE su.name END AS default_unit_name,
+        CASE WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit ELSE 1 END AS default_factor,
+        COALESCE((SELECT SUM(quantity_delta) FROM inventory_movements m
+                  WHERE m.item_id = i.id AND m.movement_time <= :as_of), 0) AS qty,
+        p.unit_price, p.conversion_factor,
+        CASE WHEN p.conversion_factor > 0 THEN pu.name
+             WHEN dc.quantity_in_smallest_unit > 0 THEN du.name ELSE su.name END AS unit,
+        CASE WHEN p.conversion_factor > 0 THEN p.conversion_factor
+             WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit ELSE 1 END AS factor
+    FROM items i
+    JOIN units du ON du.id = i.default_unit_id
+    JOIN units su ON su.id = i.smallest_unit_id
+    LEFT JOIN item_unit_conversions dc ON dc.item_id = i.id AND dc.unit_id = i.default_unit_id
+    LEFT JOIN purchase_receipt_items p ON p.id = (
+        SELECT line.id FROM purchase_receipt_items line
+        JOIN purchase_receipts r ON r.id = line.purchase_receipt_id
+        WHERE line.item_id = i.id AND r.is_void = 0 AND r.receipt_time <= :as_of
+        ORDER BY r.receipt_time DESC, line.id DESC LIMIT 1)
+    LEFT JOIN units pu ON pu.id = p.unit_id
+"""
+
+
 @router.get("/stock", response_model=list[InventoryStockItem])
 def list_inventory_stock(
     search: str | None = Query(default=None),
@@ -324,124 +350,45 @@ def list_inventory_stock(
     )
 
     conditions: list[str] = []
-    params: list[object] = []
-
+    params = {"as_of": as_of_time}
     if tracking != "ALL":
-        conditions.append("i.is_stock_tracked = ?")
-        params.append(1 if tracking == "TRACKED" else 0)
-
+        conditions.append("i.is_stock_tracked = :tracked")
+        params["tracked"] = int(tracking == "TRACKED")
     if group_id is not None:
-        conditions.append("i.item_group_id = ?")
-        params.append(group_id)
-
+        conditions.append("i.item_group_id = :group_id")
+        params["group_id"] = group_id
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     normalized_search = normalize_stock_search(search or "")
 
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-
     with connect() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT
-                i.id,
-                i.name,
-                i.item_group_id,
-                g.name AS item_group_name,
-                i.smallest_unit_id,
-                CASE WHEN dc.quantity_in_smallest_unit > 0
-                     THEN du.name ELSE u.name END AS default_unit_name,
-                CASE WHEN dc.quantity_in_smallest_unit > 0
-                     THEN dc.quantity_in_smallest_unit ELSE 1 END
-                     AS default_unit_conversion_factor,
-                i.is_active,
-                i.is_stock_tracked,
-                u.name AS smallest_unit_name
-            FROM items AS i
-            JOIN item_groups AS g ON g.id = i.item_group_id
-            JOIN units AS u ON u.id = i.smallest_unit_id
-            JOIN units AS du ON du.id = i.default_unit_id
-            LEFT JOIN item_unit_conversions AS dc
-              ON dc.item_id = i.id AND dc.unit_id = i.default_unit_id
-            {where}
-            ORDER BY i.is_active DESC, i.name COLLATE NOCASE ASC, i.id ASC
-            """,
-            tuple(params),
-        ).fetchall()
-
-        result: list[InventoryStockItem] = []
-        for row in rows:
-            if normalized_search and normalized_search not in normalize_stock_search(row["name"]):
-                continue
-            purchase = last_purchase(
-                connection,
-                row["id"],
-                as_of=as_of_time,
-            )
-            reconciliation = last_reconciliation(
-                connection,
-                row["id"],
-                as_of=as_of_time,
-            )
-
-            price_per_smallest: float | None = None
-            if purchase is not None:
-                factor = float(purchase["conversion_factor"])
-                if factor > 0:
-                    price_per_smallest = float(purchase["unit_price"]) / factor
-
-            result.append(
-                InventoryStockItem(
-                    item_id=row["id"],
-                    item_name=row["name"],
-                    item_group_id=row["item_group_id"],
-                    item_group_name=row["item_group_name"],
-                    smallest_unit_id=row["smallest_unit_id"],
-                    smallest_unit_name=row["smallest_unit_name"],
-                    default_unit_name=row["default_unit_name"],
-                    default_unit_conversion_factor=float(row["default_unit_conversion_factor"]),
-                    stock_quantity=current_quantity(
-                        connection,
-                        row["id"],
-                        as_of=as_of_time,
-                    ),
-                    stock_revision=current_revision(
-                        connection, row["id"], as_of=as_of_time
-                    ),
-                    is_active=bool(row["is_active"]),
-                    is_stock_tracked=bool(row["is_stock_tracked"]),
-                    last_purchase_time=(
-                        purchase["receipt_time"] if purchase else None
-                    ),
-                    last_purchase_receipt_code=(
-                        purchase["receipt_code"] if purchase else None
-                    ),
-                    last_purchase_unit_id=(
-                        purchase["unit_id"] if purchase else None
-                    ),
-                    last_purchase_unit_name=(
-                        purchase["unit_name"] if purchase else None
-                    ),
-                    last_purchase_unit_price=(
-                        purchase["unit_price"] if purchase else None
-                    ),
-                    last_purchase_conversion_factor=(
-                        float(purchase["conversion_factor"])
-                        if purchase is not None and float(purchase["conversion_factor"]) > 0
-                        else None
-                    ),
-                    last_purchase_price_per_smallest_unit=price_per_smallest,
-                    last_reconciled_at=(
-                        reconciliation["adjustment_time"]
-                        if reconciliation
-                        else None
-                    ),
-                    last_reconciled_quantity=(
-                        float(reconciliation["actual_quantity"])
-                        if reconciliation
-                        else None
-                    ),
-                )
-            )
-
+        rows = connection.execute(f"""
+            WITH stock AS ({STOCK_SNAPSHOT} {where})
+            SELECT i.id AS item_id, i.name AS item_name, i.item_group_id, g.name AS item_group_name,
+                   i.smallest_unit_id, i.smallest_unit_name, i.default_unit_name,
+                   i.default_factor AS default_unit_conversion_factor, i.qty AS stock_quantity,
+                   i.is_active, i.is_stock_tracked,
+                   (SELECT COALESCE(MAX(id), 0) FROM inventory_movements
+                    WHERE item_id = i.id AND movement_time <= :as_of) AS stock_revision,
+                   r.receipt_time AS last_purchase_time, r.receipt_code AS last_purchase_receipt_code,
+                   i.unit_id AS last_purchase_unit_id, i.purchase_unit_name AS last_purchase_unit_name,
+                   i.unit_price AS last_purchase_unit_price,
+                   CASE WHEN i.conversion_factor > 0 THEN i.conversion_factor END AS last_purchase_conversion_factor,
+                   CASE WHEN i.conversion_factor > 0 THEN 1.0 * i.unit_price / i.conversion_factor END
+                     AS last_purchase_price_per_smallest_unit,
+                   sa.adjustment_time AS last_reconciled_at, line.actual_quantity AS last_reconciled_quantity
+            FROM stock i JOIN item_groups g ON g.id = i.item_group_id
+            LEFT JOIN purchase_receipts r ON r.id = i.purchase_receipt_id
+            LEFT JOIN stock_adjustment_items line ON line.id = (
+                SELECT sai.id FROM stock_adjustment_items sai
+                JOIN stock_adjustments adj ON adj.id = sai.stock_adjustment_id
+                WHERE sai.item_id = i.id AND adj.adjustment_time <= :as_of
+                ORDER BY adj.adjustment_time DESC, sai.id DESC LIMIT 1)
+            LEFT JOIN stock_adjustments sa ON sa.id = line.stock_adjustment_id
+        """, params)
+        result = [
+            InventoryStockItem(**dict(row)) for row in rows
+            if not normalized_search or normalized_search in normalize_stock_search(row["item_name"])
+        ]
         result.sort(key=lambda x: (x.stock_quantity, x.item_name.casefold(), x.item_id))
         return result
 

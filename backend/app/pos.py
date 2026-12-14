@@ -8,10 +8,12 @@ from threading import Lock
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .backup import backup_database
+from .bank_catalog import bank_name_for_bin
 from .database import connect
+from .payment_qr import build_vietqr_payload, payment_qr_print_lines
 from .pos_printing import unsent_items
 from .pos_templates import (
     PrintTemplate, TemplateKind, TemplatePreviewInput, default_template,
@@ -170,6 +172,31 @@ class PrintDispatchOutput(BaseModel):
     print_status: Literal["PRINTED", "FAILED"]
     error_message: str | None
     printer_results: list[PrintDestinationResult]
+
+
+class PaymentQrInput(BaseModel):
+    # The amount is always read from the saved order. Refuse an amount override.
+    model_config = ConfigDict(extra="forbid")
+    fund_account_id: int = Field(gt=0, strict=True)
+    expected_total_amount: int = Field(ge=0, strict=True)
+
+
+class PaymentQrPrintInput(PaymentQrInput):
+    # Bind printing to the exact recipient and amount that the cashier reviewed.
+    expected_qr_payload: str = Field(min_length=1, max_length=512)
+
+
+class PaymentQrOutput(BaseModel):
+    order_id: int
+    order_code: str
+    fund_account_id: int
+    bank_bin: str
+    bank_name: str
+    account_number: str
+    account_name: str
+    amount: int
+    transfer_content: str
+    qr_payload: str
 
 
 class KitchenSendOutput(PrintDispatchOutput):
@@ -719,6 +746,42 @@ using System.Drawing;
 using System.Drawing.Printing;
 
 public static class Oc11Thermal80 {
+    private static float DrawPaymentQr(Graphics graphics, float left, float width,
+                                       float top, string encoded) {
+        // Python includes the four-module quiet zone in this binary matrix.
+        // Render modules, never a remote image or the payment payload as text.
+        string[] rows = encoded.Split('/');
+        int count = rows.Length;
+        if (count < 29 || count > 185 || (count - 29) % 4 != 0)
+            throw new Exception("Ma trận QR không hợp lệ.");
+        for (int row = 0; row < count; row++) {
+            if (rows[row].Length != count)
+                throw new Exception("Ma trận QR không vuông.");
+            for (int col = 0; col < count; col++) {
+                if (rows[row][col] != '0' && rows[row][col] != '1')
+                    throw new Exception("Dữ liệu QR không hợp lệ.");
+            }
+        }
+        // Integer printer dots per module keep edges sharp on thermal printers.
+        float dots = Math.Max(1f, (float)Math.Floor(50f * graphics.DpiX / 25.4f / count));
+        float unit = dots * 25.4f / graphics.DpiX;
+        float size = unit * count;
+        float x = left + (width - size) / 2f;
+        System.Drawing.Drawing2D.GraphicsState state = graphics.Save();
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.None;
+        graphics.FillRectangle(Brushes.White, x, top, size, size);
+        for (int row = 0; row < count; row++) {
+            for (int col = 0; col < count; col++) {
+                if (rows[row][col] == '1')
+                    graphics.FillRectangle(Brushes.Black, x + col * unit,
+                                           top + row * unit, unit, unit);
+            }
+        }
+        graphics.Restore(state);
+        return top + size + 2f;
+    }
+
     private static float DrawCashierTableRow(
         Graphics graphics, float left, float width, float top,
         string[] columns, Font font, bool heading) {
@@ -775,7 +838,12 @@ public static class Oc11Thermal80 {
             doc.PrinterSettings.PrinterName = printer;
             if (!doc.PrinterSettings.IsValid)
                 throw new Exception("Máy in không tồn tại trên Windows: " + printer);
-            int height = Math.Min(12000, Math.Max(250, (lines.Length + 8) * Math.Max(28, (int)(bodyPt * 3.2f))));
+            int qrCount = 0;
+            foreach (string line in lines) {
+                if (line.StartsWith("__OC11_QR__\t")) qrCount++;
+            }
+            int height = Math.Min(12000, Math.Max(250,
+                (lines.Length + 8) * Math.Max(28, (int)(bodyPt * 3.2f)) + qrCount * 220));
             doc.DefaultPageSettings.PaperSize = new PaperSize("80mm", 315, height);
             doc.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
             doc.OriginAtMargins = false;
@@ -790,6 +858,11 @@ public static class Oc11Thermal80 {
                     for (int i = 0; i < lines.Length; i++) {
                         string line = lines[i];
                         string trimmed = line.Trim();
+                        if (line.StartsWith("__OC11_QR__\t")) {
+                            y = DrawPaymentQr(e.Graphics, margin, 78.0f - margin, y,
+                                              line.Substring("__OC11_QR__\t".Length));
+                            continue;
+                        }
                         if (trimmed == "__OC11_TABLE_START__") {
                             y = DrawCashierTableRow(e.Graphics, margin, 78.0f - margin, y,
                                 new string[] { "#", "Tên món", "SL", "ĐG", "%KM", "TT" },
@@ -1001,7 +1074,8 @@ def dispatch_template_print(
     )
 
 
-def build_cashier_receipt(connection, order, *, provisional: bool = False) -> str:
+def build_cashier_receipt(connection, order, *, provisional: bool = False,
+                          payment_qr: PaymentQrOutput | None = None) -> str:
     kind: TemplateKind = "ESTIMATE" if provisional else "RECEIPT"
     template = get_templates(load_settings())[kind]
     rows = []
@@ -1020,7 +1094,85 @@ def build_cashier_receipt(connection, order, *, provisional: bool = False) -> st
     surcharges = [
         dict(extra) for extra in select_order_surcharges(connection, int(order["id"]))
     ]
-    return render_money_template(dict(order), rows, surcharges, kind, template)
+    return render_money_template(
+        dict(order), rows, surcharges, kind, template,
+        payment_qr_lines=payment_qr_print_lines(payment_qr.model_dump()) if payment_qr else None,
+    )
+
+
+def order_payment_qr(connection, order_id: int, payload: PaymentQrInput):
+    """Read a pending order and the explicitly selected receiving bank account."""
+    order = select_order(connection, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
+    if order["status"] != "OPEN":
+        raise HTTPException(status_code=409, detail="Chỉ tạo QR cho Order đang phục vụ, chưa thanh toán.")
+    amount = int(order["total_amount"])
+    if amount != payload.expected_total_amount:
+        raise HTTPException(
+            status_code=409,
+            detail="Tổng tiền Order đã thay đổi. Hãy tải lại QR để dùng đúng số tiền mới.",
+        )
+    account = connection.execute(
+        "SELECT * FROM fund_accounts WHERE id = ?", (payload.fund_account_id,),
+    ).fetchone()
+    if account is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản nhận tiền.")
+    if account["type"] != "BANK" or not account["is_active"]:
+        raise HTTPException(status_code=422, detail="Chọn tài khoản ngân hàng đang sử dụng để nhận chuyển khoản.")
+    bank_bin = str(account["bank_bin"] or "").strip()
+    bank_name = bank_name_for_bin(bank_bin) or str(account["bank_name"] or "").strip()
+    account_number = str(account["account_number"] or "").strip()
+    account_name = str(account["account_name"] or "").strip()
+    if not bank_name or not account_name:
+        raise HTTPException(
+            status_code=422,
+            detail="Cấu hình ngân hàng và tên chủ tài khoản tại Thu chi → Tài khoản ngân hàng trước khi tạo QR.",
+        )
+    transfer_content = "OC11 " + str(order["order_code"])
+    try:
+        qr_payload = build_vietqr_payload(bank_bin, account_number, amount, transfer_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return order, PaymentQrOutput(
+        order_id=order_id, order_code=order["order_code"],
+        fund_account_id=payload.fund_account_id, bank_bin=bank_bin,
+        bank_name=bank_name, account_number=account_number, account_name=account_name,
+        amount=amount, transfer_content=transfer_content, qr_payload=qr_payload,
+    )
+
+
+@router.post("/orders/{order_id}/payment-qr", response_model=PaymentQrOutput)
+def preview_sale_payment_qr(order_id: int, payload: PaymentQrInput) -> PaymentQrOutput:
+    with connect() as connection:
+        connection.execute("BEGIN")
+        _, payment = order_payment_qr(connection, order_id, payload)
+        return payment
+
+
+@router.post("/orders/{order_id}/print-payment-qr", response_model=PrintDispatchOutput)
+def print_sale_payment_qr(order_id: int, payload: PaymentQrPrintInput) -> PrintDispatchOutput:
+    """Print an estimate including QR; no payment, stock or bank mutation."""
+    settings = pos_settings_output(load_settings())
+    template = get_templates(load_settings())["ESTIMATE"]
+    with connect() as connection:
+        # The amount and printed line items come from a consistent read snapshot.
+        connection.execute("BEGIN")
+        order, payment = order_payment_qr(connection, order_id, payload)
+        if payment.qr_payload != payload.expected_qr_payload:
+            raise HTTPException(
+                status_code=409,
+                detail="Thông tin tài khoản nhận tiền đã thay đổi. Hãy tải lại QR và kiểm tra trước khi in.",
+            )
+        content = build_cashier_receipt(connection, order, provisional=True, payment_qr=payment)
+    # Release the read transaction before waiting for a physical printer.
+    print_status, error, results = dispatch_template_print(
+        settings, "ESTIMATE", template, with_print_style(content, template),
+    )
+    return PrintDispatchOutput(
+        order_id=order_id, order_code=payment.order_code,
+        print_status=print_status, error_message=error, printer_results=results,
+    )
 
 
 @router.post("/printer/test")

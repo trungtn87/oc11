@@ -1,18 +1,15 @@
 package com.oc11.purchase;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.view.View;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -34,6 +31,7 @@ import java.util.UUID;
 public final class StocktakeActivity extends Activity {
     private static final DecimalFormat NUMBER = new DecimalFormat("0.###");
 
+    private AppUi ui;
     private LocalStore store;
     private final List<JSONObject> stock = new ArrayList<>();
     private final Map<Integer, String> drafts = new HashMap<>();
@@ -47,52 +45,10 @@ public final class StocktakeActivity extends Activity {
     private long editingId = -1;
     private JSONObject editingPayload = null;
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private TextView text(String value, int size, boolean bold) {
-        TextView v = new TextView(this);
-        v.setText(value);
-        v.setTextSize(size);
-        v.setTextColor(Color.rgb(35, 42, 50));
-        if (bold) v.setTypeface(null, android.graphics.Typeface.BOLD);
-        return v;
-    }
-
-    private Button button(String title) {
-        Button v = new Button(this);
-        v.setText(title);
-        v.setAllCaps(false);
-        v.setMinHeight(dp(46));
-        return v;
-    }
-
-    private LinearLayout vertical() {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        return v;
-    }
-
-    private LinearLayout card() {
-        LinearLayout v = vertical();
-        v.setPadding(dp(12), dp(10), dp(12), dp(10));
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(10));
-        bg.setStroke(dp(1), Color.rgb(223, 228, 233));
-        v.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, dp(8));
-        v.setLayoutParams(lp);
-        return v;
-    }
-
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ui = new AppUi(this);
         store = new LocalStore(this);
 
         JSONArray cached = LocalStore.asArray(store.getCache("inventory"));
@@ -134,40 +90,64 @@ public final class StocktakeActivity extends Activity {
     }
 
     private void buildScreen() {
-        LinearLayout root = vertical();
-        root.setPadding(dp(14), dp(16), dp(14), dp(20));
-        root.setBackgroundColor(Color.rgb(247, 248, 250));
+        LinearLayout root = ui.column();
+        root.setBackgroundColor(AppUi.BACKGROUND);
+        root.setFocusableInTouchMode(true);
 
-        Button back = button("← Quay lại nhập hàng");
+        LinearLayout toolbar = ui.row();
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(ui.dp(12), ui.dp(8), ui.dp(20), ui.dp(8));
+        toolbar.setBackgroundColor(AppUi.SURFACE);
+        Button back = ui.button("‹  Nhập hàng", AppUi.BUTTON_QUIET);
+        back.setContentDescription("Quay lại nhập hàng");
         back.setOnClickListener(v -> finish());
-        root.addView(back);
-        root.addView(text("ỐC 11 • KIỂM KHO", 22, true));
-        root.addView(text(
-                "Số tồn tăng dần • Nhập thực tế • Lưu trên máy cho đến khi bấm Đồng bộ",
-                13, false));
+        back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        toolbar.addView(back, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView brand = ui.text("ỐC 11", 13, true);
+        brand.setTextColor(AppUi.GREEN);
+        brand.setGravity(Gravity.END);
+        toolbar.addView(brand, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(toolbar);
+        root.addView(ui.divider());
+
+        LinearLayout content = ui.page();
+        content.addView(ui.text(editingId > 0 ? "Sửa phiếu kiểm" : "Kiểm kho", 26, true));
+        content.addView(ui.space(4));
+        content.addView(ui.muted("Nhập số thực tế của từng mặt hàng đã kiểm."));
+        content.addView(ui.space(20));
 
         String updated = store.getCacheUpdatedAt("inventory");
-        TextView snapshot = text(
-                "Dữ liệu tồn: " + (updated == null ? "Chưa đồng bộ" : updated), 13, false);
-        snapshot.setPadding(0, dp(8), 0, dp(8));
-        root.addView(snapshot);
+        LinearLayout snapshot = ui.card();
+        snapshot.addView(ui.badge("Làm việc offline", AppUi.GREEN, AppUi.GREEN_SOFT));
+        snapshot.addView(ui.space(8));
+        snapshot.addView(ui.text(
+                "Dữ liệu tồn: " + (updated == null ? "Chưa đồng bộ" : updated), 14, true));
+        snapshot.addView(ui.space(4));
+        snapshot.addView(ui.muted(
+                "Phiếu lưu trên điện thoại. Chỉ gửi khi bạn bấm Đồng bộ ở trang nhập hàng."));
+        content.addView(snapshot);
 
         if (!hasRevisionData) {
-            TextView error = text(
+            LinearLayout warning = ui.card();
+            warning.addView(ui.badge("Cần cập nhật dữ liệu", AppUi.ERROR, AppUi.ERROR_SOFT));
+            warning.addView(ui.space(8));
+            warning.addView(ui.text(
                     "Dữ liệu tồn chưa có phiên bản kiểm kho. Hãy về màn hình chính và Đồng bộ trước.",
-                    14, true);
-            error.setTextColor(Color.rgb(170, 35, 35));
-            root.addView(error);
+                    14, false));
+            content.addView(warning);
         }
 
         if (editingId > 0) {
-            TextView hint = text(
-                    "Đang sửa phiếu chưa đồng bộ. Giữ mốc tồn gốc để tránh ghi đè phát sinh mới.",
-                    13, false);
-            root.addView(hint);
-            Button refreshBase = button("Lấy mốc tồn mới (khi có xung đột)");
-            refreshBase.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("Làm mới mốc tồn?")
+            LinearLayout reference = ui.card();
+            reference.addView(ui.text("Mốc tồn của phiếu", 16, true));
+            reference.addView(ui.space(4));
+            reference.addView(ui.muted(
+                    "Đang sửa phiếu chưa đồng bộ. Giữ mốc tồn gốc để tránh ghi đè phát sinh mới."));
+            reference.addView(ui.space(12));
+            Button refreshBase = ui.button("Lấy mốc tồn mới (khi có xung đột)");
+            refreshBase.setOnClickListener(v -> ui.show(ui.dialog("Làm mới mốc tồn?")
                     .setMessage(
                             "Chỉ chọn khi đã bấm Đồng bộ để tải tồn mới. " +
                             "Số thực tế đã nhập vẫn được giữ, " +
@@ -176,23 +156,27 @@ public final class StocktakeActivity extends Activity {
                     .setPositiveButton("Dùng tồn mới", (dialog, which) -> {
                         useFreshReference = true;
                         renderRows();
-                    })
-                    .show());
-            root.addView(refreshBase);
+                    })));
+            reference.addView(refreshBase);
+            content.addView(reference);
         } else if (store.pendingStocktakeCount() > 0) {
-            TextView hint = text(
-                    "Đang có phiếu kiểm kho chờ đồng bộ. Hãy đồng bộ hoặc sửa/xóa phiếu đó trước.",
-                    13, true);
-            hint.setTextColor(Color.rgb(180, 85, 0));
-            root.addView(hint);
+            LinearLayout pending = ui.card();
+            pending.addView(ui.badge("Có phiếu chờ đồng bộ", AppUi.WARNING, AppUi.WARNING_SOFT));
+            pending.addView(ui.space(8));
+            pending.addView(ui.text(
+                    "Hãy đồng bộ hoặc sửa/xóa phiếu kiểm kho đang chờ trước khi lưu phiếu mới.",
+                    14, false));
+            content.addView(pending);
         }
 
         search = new EditText(this);
         search.setSingleLine(true);
-        search.setHint("Tìm mặt hàng...");
-        root.addView(search);
+        search.setHint("Nhập tên mặt hàng");
+        ui.styleInput(search);
+        ui.field(content, "Tìm mặt hàng", search);
+        content.addView(ui.space(8));
 
-        filterButton = button("Đang theo dõi • Hiện cả hàng ngừng");
+        filterButton = ui.button("Đang theo dõi • Hiện cả hàng ngừng");
         filterButton.setOnClickListener(v -> {
             showAll = !showAll;
             filterButton.setText(
@@ -200,19 +184,33 @@ public final class StocktakeActivity extends Activity {
                             : "Đang theo dõi • Hiện cả hàng ngừng");
             renderRows();
         });
-        root.addView(filterButton);
+        content.addView(filterButton);
+        content.addView(ui.space(20));
+        content.addView(ui.text("Danh sách kiểm kho", 18, true));
+        content.addView(ui.space(4));
+        content.addView(ui.muted("Xếp theo số tồn tăng dần. Để trống hàng chưa kiểm."));
+        content.addView(ui.space(12));
 
-        countStatus = text("", 13, false);
-        countStatus.setPadding(0, dp(8), 0, dp(8));
-        root.addView(countStatus);
+        stockContainer = ui.column();
+        content.addView(stockContainer);
+        root.addView(ui.scroll(content), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        Button save = button(editingId > 0 ? "Lưu thay đổi phiếu kiểm" : "Lưu phiếu kiểm kho");
+        LinearLayout footer = ui.column();
+        footer.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(16));
+        footer.setBackgroundColor(AppUi.SURFACE);
+        countStatus = ui.muted("");
+        countStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        footer.addView(countStatus);
+        footer.addView(ui.space(8));
+        Button save = ui.button(
+                editingId > 0 ? "Lưu thay đổi phiếu kiểm" : "Lưu phiếu kiểm kho",
+                AppUi.BUTTON_PRIMARY);
         save.setOnClickListener(v -> saveStocktake());
         save.setEnabled(hasRevisionData && !stock.isEmpty());
-        root.addView(save);
-
-        stockContainer = vertical();
-        root.addView(stockContainer);
+        footer.addView(save);
+        root.addView(ui.divider());
+        root.addView(footer);
 
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -222,9 +220,8 @@ public final class StocktakeActivity extends Activity {
             @Override public void afterTextChanged(Editable s) {}
         });
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
+        ui.setContentView(root);
+        root.requestFocus();
         renderRows();
     }
 
@@ -242,9 +239,13 @@ public final class StocktakeActivity extends Activity {
                 continue;
             }
             visible++;
-            LinearLayout card = card();
-            TextView title = text(row.optString("item_name"), 16, true);
-            card.addView(title);
+            LinearLayout card = ui.card();
+            card.addView(ui.text(row.optString("item_name"), 17, true));
+            card.addView(ui.space(8));
+            if (!tracked) {
+                card.addView(ui.badge("Ngừng theo dõi", AppUi.WARNING, AppUi.WARNING_SOFT));
+                card.addView(ui.space(8));
+            }
 
             String unit = row.optString("smallest_unit_name");
             double base = row.optDouble("stock_quantity", 0);
@@ -252,18 +253,17 @@ public final class StocktakeActivity extends Activity {
             if (original != null && !useFreshReference) {
                 base = original.optDouble("expected_quantity", base);
             }
-            String info = "Tồn hệ thống: " + NUMBER.format(base) + " " + unit;
-            if (!tracked) info += " • Ngừng theo dõi";
-            TextView detail = text(info, 13, false);
-            detail.setPadding(0, dp(4), 0, dp(2));
-            card.addView(detail);
+            card.addView(ui.muted("Mốc tồn đối chiếu"));
+            card.addView(ui.text(NUMBER.format(base) + " " + unit, 20, true));
+            card.addView(ui.space(12));
 
             EditText actual = new EditText(this);
             actual.setSingleLine(true);
-            actual.setHint("Số thực tế (" + unit + ") • Để trống nếu chưa kiểm");
+            actual.setHint("Để trống nếu chưa kiểm");
             actual.setInputType(InputType.TYPE_CLASS_NUMBER |
                     InputType.TYPE_NUMBER_FLAG_DECIMAL |
                     InputType.TYPE_NUMBER_FLAG_SIGNED);
+            ui.styleInput(actual);
             actual.setEnabled(tracked);
             String previous = drafts.get(id);
             if (previous != null) actual.setText(previous);
@@ -277,9 +277,11 @@ public final class StocktakeActivity extends Activity {
                 }
                 @Override public void afterTextChanged(Editable s) {}
             });
-            card.addView(actual);
+            ui.field(card, "Số thực tế (" + unit + ")", actual);
             if (!tracked && drafts.containsKey(id)) {
-                Button remove = button("Bỏ hàng đã ngừng theo dõi khỏi phiếu");
+                card.addView(ui.space(8));
+                Button remove = ui.button(
+                        "Bỏ hàng đã ngừng theo dõi khỏi phiếu", AppUi.BUTTON_DANGER);
                 remove.setOnClickListener(v -> {
                     drafts.remove(id);
                     renderRows();
@@ -291,9 +293,11 @@ public final class StocktakeActivity extends Activity {
         countStatus.setText(
                 "Hiển thị: " + visible + " mặt hàng • Đã nhập: " + drafts.size());
         if (visible == 0) {
-            stockContainer.addView(text(
-                    stock.isEmpty() ? "Chưa có dữ liệu tồn. Bấm Đồng bộ ở màn hình chính."
-                            : "Không có mặt hàng phù hợp.", 14, false));
+            stockContainer.addView(stock.isEmpty()
+                    ? ui.emptyState("Chưa có dữ liệu tồn",
+                            "Về trang nhập hàng và bấm Đồng bộ để tải danh sách kiểm kho.")
+                    : ui.emptyState("Không tìm thấy mặt hàng",
+                            "Thử tên khác hoặc đổi bộ lọc theo dõi."));
         }
     }
 
@@ -377,11 +381,9 @@ public final class StocktakeActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             finish();
         } catch (Exception ex) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Chưa lưu được phiếu kiểm")
+            ui.show(ui.dialog("Chưa lưu được phiếu kiểm")
                     .setMessage(ex.getMessage())
-                    .setPositiveButton("Đóng", null)
-                    .show();
+                    .setPositiveButton("Đóng", null));
         }
     }
 

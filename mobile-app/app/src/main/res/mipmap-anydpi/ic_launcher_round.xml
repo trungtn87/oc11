@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Round launcher tile for Android 7.1 launchers that request roundIcon. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <size android:width="48dp" android:height="48dp" />
+            <solid android:color="@color/oc_green_soft" />
+        </shape>
+    </item>
+    <item android:left="2dp" android:top="2dp" android:right="2dp" android:bottom="2dp">
+        <bitmap
+            android:src="@drawable/ic_launcher_mark"
+            android:gravity="fill"
+            android:filter="true" />
+    </item>
+</layer-list>

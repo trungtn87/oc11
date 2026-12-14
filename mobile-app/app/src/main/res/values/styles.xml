@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Oc11" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/oc_green</item>
+        <item name="android:colorControlActivated">@color/oc_green</item>
+        <item name="android:colorControlHighlight">@color/oc_green_soft</item>
+        <item name="android:textColorPrimary">@color/oc_text</item>
+        <item name="android:textColorSecondary">@color/oc_muted</item>
+        <item name="android:colorBackground">@color/oc_background</item>
+        <item name="android:windowBackground">@color/oc_background</item>
+        <item name="android:statusBarColor">@color/oc_background</item>
+        <item name="android:navigationBarColor">@color/oc_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.Oc11.Dialog</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <style name="Theme.Oc11.Dialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/oc_green</item>
+        <item name="android:colorControlActivated">@color/oc_green</item>
+        <item name="android:colorControlHighlight">@color/oc_green_soft</item>
+        <item name="android:textColorPrimary">@color/oc_text</item>
+        <item name="android:textColorSecondary">@color/oc_muted</item>
+        <item name="android:colorBackground">@color/oc_surface</item>
+        <item name="android:windowBackground">@color/oc_surface</item>
+        <item name="android:windowMinWidthMajor">92%</item>
+        <item name="android:windowMinWidthMinor">92%</item>
+        <item name="android:backgroundDimAmount">0.28</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>

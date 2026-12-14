@@ -1,0 +1,695 @@
+.app-shell {
+  --manager-ink: #172c45;
+  --manager-muted: #475c73;
+  --manager-link: #164782;
+  --manager-border: #d7e1ec;
+  --manager-field-border: #a8bbcf;
+  --manager-surface: #fff;
+  --manager-background: #f2f5f9;
+  --manager-wash: #edf3fa;
+  --manager-positive: #1b5e3c;
+  --manager-negative: #8d2634;
+  background: var(--manager-background);
+  color: var(--manager-ink);
+}
+
+.app-shell > .ant-layout {
+  min-width: 0;
+}
+
+.app-shell .sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  background: #142d4a !important;
+  box-shadow: none;
+}
+
+.app-shell .sidebar .ant-layout-sider-children {
+  height: 100%;
+  min-height: 0;
+}
+
+.app-shell .brand {
+  justify-content: flex-start;
+  gap: 7px;
+  min-height: 76px;
+  padding: 8px 13px;
+  color: #fff;
+  font-weight: 700;
+}
+
+.app-shell .brand-home-logo {
+  flex: none;
+  width: 50px;
+  height: 50px;
+}
+
+.app-shell .main-menu {
+  padding: 7px 7px 12px;
+}
+
+.app-shell .main-menu > .ant-menu-item,
+.app-shell .main-menu > .ant-menu-submenu > .ant-menu-submenu-title {
+  height: 40px;
+  border-radius: 7px;
+  font-size: 13px;
+  line-height: 40px;
+}
+
+.app-shell .main-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
+  background: #213f60;
+  color: #fff;
+}
+
+.app-shell .main-menu .ant-menu-item-selected {
+  border-radius: 7px;
+  background: #dcecff !important;
+  color: #163d71 !important;
+  box-shadow: none;
+}
+
+.app-shell .main-menu .ant-menu-item-selected .anticon {
+  color: var(--manager-link) !important;
+}
+
+.app-shell .topbar {
+  height: 55px;
+  padding: 0 22px;
+  background: var(--manager-surface);
+  color: var(--manager-muted);
+  line-height: normal;
+  box-shadow: none;
+}
+
+.app-shell .topbar-title,
+.app-shell .topbar-section {
+  color: var(--manager-muted);
+  font-size: 13px;
+}
+
+.app-shell .today-chip {
+  min-height: 31px;
+  padding: 0 9px;
+  border: 0;
+  background: var(--manager-wash);
+  box-shadow: none;
+}
+
+.app-shell .manager-chip {
+  padding: 0 0 0 12px;
+  border-inline-start: 1px solid var(--manager-border);
+}
+
+.app-shell .manager-avatar {
+  width: 28px;
+  height: 28px;
+  background: var(--manager-wash);
+  font-size: 14px;
+}
+
+.app-shell .content {
+  min-width: 0;
+  padding: 19px 22px;
+  background: var(--manager-background);
+}
+
+.app-shell :is(.dashboard-heading, .page-heading) {
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 13px;
+}
+
+.app-shell :is(.dashboard-heading, .page-heading) h2 {
+  margin: 0 0 4px;
+  color: var(--manager-ink);
+  font-size: 26px !important;
+  line-height: 1.2;
+  letter-spacing: -.45px;
+}
+
+.app-shell :is(.dashboard-heading, .page-heading) .ant-typography-secondary {
+  color: var(--manager-muted);
+  font-size: 12px;
+}
+
+.app-shell .toolbar {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--manager-border);
+  border-radius: 8px;
+  background: var(--manager-surface);
+}
+
+.app-shell .toolbar .search-box {
+  flex: 1 1 205px;
+  min-width: 175px;
+  max-width: 374px;
+}
+
+.app-shell .toolbar :is(.ant-select-selector, .ant-input-affix-wrapper, .ant-input) {
+  border-color: var(--manager-field-border);
+}
+
+.app-shell input::placeholder,
+.app-shell .ant-select-selection-placeholder {
+  color: #5f7289;
+}
+
+.app-shell .ant-input-group-addon .ant-btn-primary {
+  border-color: var(--manager-field-border);
+  background: #e7f0fa;
+  color: var(--manager-link);
+}
+
+.app-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible,
+:is(.manager-order-detail, .purchase-modal) :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #2669bb;
+  outline-offset: 2px;
+}
+
+.app-shell :is(.table-card, .dashboard-card, .metric-card, .stock-summary-grid .ant-card, .table-layout-card) {
+  border: 1px solid var(--manager-border);
+  border-radius: 9px;
+  background: var(--manager-surface);
+  box-shadow: none;
+}
+
+.app-shell .table-card .ant-table {
+  color: var(--manager-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .table-card .ant-table-content {
+  scrollbar-color: #8ca5be #eef3f8;
+}
+
+.app-shell .table-card .ant-table-thead > tr > th {
+  padding: 8px 10px;
+  border-bottom: 1px solid #c5d4e5;
+  background: #eaf0f6;
+  color: #2c465f;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.app-shell .table-card .ant-table-tbody > tr > td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #e1e8f0;
+}
+
+.app-shell .table-card .ant-table-tbody > tr:nth-child(even) > td {
+  background: #f7f9fd;
+}
+
+.app-shell .table-card .ant-table-tbody > tr:hover > td,
+.app-shell .table-card .ant-table-tbody > tr > td.ant-table-cell-row-hover {
+  background: #e9f3fe;
+}
+
+.app-shell .table-card .ant-table-tbody .ant-btn-link:not(:disabled) {
+  color: var(--manager-link);
+  font-weight: 600;
+}
+
+.app-shell .table-card .ant-table-tbody .ant-btn-dangerous.ant-btn-link:not(:disabled) {
+  color: var(--manager-negative);
+}
+
+.app-shell .table-card .ant-table-pagination {
+  margin: 8px 11px;
+}
+
+.app-shell .table-card .ant-tag:is(.ant-tag-success, .ant-tag-green) {
+  border-color: #a8cdb5;
+  background: #eaf6ee;
+  color: var(--manager-positive);
+}
+
+.app-shell .table-card .ant-tag:is(.ant-tag-warning, .ant-tag-orange) {
+  border-color: #e6c18b;
+  background: #fff4df;
+  color: #844007;
+}
+
+.app-shell .table-card .ant-tag:is(.ant-tag-error, .ant-tag-red) {
+  border-color: #daa9b2;
+  background: #fcecf0;
+  color: var(--manager-negative);
+}
+
+.app-shell .table-card .ant-tag-blue {
+  border-color: #aec8e9;
+  background: #eaf3fe;
+  color: var(--manager-link);
+}
+
+.app-shell .dashboard-card .ant-card-head {
+  min-height: 38px;
+  padding: 0 12px;
+  border-color: var(--manager-border);
+}
+
+.app-shell .dashboard-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+.app-shell .dashboard-quick-card {
+  margin-bottom: 10px;
+}
+
+.app-shell .dashboard-quick-card .ant-card-body {
+  padding: 8px 12px;
+}
+
+.app-shell .quick-actions {
+  gap: 7px;
+}
+
+.app-shell .quick-actions .quick-action-btn {
+  min-height: 35px;
+  height: auto;
+  padding: 5px 8px;
+  border-radius: 7px;
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.app-shell .quick-action-btn.ant-btn-default {
+  border-color: var(--manager-field-border);
+  color: var(--manager-link);
+}
+
+.app-shell .metrics-row {
+  margin-bottom: 10px;
+}
+
+.app-shell .metrics-row .metric-card {
+  min-height: 92px;
+  border-top: 3px solid #5078a3;
+}
+
+.app-shell .metric-card .ant-card-body {
+  padding: 10px 12px;
+  background: var(--manager-surface);
+  border-radius: 8px;
+}
+
+.app-shell .metric-card .ant-statistic-title {
+  margin: 0;
+  color: var(--manager-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.app-shell .metric-card .ant-statistic-content {
+  color: var(--manager-ink);
+  font-size: 23px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .dashboard-account-balances {
+  margin-bottom: 12px;
+}
+
+.app-shell .dashboard-account-caption {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.app-shell .dashboard-account-balance {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  height: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--manager-border);
+  border-radius: 7px;
+  background: var(--manager-wash);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .dashboard-grid .dashboard-card {
+  height: 100%;
+}
+
+.app-shell .dashboard-card .ant-typography-secondary,
+.app-shell .dashboard-card .ant-statistic-title,
+.app-shell .metric-card .ant-typography-secondary {
+  color: var(--manager-muted);
+}
+
+.app-shell .dashboard-stock-summary {
+  justify-content: flex-start;
+  gap: 16px;
+  min-height: 105px;
+}
+
+.app-shell .dashboard-stock-copy {
+  gap: 5px;
+  font-size: 12px;
+}
+
+.app-shell .dashboard-money-summary > div {
+  padding: 9px 8px;
+}
+
+.app-shell :is(.dashboard-mini-row, .dashboard-activity-row) {
+  padding-block: 5px;
+}
+
+.sales-order-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 10px;
+  border: 1px solid var(--manager-border);
+  border-radius: 8px;
+  background: var(--manager-surface);
+}
+
+.sales-order-summary > div {
+  padding: 7px 10px;
+}
+
+.sales-order-summary > div + div {
+  border-inline-start: 1px solid var(--manager-border);
+}
+
+.sales-order-summary dt {
+  color: var(--manager-muted);
+  font-size: 11px;
+}
+
+.sales-order-summary dd {
+  margin: 2px 0 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .sales-orders-table .sales-order-actions {
+  flex-wrap: nowrap;
+}
+
+.app-shell .sales-orders-table .sales-order-actions .ant-btn-link {
+  padding-inline: 2px;
+}
+
+.app-shell .cost-alert-banner {
+  padding: 9px 13px;
+}
+
+.app-shell .stock-summary-grid {
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.app-shell .stock-summary-grid .ant-card-body {
+  padding: 8px 10px;
+}
+
+.app-shell .stock-summary-grid .ant-card:nth-child(3) {
+  border-color: #ead0b2;
+  background: #fff7ed;
+}
+
+.app-shell .stock-summary-grid .ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .stock-toolbar .search-box {
+  max-width: 235px;
+}
+
+.app-shell .stock-asof-hint {
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--manager-wash);
+  color: #274d75;
+  font-size: 11px;
+}
+
+.app-shell .stock-table .ant-table-tbody > .stock-negative-row > td {
+  background: #fff2ec;
+}
+
+.app-shell .stock-table .ant-table-tbody > tr > td.stock-zero-cell {
+  background: #fff5e6;
+  color: #824408;
+}
+
+.app-shell .voucher-period-toolbar {
+  margin-bottom: 0;
+  border-radius: 8px 8px 0 0;
+}
+
+.app-shell .voucher-filter-toolbar {
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+
+.voucher-totals {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 15px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--manager-border);
+  border-radius: 7px;
+  background: var(--manager-wash);
+  font-variant-numeric: tabular-nums;
+}
+
+.voucher-totals .voucher-total-in {
+  color: var(--manager-positive);
+}
+
+.voucher-totals .voucher-total-out {
+  color: var(--manager-negative);
+}
+
+.app-shell .table-layout-toolbar {
+  padding: 7px;
+  border-radius: 7px;
+  background: var(--manager-wash);
+}
+
+.app-shell .table-layout-canvas {
+  min-height: 444px;
+  border-radius: 7px;
+  background-color: #fbfdff;
+}
+
+.app-shell .layout-table {
+  height: 82px;
+  border: 1px solid #9ebad9;
+  background: #eaf4ff;
+  color: #163e70;
+  box-shadow: 0 1px 2px #11345926;
+}
+
+.app-shell .layout-table.inactive {
+  background: #edf1f4;
+  color: var(--manager-muted);
+}
+
+/* These two Manager dialogs render through the document portal. */
+.manager-order-detail,
+.purchase-modal {
+  --manager-dialog-border: #d7e1ec;
+  --manager-dialog-ink: #172c45;
+  top: 24px;
+}
+
+:is(.manager-order-detail, .purchase-modal) .ant-modal-content {
+  padding: 15px 19px;
+  border: 1px solid #b8c9dd;
+  border-radius: 11px;
+}
+
+:is(.manager-order-detail, .purchase-modal) .ant-modal-header {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--manager-dialog-border);
+}
+
+:is(.manager-order-detail, .purchase-modal) .ant-modal-title {
+  color: var(--manager-dialog-ink);
+  font-size: 19px;
+}
+
+:is(.manager-order-detail, .purchase-modal) .ant-modal-footer {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--manager-dialog-border);
+}
+
+.manager-order-detail .sales-order-meta {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.manager-order-detail .sales-order-meta > div {
+  border-color: var(--manager-dialog-border);
+  background: #f5f8fc;
+}
+
+.manager-order-actions,
+.purchase-dialog-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.manager-order-main-actions,
+.purchase-dialog-footer > div {
+  margin-inline-start: auto;
+}
+
+.purchase-modal .ant-modal-body {
+  max-height: calc(100dvh - 156px);
+  overflow: auto;
+  padding-inline-end: 4px;
+}
+
+.purchase-modal .purchase-head-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.purchase-modal .ant-card-head {
+  min-height: 32px;
+  padding-inline: 10px;
+  background: #eff4f9;
+  color: #274564;
+}
+
+.purchase-modal .ant-card-body {
+  padding: 8px 10px;
+}
+
+.purchase-modal .ant-form-item {
+  margin-bottom: 6px;
+}
+
+.purchase-modal .ant-form-item-label {
+  padding-bottom: 2px;
+}
+
+.purchase-modal .ant-form-item-label > label {
+  color: #344e65;
+  font-size: 12px;
+}
+
+.purchase-modal .purchase-line-header,
+.purchase-modal .purchase-line {
+  grid-template-columns: minmax(140px, 1.65fr) minmax(82px, .8fr) 72px 92px 102px minmax(100px, 1fr) 30px;
+}
+
+.purchase-modal .purchase-line-header {
+  border-radius: 5px;
+  background: #eaf0f6;
+  color: #2c465f;
+}
+
+.purchase-footer-total {
+  color: #163e70;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1120px) {
+  .app-shell .sidebar {
+    flex-basis: 205px !important;
+    min-width: 205px !important;
+    max-width: 205px !important;
+  }
+
+  .app-shell .content {
+    padding: 15px 14px;
+  }
+
+  .app-shell .stock-toolbar .search-box {
+    max-width: 200px;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-shell :is(.dashboard-heading, .page-heading, .toolbar) {
+    align-items: stretch;
+  }
+
+  .app-shell .toolbar .search-box {
+    flex: none;
+    max-width: none;
+  }
+
+  .app-shell .stock-summary-grid,
+  .manager-order-detail .sales-order-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .purchase-modal .purchase-head-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .app-shell.ant-layout-has-sider {
+    flex-direction: column;
+  }
+
+  .app-shell.ant-layout-has-sider > .ant-layout {
+    width: 100%;
+  }
+
+  .app-shell .dashboard-account-balances .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .app-shell .dashboard-account-balances .ant-card-head-title {
+    white-space: normal;
+  }
+
+  .app-shell .sidebar {
+    position: static;
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    min-height: 0;
+    height: auto;
+  }
+
+  .app-shell .main-menu {
+    max-height: 42vh;
+  }
+
+  .app-shell .topbar {
+    padding-inline: 14px;
+  }
+
+  .app-shell .manager-chip {
+    display: none;
+  }
+
+  .sales-order-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sales-order-summary > div:nth-child(3) {
+    border-inline-start: 0;
+  }
+
+  .sales-order-summary > div:nth-child(n+3) {
+    border-top: 1px solid var(--manager-border);
+  }
+}

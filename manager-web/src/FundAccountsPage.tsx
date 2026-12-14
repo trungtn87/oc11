@@ -18,11 +18,13 @@ import {
   createFundAccount,
   deleteFundAccount,
   getFundAccounts,
+  getPaymentBanks,
   updateFundAccount
 } from "./api";
 import type {
   FundAccount,
-  FundAccountInput
+  FundAccountInput,
+  PaymentBank
 } from "./types";
 
 const { Title, Text } = Typography;
@@ -34,6 +36,7 @@ type FundMode = "create" | "view" | "edit";
 type FundForm = {
   name: string;
   bank_name?: string;
+  bank_bin?: string;
   account_number?: string;
   account_name?: string;
   note?: string;
@@ -125,6 +128,7 @@ export function CashFundsPage() {
         name: values.name.trim(),
         type: "CASH",
         bank_name: null,
+        bank_bin: null,
         account_number: null,
         account_name: null,
         note: cleanOptional(values.note),
@@ -361,6 +365,9 @@ export function CashFundsPage() {
 
 export function BankAccountsPage() {
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
+  const [banks, setBanks] = useState<PaymentBank[]>([]);
+  const [banksLoading, setBanksLoading] = useState(false);
+  const [banksError, setBanksError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
@@ -368,7 +375,21 @@ export function BankAccountsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FundAccount | null>(null);
   const [form] = Form.useForm<FundForm>();
+  const selectedBankBin = Form.useWatch("bank_bin", form);
+  const savedBankName = Form.useWatch("bank_name", form);
   const [messageApi, messageContext] = message.useMessage();
+
+  const loadBanks = async () => {
+    setBanksLoading(true);
+    setBanksError(null);
+    try {
+      setBanks(await getPaymentBanks());
+    } catch (error) {
+      setBanksError(error instanceof Error ? error.message : "Không tải được danh sách ngân hàng.");
+    } finally {
+      setBanksLoading(false);
+    }
+  };
 
   const loadAccounts = async () => {
     try {
@@ -387,6 +408,7 @@ export function BankAccountsPage() {
 
   useEffect(() => {
     void loadAccounts();
+    void loadBanks();
   }, []);
 
   const filtered = useMemo(() => {
@@ -424,6 +446,7 @@ export function BankAccountsPage() {
     form.setFieldsValue({
       name: account.name,
       bank_name: account.bank_name ?? undefined,
+      bank_bin: account.bank_bin ?? undefined,
       account_number: account.account_number ?? undefined,
       account_name: account.account_name ?? undefined,
       note: account.note ?? undefined,
@@ -448,6 +471,7 @@ export function BankAccountsPage() {
         name: values.name.trim(),
         type: "BANK",
         bank_name: cleanOptional(values.bank_name),
+        bank_bin: cleanOptional(values.bank_bin),
         account_number: cleanOptional(values.account_number),
         account_name: cleanOptional(values.account_name),
         note: cleanOptional(values.note),
@@ -612,15 +636,49 @@ export function BankAccountsPage() {
             <Input placeholder="Ví dụ: MB Bank quán" autoFocus />
           </Form.Item>
 
-          <Form.Item label="Ngân hàng" name="bank_name">
-            <Input placeholder="Ví dụ: MB Bank" />
+          <Form.Item label="Ngân hàng" name="bank_name" hidden={Boolean(selectedBankBin)}>
+            <Input placeholder="Tên ngân hàng (nếu chưa dùng QR)" />
+          </Form.Item>
+          <Form.Item label="Ngân hàng cho mã QR" name="bank_bin" extra={
+            banksError ? <span>
+              {banksError} <Button type="link" size="small" onClick={() => void loadBanks()}>Tải lại</Button>
+            </span> : !selectedBankBin && savedBankName
+              ? `Ngân hàng hiện lưu: ${savedBankName}. Chọn ngân hàng trong danh sách để bật QR chuyển khoản.`
+              : "Chọn đúng ngân hàng nhận tiền. QR sẽ dùng số tài khoản và chủ tài khoản bên dưới."
+          }>
+            <Select<string> showSearch allowClear loading={banksLoading}
+              disabled={saving} placeholder="Chọn ngân hàng để dùng QR chuyển khoản"
+              optionFilterProp="label"
+              options={[
+                ...banks.map((bank) => ({ value: bank.bin, label: `${bank.short_name} — ${bank.name}` })),
+                ...(editing?.bank_bin && !banks.some((bank) => bank.bin === editing.bank_bin)
+                  ? [{ value: editing.bank_bin, label: `${editing.bank_name || "Ngân hàng"} (${editing.bank_bin})` }]
+                  : [])
+              ]}
+              onChange={(bin) => {
+                const bank = banks.find((item) => item.bin === bin);
+                if (bank) form.setFieldValue("bank_name", bank.short_name);
+              }} />
           </Form.Item>
 
-          <Form.Item label="Số tài khoản" name="account_number">
-            <Input placeholder="Số tài khoản" />
+          <Form.Item label="Số tài khoản" name="account_number" dependencies={["bank_bin"]}
+            rules={[({ getFieldValue }) => ({
+              validator(_, value: string | undefined) {
+                if (!getFieldValue("bank_bin") || /^[A-Za-z0-9]{1,19}$/.test(value?.trim() ?? ""))
+                  return Promise.resolve();
+                return Promise.reject(new Error("Nhập số tài khoản gồm 1–19 chữ hoặc số để tạo QR."));
+              }
+            })]}>
+            <Input placeholder="Số tài khoản" autoComplete="off" />
           </Form.Item>
 
-          <Form.Item label="Tên chủ tài khoản" name="account_name">
+          <Form.Item label="Tên chủ tài khoản" name="account_name" dependencies={["bank_bin"]}
+            rules={[({ getFieldValue }) => ({
+              validator(_, value: string | undefined) {
+                if (!getFieldValue("bank_bin") || value?.trim()) return Promise.resolve();
+                return Promise.reject(new Error("Nhập tên chủ tài khoản để hiển thị trên phiếu có QR."));
+              }
+            })]}>
             <Input placeholder="Tên chủ tài khoản" />
           </Form.Item>
 

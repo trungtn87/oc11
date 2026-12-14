@@ -13,6 +13,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
 
 import {
   createSaleOrder,
@@ -1522,20 +1523,20 @@ export function SalesOrdersPage({
     {
       title: "HĐĐT",
       dataIndex: "has_einvoice",
-      width: 95,
+      width: EINVOICE_ENABLED ? 95 : 175,
       responsive: ["xl"],
       render: (value: boolean, row) =>
         value ? (
           <Tag color="blue">Đã xuất</Tag>
         ) : row.einvoice_requested ? (
-          <Tag color="processing">Chờ phát hành</Tag>
+          <Tag color={EINVOICE_ENABLED ? "processing" : "default"}>{EINVOICE_DRAFT_LABEL}</Tag>
         ) : (
           <Tag>Chưa xuất</Tag>
         )
     },
     {
       title: "Thao tác",
-      width: 130,
+      width: 151,
       render: (_, row) => (
         <div className="sales-order-actions">
           {(row.status === "OPEN" ||
@@ -1631,20 +1632,12 @@ export function SalesOrdersPage({
         <Button onClick={() => void load()}>Làm mới</Button>
       </div>
 
-      <Card size="small" style={{ marginBottom: 12 }}>
-        <Space wrap size="large">
-          <Text strong>{periodLabel(period)}</Text>
-          <Text>
-            <strong>{activeOrders.length}</strong> đơn
-          </Text>
-          <Text>
-            Tổng tiền: <strong>{money(filteredTotal)} đ</strong>
-          </Text>
-          <Text>
-            Thực thu: <strong>{money(filteredActualReceived)} đ</strong>
-          </Text>
-        </Space>
-      </Card>
+      <dl className="sales-order-summary">
+        <div><dt>Khoảng thời gian</dt><dd>{periodLabel(period)}</dd></div>
+        <div><dt>Số đơn</dt><dd>{activeOrders.length}</dd></div>
+        <div><dt>Tổng tiền</dt><dd>{money(filteredTotal)} đ</dd></div>
+        <div><dt>Thực thu</dt><dd>{money(filteredActualReceived)} đ</dd></div>
+      </dl>
 
       <div className="table-card sales-orders-table">
         <Table<SaleOrder>
@@ -1663,42 +1656,27 @@ export function SalesOrdersPage({
 
       <Modal
         open={selected !== null}
+        className="manager-order-detail"
         width={900}
         title={selected ? `Đơn bán ${selected.order_code}` : "Đơn bán"}
         onCancel={() => setSelected(null)}
         footer={
           selected ? (
-            <Space>
-              <Button onClick={() => setSelected(null)}>Đóng</Button>
-              {selected.status !== "VOID" && (
-                <>
-                  {(selected.status === "OPEN" ||
-                    (selected.status === "PAID" && selected.settlement_status === "DEBT")) && (
-                    <Button
-                      type="primary"
-                      onClick={() => openPayment(selected)}
-                    >
-                      {selected.settlement_status === "DEBT" && selected.status === "PAID"
-                        ? "Thu nợ" : "Thanh toán"}
-                    </Button>
-                  )}
-                  <Button
-                    disabled={!selected.can_edit}
-                    onClick={() => onEditOrder?.(selected)}
-                  >
-                    Sửa
+            <div className="manager-order-actions">
+              {selected.status !== "VOID" && <Button danger disabled={!selected.can_delete}
+                loading={voiding} onClick={() => confirmDelete(selected)}>Xóa đơn</Button>}
+              <Space wrap className="manager-order-main-actions">
+                <Button onClick={() => setSelected(null)}>Đóng</Button>
+                {selected.status !== "VOID" && <Button disabled={!selected.can_edit}
+                  onClick={() => onEditOrder?.(selected)}>Sửa</Button>}
+                {(selected.status === "OPEN" ||
+                  (selected.status === "PAID" && selected.settlement_status === "DEBT")) && (
+                  <Button type="primary" onClick={() => openPayment(selected)}>
+                    {selected.status === "PAID" ? "Thu nợ" : "Thanh toán"}
                   </Button>
-                  <Button
-                    danger
-                    disabled={!selected.can_delete}
-                    loading={voiding}
-                    onClick={() => confirmDelete(selected)}
-                  >
-                    Xóa đơn
-                  </Button>
-                </>
-              )}
-            </Space>
+                )}
+              </Space>
+            </div>
           ) : null
         }
       >
@@ -1725,7 +1703,7 @@ export function SalesOrdersPage({
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>
                   {selected.has_einvoice ? "Đã phát hành" :
-                    selected.einvoice_requested ? "Chờ phát hành" : "Chưa phát hành"}
+                    selected.einvoice_requested ? EINVOICE_DRAFT_LABEL : "Chưa phát hành"}
                 </strong>
               </div>
               <div>

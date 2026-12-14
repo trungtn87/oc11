@@ -176,7 +176,8 @@ def _table_money(value: int | float) -> str:
 
 def render_money_template(order: dict, items: list[dict],
                           surcharges: list[dict], kind: TemplateKind,
-                          tpl: PrintTemplate) -> str:
+                          tpl: PrintTemplate, *,
+                          payment_qr_lines: list[str] | None = None) -> str:
     if kind not in ("ESTIMATE", "RECEIPT"):
         raise ValueError("Not a cashier template")
     lines = base_header(order, kind, tpl)
@@ -217,6 +218,8 @@ def render_money_template(order: dict, items: list[dict],
     lines.append("TỔNG THANH TOÁN: " + plain_money(order["total_amount"]))
     if kind == "ESTIMATE":
         lines.append("Còn phải thu: " + plain_money(order["total_amount"]))
+        if payment_qr_lines:
+            lines.extend(payment_qr_lines)
         lines.append("CHƯA THANH TOÁN")
     else:
         if tpl.show_payment:

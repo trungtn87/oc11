@@ -341,13 +341,13 @@ export default function InventoryStockPage() {
       key: "stock_quantity",
       width: 145,
       align: "right",
+      onCell: (row) => ({ className: row.stock_quantity === 0 ? "stock-zero-cell" : undefined }),
       sorter: (a, b) => a.stock_quantity - b.stock_quantity,
       defaultSortOrder: "ascend",
       render: (_, row) => (
         <Text
           strong
-          type={row.stock_quantity < 0 ? "danger" : undefined}
-          className="stock-quantity"
+          className={row.stock_quantity < 0 ? "stock-quantity stock-negative" : "stock-quantity"}
         >
           {number(displayStockQuantity(row))}
         </Text>
@@ -626,12 +626,13 @@ export default function InventoryStockPage() {
         </Text>
       </div>
 
-      <div className="table-card">
+      <div className="table-card stock-table">
         <Table<InventoryStock>
           rowKey="item_id"
           loading={loading}
           columns={columns}
           dataSource={stocks}
+          rowClassName={(row) => row.stock_quantity < 0 ? "stock-negative-row" : ""}
           pagination={{ pageSize: 40, showSizeChanger: false }}
           scroll={{ x: 1300 }}
           locale={{ emptyText: "Chưa có dữ liệu tồn kho." }}

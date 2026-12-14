@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from .backup import backup_database
 from .backup_routes import router as backup_router
 from .database import init_db
+from .dashboard import router as dashboard_router
 from .cost_recipes import router as cost_router
 from .consumption import router as consumption_router
 from .fund_accounts import router as fund_accounts_router
@@ -23,6 +24,7 @@ from .purchase_receipts import router as purchase_receipts_router
 from .pos import router as pos_router
 from .sales import router as sales_router
 from .einvoice import router as einvoice_router
+from .employees import router as employees_router
 from .suppliers import router as suppliers_router
 from .surcharge_presets import router as surcharge_presets_router
 from .units import router as units_router
@@ -51,6 +53,7 @@ async def disable_frontend_cache(request: Request, call_next):
         response.headers["Expires"] = "0"
     return response
 
+app.include_router(dashboard_router)
 app.include_router(item_groups_router)
 app.include_router(cost_router)
 app.include_router(consumption_router)
@@ -66,6 +69,7 @@ app.include_router(purchase_receipts_router)
 app.include_router(pos_router)
 app.include_router(sales_router)
 app.include_router(einvoice_router)
+app.include_router(employees_router)
 app.include_router(suppliers_router)
 app.include_router(surcharge_presets_router)
 app.include_router(units_router)
