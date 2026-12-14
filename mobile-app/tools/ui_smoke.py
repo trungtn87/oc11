@@ -286,11 +286,19 @@ def seed():
             for key, value in caches.items():
                 connection.execute("INSERT INTO cache VALUES (?, ?, ?)",
                                    (key, json.dumps(value), "08/12 18:36"))
-            sample = {"supplier_id": 1, "receipt_time": "2026-12-08T18:30:00",
-                      "client_sync_id": "qa-display-only", "items": [
-                          {"item_id": 2, "unit_id": 11, "quantity": 1, "unit_price": 30000}]}
-            connection.execute("INSERT INTO receipts(payload,created_at,synced,server_code) VALUES (?,?,1,?)",
-                               (json.dumps(sample), "2026-12-08T18:30:00", "QA0001"))
+            samples = [
+                ("2026-12-08T18:30:00", "2026-12-08T18:30:00", "BANK", 1, 30000, 1, "QA0001"),
+                ("2026-12-08T08:00:00", "2026-12-09T08:00:00", "CASH", 3, 20000, 0, None),
+                (None, "2026-12-07T23:59:59", "BANK", 1, 11000, 1, "QA0003"),
+            ]
+            for time_on_receipt, created_at, payment_type, fund, amount, synced, code in samples:
+                sample = {"supplier_id": 1, "payment_status": "PAID", "client_sync_id": str(uuid.uuid4()),
+                          "payment": {"account_type": payment_type, "fund_account_id": fund},
+                          "items": [{"item_id": 2, "unit_id": 11, "quantity": 1, "unit_price": amount}]}
+                if time_on_receipt is not None:
+                    sample["receipt_time"] = time_on_receipt
+                connection.execute("INSERT INTO receipts(payload,created_at,synced,server_code) VALUES (?,?,?,?)",
+                                   (json.dumps(sample), created_at, synced, code))
         shell(f"run-as {PACKAGE} mkdir -p databases shared_prefs")
         write_private(f"databases/{DB_NAME}", path.read_bytes())
     write_private("shared_prefs/oc11_mobile_prefs.xml", b'''<?xml version="1.0" encoding="utf-8"?>
@@ -305,7 +313,41 @@ def header_is_reachable():
     assert not overlap, "Home title overlaps the connection button"
 
 
+def daily_receipt_history():
+    # The pending receipt was inserted with a later creation date, but must use
+    # its receipt date and share that day's total with the synced receipt.
+    find(contains="08/12/2026 · 2 phiếu", cls="Button", scroll=True)
+    find("Di cho · Tiền mặt", cls="TextView", scroll=True)
+    find("BIDV · Chuyển khoản", cls="TextView", scroll=True)
+    find(contains="QA0001", scroll=True)
+    snapshot("01b-receipts-grouped-by-day")
+
+    older = find(contains="07/12/2026 · 1 phiếu", cls="Button", scroll=True)
+    assert "mở phiếu nhập" in older.get("content-desc", "")
+    tap_node(older)
+    find(contains="QA0003", scroll=True)
+    tap(contains="07/12/2026 · 1 phiếu", cls="Button", scroll=True)
+
+    # Change the only pending receipt from cash to BIDV, then delete it on the phone.
+    tap("Sửa", cls="Button", scroll=True)
+    find("Sửa phiếu nhập")
+    tap(contains="Chuyển khoản", cls="Button", scroll=True)
+    tap("Lưu phiếu", cls="Button")
+    find(contains="08/12/2026 · 2 phiếu", cls="Button", scroll=True)
+    find("50,000 đ", cls="TextView", scroll=True)
+    pending = [payload for _, payload, synced in payloads("receipts") if not synced]
+    assert len(pending) == 1 and pending[0]["payment"]["fund_account_id"] == 1
+
+    tap("Xóa", cls="Button", scroll=True)
+    find("Xóa phiếu chưa đồng bộ?")
+    tap("Xóa", cls="Button", last=True)
+    find(contains="08/12/2026 · 1 phiếu", cls="Button", scroll=True)
+    find("30,000 đ", cls="TextView", scroll=True)
+    assert len(payloads("receipts")) == 2
+
+
 def receipt_flow():
+    before = len(payloads("receipts"))
     tap("Kết nối", cls="Button")
     find("Kết nối máy tính")
     snapshot("02-settings-360dp")
@@ -314,7 +356,7 @@ def receipt_flow():
     snapshot("03-receipt-360dp")
     tap("Lưu phiếu", cls="Button")
     find("Tạo phiếu nhập")  # validation must keep the form open
-    assert len(payloads("receipts")) == 1
+    assert len(payloads("receipts")) == before
     tap(contains="Chuyển khoản", cls="Button", scroll=True)
     tap("+ Thêm hàng hóa", cls="Button", scroll=True)
     find("Thêm hàng hóa")
@@ -361,7 +403,7 @@ def receipt_flow():
     tap("Lưu phiếu", cls="Button")
     find("Nhập hàng", cls="TextView")
     rows = payloads("receipts")
-    assert len(rows) == 2
+    assert len(rows) == before + 1
     _, payload, synced = rows[-1]
     assert synced == 0
     assert payload["payment"] == {"account_type": "BANK", "fund_account_id": 1}
@@ -551,6 +593,7 @@ def main():
                     except Exception:
                         (OUTPUT / f"{name}-{suffix}-error.txt").write_text(traceback.format_exc())
 
+        run_scenario("daily-receipt-history", daily_receipt_history)
         run_scenario("receipt", receipt_flow)
         run_scenario("stocktake", stocktake_flow)
         try:
@@ -575,7 +618,7 @@ def main():
             raise AssertionError(summary)
         (OUTPUT / "result.txt").write_text(
             "PASS: native Android 15 UI smoke at 360dp and 320dp/font 1.3.\n"
-            "Validated receipt BANK/fund 1, unit prices/manual edit, validation retention,\n"
+            "Validated daily receipt summary, offline edit/delete, BANK/fund 1, unit prices/manual edit, validation retention,\n"
             "zero-vs-blank stocktake, reference confirmation, error dialog, and zero API requests.\n"
             "Screenshots use synthetic QA fixtures, not production data.\n")
         print((OUTPUT / "result.txt").read_text(), flush=True)
