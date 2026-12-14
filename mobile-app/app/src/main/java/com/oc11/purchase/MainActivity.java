@@ -28,9 +28,12 @@ import org.json.JSONObject;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.HashSet;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,6 +44,8 @@ public class MainActivity extends Activity {
     private static final DecimalFormat MONEY = new DecimalFormat("#,###");
     private static final int MARKET_BANK_FUND_ID = 1; // BIDV
     private static final int MARKET_CASH_FUND_ID = 3; // Đi chợ
+    private static final int RECEIPT_DAYS_PER_PAGE = 20;
+    private static final int RECEIPTS_PER_PAGE = 40;
 
     private LocalStore store;
     private AppUi ui;
@@ -53,6 +58,9 @@ public class MainActivity extends Activity {
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
     private Button syncButton;
+    private final Set<String> expandedReceiptDays = new HashSet<>();
+    private String latestReceiptDay;
+    private int visibleReceiptDays = RECEIPT_DAYS_PER_PAGE;
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
@@ -170,68 +178,182 @@ public class MainActivity extends Activity {
         cacheText.setText(updated == null ? "Chưa tải dữ liệu nền" : "Dữ liệu nền: " + updated);
 
         refreshStocktakeList();
+        refreshReceiptList();
+    }
+
+    private void refreshReceiptList() {
         receiptList.removeAllViews();
-        List<LocalStore.PendingReceipt> rows = store.listReceipts();
-        if (rows.isEmpty()) {
+        List<ReceiptHistory.Day> days = ReceiptHistory.group(store.listReceipts());
+        if (days.isEmpty()) {
+            latestReceiptDay = null;
+            expandedReceiptDays.clear();
             receiptList.addView(ui.emptyState("Chưa có phiếu nhập",
                     "Bấm Tạo phiếu nhập để ghi lại lần nhập hàng đầu tiên."));
             return;
         }
 
-        int shown = 0;
-        for (LocalStore.PendingReceipt row : rows) {
-            if (shown++ >= 40) break;
-            try {
-                JSONObject p = new JSONObject(row.payload);
-                LinearLayout c = card();
-                String supplier = supplierName(p.optInt("supplier_id"));
-                long total = totalOf(p);
-                LinearLayout receiptHeader = ui.row();
-                receiptHeader.setGravity(Gravity.TOP);
-                receiptHeader.addView(text(supplier, 16, true), new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                TextView amount = text(MONEY.format(total) + " đ", 18, true);
-                amount.setTextColor(AppUi.GREEN);
-                amount.setGravity(Gravity.END);
-                LinearLayout.LayoutParams amountLp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                amountLp.setMargins(dp(8), 0, 0, 0);
-                receiptHeader.addView(amount, amountLp);
-                c.addView(receiptHeader);
-                c.addView(spacer(8));
-                c.addView(ui.muted(formatReceiptTime(p.optString("receipt_time")) +
-                        (row.serverCode == null ? "" : " · " + row.serverCode)));
-                c.addView(spacer(8));
-                c.addView(syncBadge(row.synced, row.error));
-                if (row.error != null) {
-                    c.addView(spacer(8));
-                    TextView err = text(row.error, 13, false);
-                    err.setTextColor(AppUi.ERROR);
-                    c.addView(err);
-                }
-                if (row.synced == 0) {
-                    LinearLayout actions = new LinearLayout(this);
-                    actions.setOrientation(LinearLayout.HORIZONTAL);
-                    actions.setGravity(Gravity.END);
-                    actions.setPadding(0, dp(12), 0, 0);
-
-                    Button edit = button("Sửa");
-                    edit.setOnClickListener(v -> showReceiptForm(row));
-
-                    Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
-                    delete.setOnClickListener(v -> confirmDelete(row.id));
-
-                    actions.addView(edit, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    deleteLp.setMargins(dp(10), 0, 0, 0);
-                    actions.addView(delete, deleteLp);
-                    c.addView(actions);
-                }
-                receiptList.addView(c);
-            } catch (Exception ignored) {}
+        String newest = days.get(0).key;
+        if (!newest.equals(latestReceiptDay)) {
+            expandedReceiptDays.add(newest);
+            latestReceiptDay = newest;
         }
+        JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
+        appendReceiptDays(days, funds, 0);
+    }
+
+    private void appendReceiptDays(List<ReceiptHistory.Day> days, JSONArray funds, int start) {
+        int end = Math.min(days.size(), visibleReceiptDays);
+        for (int index = start; index < end; index++) {
+            receiptList.addView(receiptDayView(days.get(index), funds));
+        }
+        if (end < days.size()) {
+            Button more = button("Xem ngày cũ hơn");
+            more.setOnClickListener(v -> {
+                receiptList.removeView(more);
+                visibleReceiptDays += RECEIPT_DAYS_PER_PAGE;
+                appendReceiptDays(days, funds, end);
+            });
+            receiptList.addView(more);
+        }
+    }
+
+    private View receiptDayView(ReceiptHistory.Day day, JSONArray funds) {
+        LinearLayout group = vertical();
+        LinearLayout summary = card();
+        Button header = ui.button("", AppUi.BUTTON_QUIET);
+        header.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(4), 0, dp(4));
+        summary.addView(header);
+        addReceiptAmount(summary, "Tổng chi", day.total, true);
+        for (ReceiptHistory.FundTotal fund : day.funds.values()) {
+            addReceiptAmount(summary, receiptFundLabel(funds, fund.id, fund.accountType), fund.amount, false);
+        }
+        group.addView(summary);
+
+        LinearLayout detail = vertical();
+        group.addView(detail);
+        String label = receiptDayLabel(day.key) + " · " + day.entries.size() + " phiếu";
+        showReceiptDay(day, funds, detail, header, label, expandedReceiptDays.contains(day.key));
+        header.setOnClickListener(v -> {
+            boolean open = !expandedReceiptDays.contains(day.key);
+            if (open) expandedReceiptDays.add(day.key);
+            else expandedReceiptDays.remove(day.key);
+            showReceiptDay(day, funds, detail, header, label, open);
+        });
+        return group;
+    }
+
+    private void showReceiptDay(ReceiptHistory.Day day, JSONArray funds, LinearLayout detail,
+                                Button header, String label, boolean open) {
+        header.setText((open ? "▾ " : "▸ ") + label);
+        header.setContentDescription(label + (open ? ", thu gọn phiếu nhập" : ", mở phiếu nhập"));
+        detail.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (open && detail.getChildCount() == 0) appendDayReceipts(day, funds, detail, 0);
+    }
+
+    private void appendDayReceipts(ReceiptHistory.Day day, JSONArray funds, LinearLayout detail, int start) {
+        int end = Math.min(day.entries.size(), start + RECEIPTS_PER_PAGE);
+        for (int index = start; index < end; index++) {
+            detail.addView(receiptView(day.entries.get(index), funds));
+        }
+        if (end < day.entries.size()) {
+            Button more = button("Xem thêm phiếu trong ngày");
+            more.setOnClickListener(v -> {
+                detail.removeView(more);
+                appendDayReceipts(day, funds, detail, end);
+            });
+            detail.addView(more);
+        }
+    }
+
+    private void addReceiptAmount(LinearLayout parent, String label, long total, boolean emphasized) {
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.TOP);
+        row.addView(text(label, emphasized ? 16 : 14, emphasized), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView amount = text(MONEY.format(total) + " đ", emphasized ? 18 : 15, true);
+        amount.setGravity(Gravity.END);
+        if (emphasized) amount.setTextColor(AppUi.GREEN);
+        LinearLayout.LayoutParams amountParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        amountParams.setMarginStart(dp(8));
+        row.addView(amount, amountParams);
+        parent.addView(row);
+        parent.addView(spacer(4));
+    }
+
+    private LinearLayout receiptView(ReceiptHistory.Entry entry, JSONArray funds) {
+        LocalStore.PendingReceipt row = entry.receipt;
+        LinearLayout c = card();
+        addReceiptAmount(c, supplierName(entry.supplierId), entry.amount, true);
+
+        String time = formatReceiptTime(entry.time, "HH:mm");
+        if (!time.isEmpty() || row.serverCode != null) {
+            c.addView(ui.muted(time + (row.serverCode == null ? "" :
+                    (time.isEmpty() ? "" : " · ") + row.serverCode)));
+        }
+        c.addView(ui.muted(receiptFundLabel(funds, entry.fundId, entry.accountType)));
+        c.addView(spacer(8));
+        c.addView(syncBadge(row.synced, row.error));
+        if (row.error != null) {
+            c.addView(spacer(8));
+            TextView err = text(row.error, 13, false);
+            err.setTextColor(AppUi.ERROR);
+            c.addView(err);
+        }
+        if (row.synced == 0) {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END);
+            actions.setPadding(0, dp(12), 0, 0);
+
+            Button edit = button("Sửa");
+            edit.setOnClickListener(v -> showReceiptForm(row));
+
+            Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
+            delete.setOnClickListener(v -> confirmDelete(row.id));
+
+            actions.addView(edit, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            deleteLp.setMargins(dp(10), 0, 0, 0);
+            actions.addView(delete, deleteLp);
+            c.addView(actions);
+        }
+        return c;
+    }
+
+    private String receiptDayLabel(String day) {
+        if (day.isEmpty()) return "Không rõ ngày";
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        Calendar calendar = Calendar.getInstance();
+        String today = format.format(calendar.getTime());
+        calendar.add(Calendar.DAY_OF_MONTH, -1);
+        String yesterday = format.format(calendar.getTime());
+        String dateLabel = day.substring(8, 10) + "/" + day.substring(5, 7) + "/" + day.substring(0, 4);
+        if (day.equals(today)) return "Hôm nay · " + dateLabel;
+        if (day.equals(yesterday)) return "Hôm qua · " + dateLabel;
+        return dateLabel;
+    }
+
+    private String receiptFundLabel(JSONArray funds, int id, String accountType) {
+        if (id == 0) return "Chưa rõ quỹ";
+
+        String name = "Quỹ #" + id;
+        if (id == MARKET_CASH_FUND_ID) name = "Đi chợ";
+        else if (id == MARKET_BANK_FUND_ID) name = "BIDV";
+        for (int i = 0; i < funds.length(); i++) {
+            JSONObject fund = funds.optJSONObject(i);
+            if (fund == null || fund.optInt("id") != id) continue;
+            String cachedName = fund.optString("name").trim();
+            if (!cachedName.isEmpty()) name = cachedName;
+            if (accountType.isEmpty()) accountType = fund.optString("type");
+            break;
+        }
+        if ("CASH".equals(accountType)) return name + " · Tiền mặt";
+        if ("BANK".equals(accountType)) return name + " · Chuyển khoản";
+        return name;
     }
 
     private TextView syncBadge(int synced, String error) {
@@ -980,18 +1102,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private long totalOf(JSONObject p) {
-        long total = 0;
-        JSONArray lines = p.optJSONArray("items");
-        if (lines != null) {
-            for (int i = 0; i < lines.length(); i++) {
-                JSONObject l = lines.optJSONObject(i);
-                if (l != null) total += Math.round(l.optDouble("quantity", 0) * l.optLong("unit_price", 0));
-            }
-        }
-        return total;
-    }
-
     private String supplierName(int id) {
         JSONArray arr = LocalStore.asArray(store.getCache("suppliers"));
         for (int i = 0; i < arr.length(); i++) {
@@ -1043,10 +1153,14 @@ public class MainActivity extends Activity {
     }
 
     private static String formatReceiptTime(String iso) {
+        return formatReceiptTime(iso, "dd/MM/yyyy HH:mm");
+    }
+
+    private static String formatReceiptTime(String iso, String pattern) {
         if (iso == null || iso.length() < 10) return iso == null ? "" : iso;
         try {
             Date d = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).parse(iso);
-            return new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(d);
+            return new SimpleDateFormat(pattern, Locale.getDefault()).format(d);
         } catch (Exception e) {
             return iso;
         }
