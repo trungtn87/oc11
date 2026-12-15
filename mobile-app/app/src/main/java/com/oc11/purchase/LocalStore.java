@@ -14,7 +14,10 @@ import java.util.List;
 
 public final class LocalStore extends SQLiteOpenHelper {
     private static final String DB_NAME = "oc11_mobile.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
+    static final int READY = 0, RECEIVED = 1, UNCERTAIN = 2, CONFLICT = 3, RECOUNT = 4, REVIEWED = 5;
+    static final String[] GROUPS = {"suppliers", "items", "fund_accounts", "item_groups",
+                                    "inventory", "purchase_defaults"};
 
     public static final class PendingReceipt {
         public final long id;
@@ -83,6 +86,11 @@ public final class LocalStore extends SQLiteOpenHelper {
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         // Existing receipts and cache must survive an APK upgrade.
         if (oldVersion < 2) createStocktakeTable(db);
+        if (oldVersion < 3) {
+            for (String table : new String[]{"receipts", "stocktakes"}) {
+                db.execSQL("UPDATE " + table + " SET synced=2 WHERE synced=0 AND error IS NOT NULL");
+            }
+        }
     }
 
     public void putCache(String key, String json, String updatedAt) {
@@ -90,7 +98,8 @@ public final class LocalStore extends SQLiteOpenHelper {
         values.put("cache_key", key);
         values.put("json_value", json);
         values.put("updated_at", updatedAt);
-        getWritableDatabase().insertWithOnConflict("cache", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+        if (getWritableDatabase().replaceOrThrow("cache", null, values) < 0)
+            throw new IllegalStateException("Không lưu được dữ liệu.");
     }
 
     public String getCache(String key) {
@@ -121,7 +130,8 @@ public final class LocalStore extends SQLiteOpenHelper {
         ContentValues values = new ContentValues();
         values.put("payload", payload.toString());
         values.put("error", (String) null);
-        getWritableDatabase().update("receipts", values, "id=? AND synced=0", new String[]{String.valueOf(id)});
+        if (getWritableDatabase().update("receipts", values, "id=? AND synced=0",
+                new String[]{String.valueOf(id)}) != 1) throw new IllegalStateException("Phiếu đã bị khóa.");
     }
 
     public void deleteUnsynced(long id) {
@@ -150,7 +160,7 @@ public final class LocalStore extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().query(
                 "receipts",
                 new String[]{"id", "payload", "created_at", "synced", "server_code", "error"},
-                "synced=0", null, null, null, "id ASC")) {
+                "synced NOT IN (1,5)", null, null, null, "id ASC")) {
             while (c.moveToNext()) {
                 result.add(new PendingReceipt(
                         c.getLong(0), c.getString(1), c.getString(2), c.getInt(3),
@@ -162,22 +172,8 @@ public final class LocalStore extends SQLiteOpenHelper {
         return result;
     }
 
-    public void markSynced(long id, String serverCode) {
-        ContentValues values = new ContentValues();
-        values.put("synced", 1);
-        values.put("server_code", serverCode);
-        values.putNull("error");
-        getWritableDatabase().update("receipts", values, "id=?", new String[]{String.valueOf(id)});
-    }
-
-    public void markError(long id, String error) {
-        ContentValues values = new ContentValues();
-        values.put("error", error);
-        getWritableDatabase().update("receipts", values, "id=?", new String[]{String.valueOf(id)});
-    }
-
     public int pendingCount() {
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM receipts WHERE synced=0", null)) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM receipts WHERE synced NOT IN (1,5)", null)) {
             return c.moveToFirst() ? c.getInt(0) : 0;
         }
     }
@@ -194,14 +190,14 @@ public final class LocalStore extends SQLiteOpenHelper {
         values.put("payload", payload.toString());
         values.putNull("error");
         // Editing always uses a new client_sync_id supplied by the screen.
-        getWritableDatabase().update(
-                "stocktakes", values, "id=? AND synced=0",
-                new String[]{String.valueOf(id)});
+        values.put("synced", READY);
+        if (getWritableDatabase().update("stocktakes", values, "id=? AND synced IN (0,4)",
+                new String[]{String.valueOf(id)}) != 1) throw new IllegalStateException("Phiếu đã bị khóa.");
     }
 
     public void deleteUnsyncedStocktake(long id) {
         getWritableDatabase().delete(
-                "stocktakes", "id=? AND synced=0", new String[]{String.valueOf(id)});
+                "stocktakes", "id=? AND synced IN (0,4)", new String[]{String.valueOf(id)});
     }
 
     private List<PendingStocktake> readStocktakes(boolean pendingOnly) {
@@ -209,7 +205,7 @@ public final class LocalStore extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().query(
                 "stocktakes",
                 new String[]{"id", "payload", "created_at", "synced", "server_code", "error"},
-                pendingOnly ? "synced=0" : null,
+                pendingOnly ? "synced NOT IN (1,5)" : null,
                 null, null, null, pendingOnly ? "id ASC" : "id DESC")) {
             while (c.moveToNext()) {
                 rows.add(new PendingStocktake(
@@ -232,25 +228,66 @@ public final class LocalStore extends SQLiteOpenHelper {
 
     public int pendingStocktakeCount() {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM stocktakes WHERE synced=0", null)) {
+                "SELECT COUNT(*) FROM stocktakes WHERE synced NOT IN (1,5)", null)) {
             return c.moveToFirst() ? c.getInt(0) : 0;
         }
     }
 
-    public void markStocktakeSynced(long id, String serverCode) {
-        ContentValues values = new ContentValues();
-        values.put("synced", 1);
-        values.put("server_code", serverCode);
-        values.putNull("error");
-        getWritableDatabase().update(
-                "stocktakes", values, "id=?", new String[]{String.valueOf(id)});
+    boolean claim(boolean purchase, long id, String payload) {
+        ContentValues v = new ContentValues();
+        v.put("synced", UNCERTAIN);
+        v.putNull("error");
+        return getWritableDatabase().update(purchase ? "receipts" : "stocktakes", v,
+                "id=? AND synced IN (0,2) AND payload=?", new String[]{String.valueOf(id), payload}) == 1;
     }
 
-    public void markStocktakeError(long id, String error) {
-        ContentValues values = new ContentValues();
-        values.put("error", error);
-        getWritableDatabase().update(
-                "stocktakes", values, "id=?", new String[]{String.valueOf(id)});
+    void finish(boolean purchase, long id, int state, String code, String error) {
+        ContentValues v = new ContentValues();
+        v.put("synced", state);
+        v.put("server_code", code);
+        v.put("error", error);
+        if (getWritableDatabase().update(purchase ? "receipts" : "stocktakes", v,
+                "id=? AND synced=2", new String[]{String.valueOf(id)}) != 1)
+            throw new IllegalStateException("Không lưu được biên nhận.");
+    }
+
+    void reviewed(boolean purchase, long id, String code) {
+        ContentValues v = new ContentValues();
+        v.put("synced", REVIEWED);
+        v.putNull("error");
+        getWritableDatabase().update(purchase ? "receipts" : "stocktakes", v,
+                "id=? AND synced=3 AND server_code=?", new String[]{String.valueOf(id), code});
+    }
+
+    void saveSnapshot(JSONObject data, String tag, String stamp) throws Exception {
+        java.util.Set<Integer> items = new java.util.HashSet<>();
+        for (String name : GROUPS) {
+            JSONArray rows = data.getJSONArray(name);
+            boolean linked = name.equals("inventory") || name.equals("purchase_defaults");
+            java.util.Set<Integer> ids = new java.util.HashSet<>();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                int id = row.getInt(linked ? "item_id" : "id");
+                if (id <= 0 || !ids.add(id)) throw new Exception("Dữ liệu trùng mã.");
+                if (!linked) row.getString("name");
+                if (name.equals("items")) {
+                    row.getJSONArray("conversions");
+                    items.add(id);
+                } else if (name.equals("inventory")) {
+                    row.getLong("stock_revision");
+                    row.getDouble("stock_quantity");
+                    row.getBoolean("is_stock_tracked");
+                } else if (name.equals("purchase_defaults")) row.getJSONArray("unit_prices");
+            }
+            if (linked && !items.equals(ids)) throw new Exception("Dữ liệu hàng hóa chưa đủ.");
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (String name : GROUPS) putCache(name, data.getJSONArray(name).toString(), stamp);
+            putCache("etag", tag, stamp);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
     }
 
     public static JSONArray asArray(String json) {

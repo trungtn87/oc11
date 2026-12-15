@@ -35,6 +35,7 @@ const MenuItemsPage = lazy(() => import("./MenuItemsPage"));
 const EmployeesPage = lazy(() => import("./EmployeesPage"));
 const AttendancePage = lazy(() => import("./AttendancePage"));
 const PayrollPage = lazy(() => import("./PayrollPage"));
+const AndroidSettings = lazy(() => import("./AndroidSettings"));
 const BackupSettingsPage = lazy(() => import("./BackupSettingsPage"));
 
 const { Header, Content, Sider } = Layout;
@@ -359,6 +360,11 @@ function App() {
               key: "tables",
               label: "Khu vực & bàn",
               children: <RestaurantTablesSettings />
+            },
+            {
+              key: "android",
+              label: "Kết nối Android",
+              children: <AndroidSettings />
             },
             {
               key: "backup",

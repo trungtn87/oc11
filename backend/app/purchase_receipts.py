@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sqlite3
 from datetime import datetime
 
@@ -734,6 +736,11 @@ def get_purchase_receipt(receipt_id: int) -> PurchaseReceiptOutput:
         return row_to_output(connection, row)
 
 
+def purchase_hash(payload: PurchaseReceiptInput) -> str:
+    data = payload.model_dump(mode="json", exclude={"client_sync_id"})
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 @router.post(
     "",
     response_model=PurchaseReceiptOutput,
@@ -753,9 +760,10 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
 
     with connect() as connection:
         if payload.client_sync_id:
+            connection.execute("BEGIN IMMEDIATE")
             existing_sync = connection.execute(
                 """
-                SELECT id
+                SELECT id, client_payload_hash
                 FROM purchase_receipts
                 WHERE client_sync_id = ?
                 LIMIT 1
@@ -763,6 +771,9 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 (payload.client_sync_id.strip(),),
             ).fetchone()
             if existing_sync is not None:
+                if existing_sync["client_payload_hash"] not in (None, purchase_hash(payload)):
+                    raise HTTPException(409, detail={"code": "SYNC_ID_REUSED",
+                        "message": "Mã đồng bộ đã dùng cho phiếu nhập khác. Cần đối chiếu."})
                 existing_row = select_receipt(connection, int(existing_sync["id"]))
                 assert existing_row is not None
                 return row_to_output(connection, existing_row)
@@ -889,6 +900,11 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 (payment_reference, receipt_id),
             )
 
+        if payload.client_sync_id:
+            connection.execute(
+                "UPDATE purchase_receipts SET client_payload_hash=? WHERE id=?",
+                (purchase_hash(payload), receipt_id),
+            )
         connection.commit()
         row = select_receipt(connection, receipt_id)
         assert row is not None

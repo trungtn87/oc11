@@ -36,7 +36,7 @@ Windows PC
     SQLite: data/oc11.db
     Backup: local / thư mục Google Drive Desktop
        ^
-       | HTTP API
+       | HTTP 8000 (POS và phiên bản cũ), HTTPS 8443 (Android 1.1)
        +-- OC11-POS.exe (mở giao diện POS trên cùng backend)
        +-- Android (LAN, đồng bộ thủ công)
 ```
@@ -98,11 +98,13 @@ Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghi
 
 Workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml) tạo artifact **OC11-NhapHang-APK** để thử nghiệm. Để tạo **OC11-NhapHang-APK-Release** đã ký, mở **Run workflow** và giữ lựa chọn `release` được bật mặc định. GitHub Actions cần bốn secrets `OC11_ANDROID_KEYSTORE_BASE64`, `OC11_ANDROID_KEYSTORE_PASSWORD`, `OC11_ANDROID_KEY_ALIAS` và `OC11_ANDROID_KEY_PASSWORD`. Giữ nguyên khóa ký để các bản release sau cài đè và giữ dữ liệu offline. Khi chuyển từ bản debug có chữ ký khác, đồng bộ phiếu còn trên máy trước khi gỡ bản cũ.
 
-1. Chạy OC11 trên máy tính và kết nối điện thoại vào LAN tin cậy.
-2. Cài APK, nhập địa chỉ API máy tính, ví dụ `http://192.168.1.50:8000` (thay bằng IP thực tế).
-3. Bấm **Đồng bộ** lần đầu để tải dữ liệu nền.
-4. Lập phiếu nhập hoặc kiểm kho khi offline; lưu phiếu trên điện thoại.
-5. Khi có kết nối, bấm **Đồng bộ** để gửi phiếu và cập nhật dữ liệu.
+1. Cập nhật PC trước, giữ nguyên thư mục `data/`. Kết nối hai máy với mạng nội bộ của quán.
+2. Trên PC mở **Cài đặt → Kết nối Android → Thêm điện thoại**.
+3. Trên Android 1.1 chọn **Quét mã PC**, xác nhận tên máy. Kiểm tra mã ngắn trên hai màn hình và bấm **Duyệt** ở PC. Lần ghép chỉ tải dữ liệu.
+4. Tạo phiếu nhập hoặc kiểm kho offline. Về quán, bấm **Đồng bộ với máy tính**.
+5. Nếu IP đổi, app tìm lại máy đã ghép. Nếu mạng chặn tìm kiếm, tạo mã mới trên PC rồi vào **Cài đặt → Quét lại mã PC** trên Android.
+
+Xem [hướng dẫn nâng cấp, đối chiếu phiếu và nghiệm thu đồng bộ](docs/features/android-sync.md).
 
 Kiểm kho batch kiểm tra revision/số tồn dự kiến; nếu tồn đã thay đổi, server từ chối toàn bộ batch để tránh ghi chênh lệch cũ. ID đồng bộ giúp xử lý retry mà không tạo chứng từ kiểm kho trùng.
 

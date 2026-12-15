@@ -340,6 +340,7 @@ os.environ.setdefault("OC11_STATIC_DIR", str(static_dir))
 os.environ["OC11_EXECUTABLE"] = str(executable_path())
 os.environ["OC11_BUILD_VERSION"] = build_version()
 os.environ["OC11_RUNTIME_TOKEN"] = secrets.token_urlsafe(24)
+os.environ.setdefault("OC11_ANDROID_SYNC", "1")
 
 from backend.app.main import app  # noqa: E402
 import uvicorn  # noqa: E402
@@ -368,6 +369,7 @@ def main() -> None:
         app,
         host=APP_BIND_HOST,
         port=APP_PORT,
+        proxy_headers=False,
         log_level="warning",
     )
 

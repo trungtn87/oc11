@@ -296,29 +296,33 @@ def row_to_output(
 @router.get("", response_model=list[ItemOutput])
 def list_items() -> list[ItemOutput]:
     with connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT
-                i.id,
-                i.name,
-                i.item_group_id,
-                g.name AS item_group_name,
-                i.default_unit_id,
-                du.name AS default_unit_name,
-                i.smallest_unit_id,
-                su.name AS smallest_unit_name,
-                i.note,
-                i.is_active,
-                i.is_stock_tracked
-            FROM items AS i
-            JOIN item_groups AS g ON g.id = i.item_group_id
-            JOIN units AS du ON du.id = i.default_unit_id
-            JOIN units AS su ON su.id = i.smallest_unit_id
-            ORDER BY i.is_active DESC, i.name ASC
-            """
-        ).fetchall()
+        return read_items(connection)
 
-        return [row_to_output(connection, row) for row in rows]
+
+def read_items(connection):
+    rows = connection.execute(
+        """
+        SELECT
+            i.id,
+            i.name,
+            i.item_group_id,
+            g.name AS item_group_name,
+            i.default_unit_id,
+            du.name AS default_unit_name,
+            i.smallest_unit_id,
+            su.name AS smallest_unit_name,
+            i.note,
+            i.is_active,
+            i.is_stock_tracked
+        FROM items AS i
+        JOIN item_groups AS g ON g.id = i.item_group_id
+        JOIN units AS du ON du.id = i.default_unit_id
+        JOIN units AS su ON su.id = i.smallest_unit_id
+        ORDER BY i.is_active DESC, i.name ASC
+        """
+    ).fetchall()
+
+    return [row_to_output(connection, row) for row in rows]
 
 
 @router.post(

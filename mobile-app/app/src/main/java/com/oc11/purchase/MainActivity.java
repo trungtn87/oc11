@@ -36,12 +36,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "oc11_mobile_prefs";
-    private static final String KEY_API_URL = "api_url";
     private static final String KEY_OPEN_LATEST_RECEIPT_DAY = "open_latest_receipt_day";
     private static final DecimalFormat MONEY = new DecimalFormat("#,###");
     private static final int MARKET_BANK_FUND_ID = 1; // BIDV
@@ -52,14 +49,13 @@ public class MainActivity extends Activity {
     private LocalStore store;
     private AppUi ui;
     private SharedPreferences prefs;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     private TextView connectionText;
     private TextView pendingText;
     private TextView cacheText;
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
-    private Button syncButton;
+    private Button syncButton, retryScan;
     private final Set<String> expandedReceiptDays = new HashSet<>();
     private String latestReceiptDay;
     private int visibleReceiptDays = RECEIPT_DAYS_PER_PAGE;
@@ -126,12 +122,13 @@ public class MainActivity extends Activity {
 
         LinearLayout quickActions = ui.row();
         Button addButton = ui.button("+  Tạo phiếu nhập", AppUi.BUTTON_PRIMARY);
-        addButton.setOnClickListener(v -> showReceiptForm(null));
+        addButton.setOnClickListener(v -> { if (canStartForm()) showReceiptForm(null); });
         quickActions.addView(addButton, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
         Button stocktakeButton = button("Kiểm kho");
-        stocktakeButton.setOnClickListener(v ->
-                startActivity(new Intent(this, StocktakeActivity.class)));
+        stocktakeButton.setOnClickListener(v -> {
+            if (canStartForm()) startActivity(new Intent(this, StocktakeActivity.class));
+        });
         LinearLayout.LayoutParams stockActionLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         stockActionLp.setMargins(dp(10), 0, 0, 0);
@@ -155,6 +152,12 @@ public class MainActivity extends Activity {
         syncButton.setOnClickListener(v -> syncManually());
         status.addView(syncButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        retryScan = ui.button("Quét lại mã PC", AppUi.BUTTON_QUIET);
+        retryScan.setOnClickListener(v -> scanPc());
+        status.addView(retryScan);
+        Button history = ui.button("Xem lịch sử", AppUi.BUTTON_QUIET);
+        history.setOnClickListener(v -> showHistory());
+        status.addView(history);
         root.addView(status);
         root.addView(spacer(4));
         root.addView(text("Phiếu nhập", 20, true));
@@ -172,8 +175,16 @@ public class MainActivity extends Activity {
     private void refreshHome() {
         int pending = store.pendingCount();
         String updated = store.getCacheUpdatedAt("items");
-        String api = prefs.getString(KEY_API_URL, "");
-        connectionText.setText(api.isEmpty() ? "Chưa cấu hình máy tính" : "Máy tính: " + api);
+        SharedPreferences pc = SyncRun.prefs(this);
+        boolean busy = SyncRun.busy.get();
+        syncButton.removeCallbacks(watchSync);
+        retryScan.setVisibility(!busy && pc.getBoolean("failed", false) && pc.contains("pin") ? View.VISIBLE : View.GONE);
+        syncButton.setEnabled(!busy);
+        syncButton.setText(!pc.contains("pin") ? "Quét mã PC" : pc.getBoolean("reload", false)
+                ? "Tải lại dữ liệu" : pc.getBoolean("failed", false) ? "Thử lại" : "Đồng bộ với máy tính");
+        connectionText.setText(pc.getString("name", "Chưa ghép máy tính") + "\n"
+                + pc.getString("summary", "Mở Cài đặt → Kết nối Android trên PC."));
+        if (busy) watchSync.run();
         pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập · " +
                 store.pendingStocktakeCount() + " phiếu kiểm");
         cacheText.setText(updated == null ? "Chưa tải dữ liệu nền" : "Dữ liệu nền: " + updated);
@@ -304,6 +315,7 @@ public class MainActivity extends Activity {
             err.setTextColor(AppUi.ERROR);
             c.addView(err);
         }
+        if (row.synced == LocalStore.CONFLICT) review(c, true, row.id, row.serverCode);
         if (row.synced == 0) {
             LinearLayout actions = new LinearLayout(this);
             actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -311,7 +323,7 @@ public class MainActivity extends Activity {
             actions.setPadding(0, dp(12), 0, 0);
 
             Button edit = button("Sửa");
-            edit.setOnClickListener(v -> showReceiptForm(row));
+            edit.setOnClickListener(v -> { if (canStartForm()) showReceiptForm(row); });
 
             Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
             delete.setOnClickListener(v -> confirmDelete(row.id));
@@ -359,7 +371,31 @@ public class MainActivity extends Activity {
         return name;
     }
 
+    private void review(LinearLayout card, boolean purchase, long id, String code) {
+        if (code == null || code.isEmpty()) return;
+        Button confirm = button("Đối chiếu phiếu");
+        confirm.setOnClickListener(v -> {
+            EditText input = new EditText(this);
+            input.setHint("Nhập mã chứng từ trên PC");
+            input.setSingleLine(true);
+            ui.show(ui.dialog("Đã kiểm tra chứng từ trên PC?")
+                    .setMessage("Chỉ xác nhận nếu đã kiểm tra và xử lý chênh lệch. Phiếu sẽ được giữ trong lịch sử, không gửi lại.")
+                    .setView(input).setNegativeButton("Hủy", null)
+                    .setPositiveButton("Đã đối chiếu", (d,w) -> {
+                        if (code.equalsIgnoreCase(input.getText().toString().trim())) {
+                            store.reviewed(purchase, id, code);
+                            refreshHome();
+                        } else Toast.makeText(this, "Mã chứng từ không khớp.", Toast.LENGTH_LONG).show();
+                    }));
+        });
+        card.addView(confirm);
+    }
+
     private TextView syncBadge(int synced, String error) {
+        if (synced == LocalStore.REVIEWED) return ui.badge("Đã đối chiếu thủ công", AppUi.GREEN, AppUi.GREEN_SOFT);
+        if (synced == LocalStore.UNCERTAIN) return ui.badge("Chưa rõ PC đã nhận · Đã khóa", AppUi.WARNING, AppUi.WARNING_SOFT);
+        if (synced == LocalStore.CONFLICT) return ui.badge("Cần đối chiếu trên PC", AppUi.ERROR, AppUi.ERROR_SOFT);
+        if (synced == LocalStore.RECOUNT) return ui.badge("Cần kiểm lại tồn", AppUi.ERROR, AppUi.ERROR_SOFT);
         if (synced == 1) return ui.badge("Đã đồng bộ", AppUi.GREEN, AppUi.GREEN_SOFT);
         if (error != null) return ui.badge("Lỗi đồng bộ", AppUi.ERROR, AppUi.ERROR_SOFT);
         return ui.badge("Chờ đồng bộ", AppUi.WARNING, AppUi.WARNING_SOFT);
@@ -393,12 +429,14 @@ public class MainActivity extends Activity {
                     t.setTextColor(AppUi.ERROR);
                     c.addView(t);
                 }
-                if (row.synced == 0) {
+                if (row.synced == LocalStore.CONFLICT) review(c, false, row.id, row.serverCode);
+                if (row.synced == 0 || row.synced == LocalStore.RECOUNT) {
                     LinearLayout actions = new LinearLayout(this);
                     actions.setOrientation(LinearLayout.HORIZONTAL);
                     actions.setPadding(0, dp(12), 0, 0);
                     Button edit = button("Sửa");
                     edit.setOnClickListener(v -> {
+                        if (!canStartForm()) return;
                         Intent intent = new Intent(this, StocktakeActivity.class);
                         intent.putExtra("stocktake_id", row.id);
                         startActivity(intent);
@@ -443,24 +481,17 @@ public class MainActivity extends Activity {
 
         form.addView(text("Kết nối máy tính", 18, true));
         form.addView(spacer(8));
-        form.addView(ui.muted("Nhập địa chỉ hiển thị trên máy tính Ốc 11. " +
-                "Địa chỉ này chỉ được dùng khi bạn bấm Đồng bộ."));
-        form.addView(spacer(12));
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setHint("Ví dụ: http://192.168.1.50:8000");
-        input.setText(prefs.getString(KEY_API_URL, ""));
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        ui.field(form, "Địa chỉ máy tính", input);
+        form.addView(ui.muted("Mở OC11 trên PC → Cài đặt → Kết nối Android → Thêm điện thoại."));
+        Button scan = button("Quét lại mã PC");
 
-        ui.show(ui.dialog("Cài đặt")
+        form.addView(scan);
+
+        AlertDialog settingsDialog = ui.show(ui.dialog("Cài đặt")
                 .setView(ui.scroll(form))
                 .setNegativeButton("Hủy", null)
                 .setPositiveButton("Lưu", (d, w) -> {
                     boolean openLatestDay = layout.getSelectedItemPosition() == 0;
-                    String value = ApiClient.normalizeBaseUrl(input.getText().toString());
                     prefs.edit()
-                            .putString(KEY_API_URL, value)
                             .putBoolean(KEY_OPEN_LATEST_RECEIPT_DAY, openLatestDay)
                             .apply();
                     if (openLatestDay != wasOpen) {
@@ -469,6 +500,7 @@ public class MainActivity extends Activity {
                     }
                     refreshHome();
                 }));
+        scan.setOnClickListener(v -> { settingsDialog.dismiss(); scanPc(); });
     }
 
     private void confirmDelete(long id) {
@@ -482,100 +514,100 @@ public class MainActivity extends Activity {
         ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
     }
 
-    private void syncManually() {
-        String baseUrl = prefs.getString(KEY_API_URL, "").trim();
-        if (baseUrl.isEmpty()) {
-            Toast.makeText(this, "Hãy cấu hình địa chỉ máy tính trước.", Toast.LENGTH_LONG).show();
-            showSettings();
-            return;
+    private final Runnable watchSync = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (SyncRun.busy.get()) {
+                syncButton.setEnabled(false);
+                syncButton.setText("Đang đồng bộ…");
+                connectionText.setText(SyncRun.progress);
+                syncButton.postDelayed(this, 300);
+            } else refreshHome();
         }
+    };
 
-        syncButton.setEnabled(false);
-        syncButton.setText("Đang đồng bộ…");
+    @Override protected void onPause() {
+        syncButton.removeCallbacks(watchSync);
+        super.onPause();
+    }
 
-        io.execute(() -> {
-            int uploaded = 0;
-            int failed = 0;
-            int uploadedStocktakes = 0;
-            int failedStocktakes = 0;
-            String fatal = null;
-            try {
-                JSONObject health = ApiClient.getObject(baseUrl, "/api/health");
-                if (!"ok".equalsIgnoreCase(health.optString("status"))) {
-                    throw new Exception("API máy tính không sẵn sàng.");
-                }
+    @Override protected void onDestroy() {
+        syncButton.removeCallbacks(watchSync);
+        store.close();
+        super.onDestroy();
+    }
 
-                for (LocalStore.PendingReceipt row : store.listUnsynced()) {
-                    try {
-                        JSONObject response = ApiClient.postObject(
-                                baseUrl, "/api/purchase-receipts", new JSONObject(row.payload));
-                        store.markSynced(row.id, response.optString("receipt_code", null));
-                        uploaded++;
-                    } catch (Exception ex) {
-                        store.markError(row.id, ex.getMessage());
-                        failed++;
-                    }
-                }
+    private boolean canStartForm() {
+        if (!SyncRun.busy.get()) return true;
+        Toast.makeText(this, "Đang đồng bộ. Vui lòng chờ.", Toast.LENGTH_SHORT).show();
+        return false;
+    }
 
-                // Send purchases first. Counts based on stale stock must then
-                // conflict safely instead of silently overwriting purchases.
-                for (LocalStore.PendingStocktake row : store.listUnsyncedStocktakes()) {
-                    try {
-                        JSONObject response = ApiClient.postObject(
-                                baseUrl, "/api/inventory/adjustments/batch",
-                                new JSONObject(row.payload));
-                        store.markStocktakeSynced(
-                                row.id, response.optString("adjustment_code", null));
-                        uploadedStocktakes++;
-                    } catch (Exception ex) {
-                        store.markStocktakeError(row.id, ex.getMessage());
-                        failedStocktakes++;
-                    }
-                }
+    private void syncManually() {
+        if (SyncRun.busy.get()) return;
+        SharedPreferences pc = SyncRun.prefs(this);
+        if (!pc.contains("pin")) { scanPc(); return; }
+        SyncRun.start(this, null, pc.getBoolean("reload", false));
+        watchSync.run();
+    }
 
-                // Fetch the whole snapshot before changing any offline cache.
-                // Most importantly, latest purchase prices do NOT depend on
-                // availability of stock movement snapshots.
-                JSONArray latestSuppliers = ApiClient.getArray(baseUrl, "/api/suppliers");
-                JSONArray latestItems = ApiClient.getArray(baseUrl, "/api/items");
-                JSONArray latestFunds = ApiClient.getArray(baseUrl, "/api/fund-accounts");
-                JSONArray latestGroups = ApiClient.getArray(baseUrl, "/api/item-groups");
-                JSONArray latestStock = ApiClient.getArray(baseUrl, "/api/inventory/stock");
-                JSONArray latestPurchaseDefaults = ApiClient.getArray(
-                        baseUrl, "/api/items/purchase-defaults");
+    @SuppressWarnings("deprecation")
+    private void scanPc() {
+        if (SyncRun.busy.get()) return;
+        new com.google.zxing.integration.android.IntentIntegrator(this)
+                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                .setPrompt("Quét mã trên máy thu ngân").setBeepEnabled(false)
+                .setOrientationLocked(false).initiateScan();
+    }
 
-                String stamp = nowDisplay();
-                store.putCache("suppliers", latestSuppliers.toString(), stamp);
-                store.putCache("items", latestItems.toString(), stamp);
-                store.putCache("fund_accounts", latestFunds.toString(), stamp);
-                store.putCache("item_groups", latestGroups.toString(), stamp);
-                store.putCache("inventory", latestStock.toString(), stamp);
-                store.putCache("purchase_defaults", latestPurchaseDefaults.toString(), stamp);
-            } catch (Exception ex) {
-                fatal = ex.getMessage();
-            }
+    @Override @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        com.google.zxing.integration.android.IntentResult scan =
+                com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(request, result, data);
+        if (scan == null || scan.getContents() == null) return;
+        try {
+            JSONObject qr = new JSONObject(scan.getContents());
+            String pin = qr.getString("pin");
+            if (!pin.matches("[a-f0-9]{64}") || !pin.substring(0, 24).equals(qr.getString("pc"))
+                    || qr.getJSONArray("ips").length() == 0 || !qr.has("ticket")) throw new Exception();
+            String previous = SyncRun.prefs(this).getString("pin", "");
+            if (!previous.isEmpty() && !previous.equals(pin)) {
+                ui.show(ui.dialog("Khóa PC đã thay đổi")
+                        .setMessage("Đã dừng kết nối. Kiểm tra PC gốc và dữ liệu trước khi ghép lại.")
+                        .setNegativeButton("Đóng", null)
+                        .setPositiveButton("Ghép lại", (d,w) -> {
+                            if (store.pendingCount() + store.pendingStocktakeCount() > 0) {
+                                Toast.makeText(this, "Còn phiếu chờ. Hãy kết nối lại đúng máy cũ.", Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            confirmPc(qr, true);
+                        }));
+            } else confirmPc(qr, false);
+        } catch (Exception err) {
+            Toast.makeText(this, "Hãy quét mã do OC11 trên PC tạo.", Toast.LENGTH_LONG).show();
+        }
+    }
 
-            final int okCount = uploaded;
-            final int failCount = failed;
-            final int stockOkCount = uploadedStocktakes;
-            final int stockFailCount = failedStocktakes;
-            final String fatalMessage = fatal;
-            runOnUiThread(() -> {
-                syncButton.setEnabled(true);
-                syncButton.setText("Đồng bộ với máy tính");
-                refreshHome();
-                if (fatalMessage != null) {
-                    Toast.makeText(this, "Không đồng bộ được: " + fatalMessage, Toast.LENGTH_LONG).show();
-                } else {
-                    String msg = "Đồng bộ: " + okCount + " phiếu nhập, " +
-                            stockOkCount + " phiếu kiểm";
-                    if (failCount + stockFailCount > 0) {
-                        msg += ", lỗi " + (failCount + stockFailCount);
-                    }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-                }
-            });
-        });
+    private void confirmPc(JSONObject qr, boolean changed) {
+        ui.show(ui.dialog("Xác nhận máy thu ngân")
+                .setMessage(qr.optString("name") + " · " + qr.optString("pc").substring(0, 8)
+                        + "\nChỉ tải danh mục sau khi PC duyệt. Phiếu sẽ được gửi khi bấm Đồng bộ."
+                        + (changed ? "\nXác nhận đây là đúng máy thu ngân đã thay khóa." : ""))
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Ghép máy", (d,w) -> {
+                    SyncRun.start(this, qr, true);
+                    watchSync.run();
+                }));
+    }
+
+    private void showHistory() {
+        String log = SyncRun.prefs(this).getString("history", "Chưa có lượt đồng bộ.");
+        ui.show(ui.dialog("20 lượt gần nhất").setMessage(log).setNegativeButton("Đóng", null)
+                .setPositiveButton("Sao chép chi tiết", (d,w) -> {
+                    android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OC11", log));
+                }));
     }
 
     private void showReceiptForm(LocalStore.PendingReceipt editing) {
