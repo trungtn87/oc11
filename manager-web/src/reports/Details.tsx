@@ -1,3 +1,4 @@
+import ReceiptImageButton from "../ReceiptImageButton";
 import { useEffect, useState, type ReactNode } from "react";
 import { Alert, Button, Drawer, Spin } from "antd";
 import { getInventoryItemHistory, getPurchaseReceipt, getSaleOrder, request } from "../api";
@@ -175,6 +176,7 @@ export default function Details({ target, period, onOpen, onClose, back }: Props
                     : (sale.actual_received_amount ?? sale.total_amount),
                 )}
               />
+              <ReceiptImageButton order={sale} />
               {entries}
             </>
           ),

@@ -855,6 +855,7 @@ export type SaleOrderItem = {
 };
 
 export type SaleOrder = {
+  receipt_image_saved?: boolean | null;
   id: number;
   order_code: string;
   order_time: string;

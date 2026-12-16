@@ -174,7 +174,7 @@ def _table_money(value: int | float) -> str:
     return f"{round(value):,}".replace(",", ".")
 
 
-def _group_cashier_items(items: list[dict]) -> list[dict]:
+def group_cashier_items(items: list[dict]) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for item in items:
         extras = tuple(sorted(
@@ -207,7 +207,7 @@ def render_money_template(order: dict, items: list[dict],
     # The web preview understands the same markers, so print/preview stay aligned.
     lines.append("__OC11_TABLE_START__")
     goods_total = 0
-    for number, item in enumerate(_group_cashier_items(items), 1):
+    for number, item in enumerate(group_cashier_items(items), 1):
         name = _table_cell(item["name"])
         option = _table_cell(item.get("option"))
         if tpl.show_options and option and option.casefold() not in name.casefold():

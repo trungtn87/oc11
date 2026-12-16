@@ -14,7 +14,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Kho | Tồn kho thực tế, lịch sử biến động, điều chỉnh/kiểm kho theo nhiều mặt hàng, kho tiêu thụ. |
 | Thực đơn & Cost | Nhóm thực đơn, món ăn, nguyên liệu, kiểu chế biến, định lượng/công thức và cảnh báo cost. |
 | Bán hàng | POS, đơn bán hàng, khách hàng, khu vực/bàn, phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |
-| In ấn POS | Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, tùy chọn QR chuyển khoản trên phiếu tạm tính, cấu hình máy in Windows và mẫu in. |
+| In ấn POS | [Tự lưu và sao chép ảnh phiếu thanh toán](docs/features/receipt-image.md). Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, tùy chọn QR chuyển khoản trên phiếu tạm tính, cấu hình máy in Windows và mẫu in. |
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
 | Hóa đơn điện tử | **Tạm dừng.** Ẩn lựa chọn HĐĐT trên POS, menu HĐĐT và cấu hình MISA; backend chặn tạo yêu cầu mới. Bản nháp, lịch sử và cấu hình đã lưu được giữ nguyên. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |

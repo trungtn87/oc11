@@ -1,0 +1,65 @@
+.pos-topbar .pos-receipt-button {
+  align-self: center;
+  color: #fff;
+  font-weight: 600;
+  height: 38px;
+  border: 1px solid #ffffff66;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.pos-topbar .pos-receipt-button:hover {
+  background: #ffffff24 !important;
+  color: #fff !important;
+}
+.oc11-receipt-preview .receipt-image-scroll {
+  max-height: min(64vh, calc(100dvh - 222px));
+  overflow-y: auto;
+  background: white;
+  border: 1px solid #d7e1ea;
+  border-radius: 8px;
+}
+.receipt-image-scroll img {
+  display: block;
+  width: 100%;
+}
+.receipt-image-note {
+  margin-top: 9px;
+  color: #53677b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.receipt-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.oc11-receipt-preview .receipt-share-actions .ant-btn {
+  margin: 0;
+}
+.receipt-image-loading {
+  text-align: center;
+  padding: 40px;
+}
+@media (max-width: 690px) {
+  .pos-topbar .pos-receipt-button {
+    padding: 0;
+    width: 36px;
+    flex-shrink: 0;
+  }
+  .pos-receipt-button > span:not(.ant-btn-icon) {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .pos-topbar:has(.pos-receipt-button) > .pos-home {
+    display: none;
+  }
+  .oc11-receipt-preview .ant-modal-content {
+    padding: 15px 12px;
+  }
+  .oc11-receipt-preview .receipt-share-actions .ant-btn {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+}
