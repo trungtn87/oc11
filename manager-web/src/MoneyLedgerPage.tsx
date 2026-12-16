@@ -55,6 +55,7 @@ type LedgerRow = {
 type VoucherDirection = "IN" | "OUT";
 
 type VoucherForm = {
+  shipping_fund_account_id?: number;
   account_type: FundAccountType;
   fund_account_id: number;
   transaction_type: FundTransactionType;
@@ -176,10 +177,14 @@ function MoneyLedgerPage({
   const [voucherSaving, setVoucherSaving] = useState(false);
   const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
   const [quickCategorySaving, setQuickCategorySaving] = useState(false);
-  const [voucherSource, setVoucherSource] = useState<{
-    source_type?: string | null;
-    source_id?: string | null;
-  } | null>(null);
+  const [voucherSource, setVoucherSource] = useState<VoucherPrefill | null>(null);
+  const debt = voucherSource?.source_type === "PURCHASE_RECEIPT" ? voucherSource : null;
+  const shippingFee = debt?.shipping_fee ?? 0;
+  const shippingOnly = shippingFee > 0 && shippingFee === debt?.amount;
+  const paymentAccounts = allAccounts.filter((account) => account.is_active).map((account) => ({
+    value: account.id,
+    label: `${account.type === "CASH" ? "Tiền mặt" : "Tiền gửi"} · ${account.name} — ${formatMoney(account.current_balance)} đ`
+  }));
   const [form] = Form.useForm<VoucherForm>();
   const [quickCategoryForm] = Form.useForm<QuickCategoryForm>();
   const transactionType = Form.useWatch("transaction_type", form);
@@ -268,11 +273,12 @@ function MoneyLedgerPage({
   }, [accountType, active]);
 
   useEffect(() => {
-    if (!initialVoucher || allAccounts.length === 0 || categories.length === 0) {
+    if (!active || !initialVoucher || allAccounts.length === 0 || categories.length === 0) {
       return;
     }
 
-    const firstAccount = preferredAccount(allAccounts, accountType);
+    const firstAccount = preferredAccount(allAccounts, accountType) ?? allAccounts.find((account) => account.is_active);
+    const shippingAccount = preferredAccount(allAccounts, "CASH") ?? firstAccount;
     const category = categories.find(
       (item) =>
         item.is_active &&
@@ -282,14 +288,12 @@ function MoneyLedgerPage({
     );
 
     setVoucherDirection(initialVoucher.direction);
-    setVoucherSource({
-      source_type: initialVoucher.source_type ?? null,
-      source_id: initialVoucher.source_id ?? null
-    });
+    setVoucherSource(initialVoucher);
     form.resetFields();
     form.setFieldsValue({
-      account_type: accountType,
-      fund_account_id: firstAccount?.id,
+      account_type: firstAccount?.type ?? accountType,
+      fund_account_id: initialVoucher.shipping_fee === initialVoucher.amount ? shippingAccount?.id : firstAccount?.id,
+      shipping_fund_account_id: initialVoucher.shipping_fee ? shippingAccount?.id : undefined,
       transaction_type: "NORMAL",
       transaction_time: toLocalDateTimeInput(new Date()),
       category_id: category?.id,
@@ -299,7 +303,7 @@ function MoneyLedgerPage({
     });
     setVoucherOpen(true);
     onInitialVoucherConsumed?.();
-  }, [initialVoucher, allAccounts, categories, accountType]);
+  }, [initialVoucher, allAccounts, categories, accountType, active]);
 
   const voucherAccounts = allAccounts.filter(
     (account) =>
@@ -401,7 +405,9 @@ function MoneyLedgerPage({
       }
 
       const payload: FundTransactionCreateInput = {
-        account_type: values.account_type,
+        account_type: selectedVoucherAccount?.type ?? values.account_type,
+        expected_shipping_fee: debt?.shipping_fee,
+        shipping_fund_account_id: shippingFee > 0 && !shippingOnly ? values.shipping_fund_account_id : undefined,
         fund_account_id: values.fund_account_id,
         direction: voucherDirection,
         transaction_type: values.transaction_type,
@@ -696,45 +702,68 @@ function MoneyLedgerPage({
         width={650}
         title={editingVoucher
           ? `Sửa ${voucherDirection === "IN" ? "phiếu thu" : "phiếu chi"} ${editingVoucher.reference_code || ""}`
-          : voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
-        okText="Lưu phiếu"
+          : debt ? "Trả nợ phiếu nhập" : voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
+        okText={debt ? "Xác nhận thanh toán" : "Lưu phiếu"}
         cancelText="Hủy"
         confirmLoading={voucherSaving}
         onCancel={closeVoucher}
         onOk={() => void saveVoucher()}
       >
         <Form<VoucherForm> name={`ledger-${accountType}`} form={form} layout="vertical">
-          <div className="supplier-form-grid">
-            <Form.Item
-              label="Loại tiền"
-              name="account_type"
-              rules={[{ required: true, message: "Chọn loại tiền." }]}
-            >
-              <Select
-                onChange={changeAccountType}
-                options={[
-                  { value: "CASH", label: "Tiền mặt" },
-                  { value: "BANK", label: "Tiền gửi" }
-                ]}
-              />
-            </Form.Item>
+          {debt ? (
+            <>
+              <Form.Item
+                label={shippingOnly
+                  ? `Phí vận chuyển · ${formatMoney(shippingFee)} đ`
+                  : `Tiền hàng · ${formatMoney(debt.amount - shippingFee)} đ`}
+                name="fund_account_id"
+                rules={[{ required: true, message: "Chọn quỹ thanh toán." }]}
+              >
+                <Select showSearch optionFilterProp="label" placeholder="Chọn quỹ thanh toán" options={paymentAccounts} />
+              </Form.Item>
+              {shippingFee > 0 && !shippingOnly && (
+                <Form.Item
+                  label={`Phí vận chuyển · ${formatMoney(shippingFee)} đ`}
+                  name="shipping_fund_account_id"
+                  rules={[{ required: true, message: "Chọn quỹ trả phí vận chuyển." }]}
+                >
+                  <Select showSearch optionFilterProp="label" placeholder="Chọn quỹ trả phí vận chuyển" options={paymentAccounts} />
+                </Form.Item>
+              )}
+            </>
+          ) : (
+            <div className="supplier-form-grid">
+              <Form.Item
+                label="Loại tiền"
+                name="account_type"
+                rules={[{ required: true, message: "Chọn loại tiền." }]}
+              >
+                <Select
+                  onChange={changeAccountType}
+                  options={[
+                    { value: "CASH", label: "Tiền mặt" },
+                    { value: "BANK", label: "Tiền gửi" }
+                  ]}
+                />
+              </Form.Item>
 
-            <Form.Item
-              label="Quỹ / tài khoản"
-              name="fund_account_id"
-              rules={[{ required: true, message: "Chọn quỹ / tài khoản." }]}
-            >
-              <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="Chọn quỹ / tài khoản"
-                options={voucherAccounts.map((account) => ({
-                  value: account.id,
-                  label: `${account.name} — ${formatMoney(account.current_balance)} đ`
-                }))}
-              />
-            </Form.Item>
-          </div>
+              <Form.Item
+                label="Quỹ / tài khoản"
+                name="fund_account_id"
+                rules={[{ required: true, message: "Chọn quỹ / tài khoản." }]}
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="Chọn quỹ / tài khoản"
+                  options={voucherAccounts.map((account) => ({
+                    value: account.id,
+                    label: `${account.name} — ${formatMoney(account.current_balance)} đ`
+                  }))}
+                />
+              </Form.Item>
+            </div>
+          )}
 
           <div className="supplier-form-grid">
             <Form.Item
@@ -750,7 +779,7 @@ function MoneyLedgerPage({
               name="transaction_type"
               rules={[{ required: true, message: "Chọn loại giao dịch." }]}
             >
-              <Select disabled={!!editingVoucher} options={transactionTypeOptions} />
+              <Select disabled={!!editingVoucher || !!debt} options={transactionTypeOptions} />
             </Form.Item>
           </div>
 
@@ -864,12 +893,14 @@ function MoneyLedgerPage({
               label={
                 transactionType === "OPENING_BALANCE"
                   ? "Số dư đầu kỳ"
-                  : "Số tiền"
+                  : debt ? "Tổng thanh toán" : "Số tiền"
               }
               name="amount"
               rules={[{ required: true, message: "Nhập số tiền." }]}
             >
               <InputNumber<number>
+                readOnly={!!debt}
+                controls={!debt}
                 min={1}
                 precision={0}
                 style={{ width: "100%" }}
