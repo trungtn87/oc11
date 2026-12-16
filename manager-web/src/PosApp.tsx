@@ -63,6 +63,7 @@ import PosQuickActions from "./PosQuickActions";
 import PosAttendance from "./PosAttendance";
 import type { PosQuickAction } from "./PosQuickActions";
 import { EINVOICE_ENABLED } from "./features";
+import ReceiptImageButton from "./ReceiptImageButton";
 import PaymentQrPanel from "./PaymentQrPanel";
 
 type PosView = "DASHBOARD" | "MAP" | "ORDERS" | "SALE" | "CHECKOUT";
@@ -178,6 +179,7 @@ export default function PosApp() {
   const [estimateWithQr, setEstimateWithQr] = useState(false);
   const [estimateFundAccountId, setEstimateFundAccountId] = useState<number>();
   const [qrPrinting, setQrPrinting] = useState(false);
+  const [lastReceipt, setLastReceipt] = useState<SaleOrder | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "METHOD" | "CONFIRM">("CHOICE");
   const [requestInvoice, setRequestInvoice] = useState(false);
@@ -668,9 +670,9 @@ export default function PosApp() {
       failure = error instanceof Error ? error.message : "Lỗi in phiếu thanh toán.";
     }
     // Never attempt payment again when only the printer failed.
-    Modal.confirm({
+    navigationModal.confirm({
       title: "Đơn đã thanh toán, nhưng in phiếu chưa thành công",
-      content: failure,
+      content: <>{failure}<p>Chọn Để sau rồi mở Ảnh hóa đơn để gửi cho khách.</p></>,
       okText: "Thử in lại",
       cancelText: "Để sau",
       onOk: () => tryPrintPaidReceipt(orderId)
@@ -960,6 +962,11 @@ export default function PosApp() {
         request_einvoice: shouldRequestInvoice
       });
       setPaymentOpen(false);
+      if (paid.settlement_status === "PAID") {
+        setLastReceipt(paid);
+        if (paid.receipt_image_saved === false)
+          messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Chọn Ảnh hóa đơn để tải lại.", 7);
+      }
       if (paid.table_id !== null) kitchenNoteDrafts.current.delete(paid.table_id);
       setKitchenNote("");
       setTableActions(null);
@@ -1042,6 +1049,7 @@ export default function PosApp() {
           </button>
         </nav>
         <div className="pos-topbar-spacer" />
+        <ReceiptImageButton order={lastReceipt} latest pos />
         <div
           className="pos-menu-wrap"
           onClick={(event) => event.stopPropagation()}

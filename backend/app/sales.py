@@ -5,8 +5,10 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from . import receipt_image
 from .backup import backup_database
 from .consumption import record_sale_consumption
 from .database import connect
@@ -84,6 +86,7 @@ class SaleOrderItemOutput(BaseModel):
 
 
 class SaleOrderOutput(BaseModel):
+    receipt_image_saved: bool | None = None
     id: int
     order_code: str
     order_time: str
@@ -1131,6 +1134,7 @@ def list_orders(
 @router.get("/orders/{order_id}", response_model=SaleOrderOutput)
 def get_order(order_id: int) -> SaleOrderOutput:
     with connect() as connection:
+        connection.execute("BEGIN")
         row = select_order(connection, order_id)
         if row is None:
             raise HTTPException(
@@ -1138,6 +1142,21 @@ def get_order(order_id: int) -> SaleOrderOutput:
                 detail="Không tìm thấy đơn bán.",
             )
         return order_to_output(connection, row)
+
+
+@router.get("/orders/{order_id}/receipt.png", response_class=Response)
+def download_receipt(order_id: int) -> Response:
+    order = get_order(order_id)
+    if not receipt_image.paid(order):
+        raise HTTPException(409, "Chỉ xuất ảnh cho đơn đã thu tiền và chưa hủy.")
+    try:
+        data = receipt_image.render(order)
+    except Exception as exc:
+        raise HTTPException(500, "Không tạo được ảnh hóa đơn. Hãy thử lại.") from exc
+    return Response(data, media_type="image/png", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f'inline; filename="{receipt_image.filename(order)}"',
+    })
 
 
 @router.post(
@@ -1421,6 +1440,8 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         assert row is not None
         output = order_to_output(connection, row)
 
+    if receipt_image.paid(output) or old_fund_account_id is not None:
+        output.receipt_image_saved = receipt_image.sync_archive(output)
     backup_database(reason="sale-order-updated")
     return output
 
@@ -1530,6 +1551,8 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         assert row is not None
         output = order_to_output(connection, row)
 
+    if method != "DEBT":
+        output.receipt_image_saved = receipt_image.sync_archive(output)
     backup_database(reason="sale-order-paid" if method != "DEBT" else "sale-order-debt")
     return output
 
@@ -1593,6 +1616,8 @@ def void_order(
         assert row is not None
         output = order_to_output(connection, row)
 
+    if order["status"] == "PAID" and order["settlement_status"] == "PAID":
+        output.receipt_image_saved = receipt_image.sync_archive(output)
     backup_database(reason="sale-order-voided")
     return output
 

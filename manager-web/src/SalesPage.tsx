@@ -13,6 +13,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import ReceiptImageButton from "./ReceiptImageButton";
 import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
 
 import {
@@ -180,6 +181,7 @@ export function SalesPosPage({
   const [surchargeName, setSurchargeName] = useState("");
   const [surchargeAmount, setSurchargeAmount] = useState<number>(0);
   const [surchargePresetId, setSurchargePresetId] = useState<number>();
+  const [lastReceipt, setLastReceipt] = useState<SaleOrder | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadedEditOrderId, setLoadedEditOrderId] = useState<number | null>(null);
@@ -659,6 +661,8 @@ export function SalesPosPage({
     try {
       if (editingOrder) {
         const updated = await updateSaleOrder(editingOrder.id, orderPayload);
+        if (updated.receipt_image_saved === false)
+          messageApi.warning("Đã sửa đơn nhưng chưa cập nhật được ảnh trong thư mục hóa đơn.", 7);
         messageApi.success(
           updated.status === "OPEN"
             ? `Đã lưu ${updated.order_code} chờ thanh toán.`
@@ -678,6 +682,9 @@ export function SalesPosPage({
           expected_total_amount: created.total_amount,
           actual_received_amount: Math.round(actualReceived)
         });
+        setLastReceipt(paid);
+        if (paid.receipt_image_saved === false)
+          messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Chọn Ảnh hóa đơn để tải lại.", 7);
         messageApi.success(`Đã thanh toán ${paid.order_code}. Kho chỉ trừ một lần.`);
       } else if (target === "DEBT") {
         const debt = await paySaleOrder(created.id, {
@@ -733,9 +740,10 @@ export function SalesPosPage({
               : "Lưu chờ thanh toán, ghi nợ có khách hàng, hoặc thanh toán ngay. Tất cả cùng hệ thống đơn bán và kho."}
           </Text>
         </div>
-        {onOpenOrders && (
-          <Button onClick={onOpenOrders}>Đơn bán hàng</Button>
-        )}
+        <Space wrap>
+          <ReceiptImageButton order={lastReceipt} latest />
+          {onOpenOrders && <Button onClick={onOpenOrders}>Đơn bán hàng</Button>}
+        </Space>
       </div>
 
       <div className="sales-pos-layout">
@@ -1368,6 +1376,8 @@ export function SalesOrdersPage({
         fund_account_id: paymentFundAccountId,
         actual_received_amount: Math.round(paymentAmount)
       });
+      if (paid.receipt_image_saved === false)
+        messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Mở đơn để tải ảnh hóa đơn.", 7);
       if (selected?.id === paid.id) {
         setSelected(paid);
       }
@@ -1402,6 +1412,8 @@ export function SalesOrdersPage({
         try {
           const updated = await voidSaleOrder(order.id);
           setSelected(updated);
+          if (updated.receipt_image_saved === false)
+            messageApi.warning("Đơn đã hủy. Kiểm tra và bỏ ảnh cũ trong thư mục hóa đơn.", 7);
           await load();
           messageApi.success(
             order.status === "PAID" && order.settlement_status === "PAID"
@@ -1667,6 +1679,7 @@ export function SalesOrdersPage({
                 loading={voiding} onClick={() => confirmDelete(selected)}>Xóa đơn</Button>}
               <Space wrap className="manager-order-main-actions">
                 <Button onClick={() => setSelected(null)}>Đóng</Button>
+                <ReceiptImageButton order={selected} />
                 {selected.status !== "VOID" && <Button disabled={!selected.can_edit}
                   onClick={() => onEditOrder?.(selected)}>Sửa</Button>}
                 {(selected.status === "OPEN" ||

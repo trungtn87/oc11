@@ -178,3 +178,25 @@ test("reload picks up a changed invoice; only explicit confirmation records rece
     actual_received_amount: 179000, expected_total_amount: 181000,
   });
 });
+
+test("a failed print still allows a PNG download without another payment", async ({ page }) => {
+  const state = await mockPos(page);
+  state.failPrint = true;
+  await page.route("**/api/sales/orders/1/receipt.png", async route => {
+    const data = await page.evaluate(() => document.createElement("canvas").toDataURL("image/png"));
+    await route.fulfill({ contentType: "image/png", body: Buffer.from(data.split(",")[1], "base64") });
+  });
+  await openCheckout(page);
+  await page.locator(".pos-checkout-actions").getByRole("button", { name: "Thanh toán", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Thanh toán · BH000001" });
+  await dialog.getByRole("button", { name: /Chuyển khoản/ }).click();
+  await dialog.getByRole("button", { name: "Xác nhận đã nhận tiền" }).click();
+  await page.getByRole("button", { name: "Để sau" }).click();
+  await page.getByRole("button", { name: "Ảnh hóa đơn BH000001" }).click();
+  await expect(page.getByAltText("Phiếu thanh toán BH000001")).toBeVisible();
+  const result = page.waitForEvent("download");
+  await page.getByText("Tải ảnh PNG", { exact: true }).click();
+  expect((await result).suggestedFilename()).toBe("OC11-BH000001.png");
+  expect(state.payments).toHaveLength(1);
+  expect(state.prints).toHaveLength(1);
+});
