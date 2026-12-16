@@ -682,6 +682,23 @@
   .rp-overview {
     grid-template-columns: repeat(3, 1fr);
   }
+  .rp-overview .rp-pair {
+    padding: 5px 0;
+    font-size: 13px;
+  }
+  .rp-closing small {
+    display: inline;
+    font-size: 11px;
+    margin-left: 6px;
+  }
+  .rp-closing .rp-hint,
+  .rp-closing .rp-save {
+    margin: 5px 0;
+  }
+  .rp-closing .rp-onlyprint {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
   .rp table {
     white-space: normal;
   }
