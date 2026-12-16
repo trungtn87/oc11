@@ -96,7 +96,9 @@ Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghi
 
 ## 4. Android — Nhập hàng và kiểm kho offline
 
-Workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml) tạo artifact **OC11-NhapHang-APK** để thử nghiệm. Để tạo **OC11-NhapHang-APK-Release** đã ký, mở **Run workflow** và giữ lựa chọn `release` được bật mặc định. GitHub Actions cần bốn secrets `OC11_ANDROID_KEYSTORE_BASE64`, `OC11_ANDROID_KEYSTORE_PASSWORD`, `OC11_ANDROID_KEY_ALIAS` và `OC11_ANDROID_KEY_PASSWORD`. Giữ nguyên khóa ký để các bản release sau cài đè và giữ dữ liệu offline. Khi chuyển từ bản debug có chữ ký khác, đồng bộ phiếu còn trên máy trước khi gỡ bản cũ.
+**Cài đè bản Release** bằng `app-release.apk` trong **OC11-NhapHang-APK-Release**. Workflow [Build Android APK](https://github.com/trungtn87/oc11/actions/workflows/android-apk.yml) tạo bản này khi có thay đổi liên quan trên `main` hoặc khi chạy thủ công với `release` được bật. Trước khi tải lên, workflow đối chiếu chứng thư ký của bản 1.0.10. Trên PR, **OC11-NhapHang-APK** là bản debug dành cho máy thử.
+
+GitHub Actions cần bốn secrets `OC11_ANDROID_KEYSTORE_BASE64`, `OC11_ANDROID_KEYSTORE_PASSWORD`, `OC11_ANDROID_KEY_ALIAS` và `OC11_ANDROID_KEY_PASSWORD`. Giữ nguyên khóa ký để các bản release sau cài đè và giữ dữ liệu offline. Khi chuyển từ bản debug có chữ ký khác, đồng bộ phiếu còn trên máy trước khi gỡ bản cũ.
 
 1. Cập nhật PC trước, giữ nguyên thư mục `data/`. Kết nối hai máy với mạng nội bộ của quán.
 2. Trên PC mở **Cài đặt → Kết nối Android → Thêm điện thoại**.

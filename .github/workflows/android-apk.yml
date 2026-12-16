@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   build-apk:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.release }}
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release)
     runs-on: ubuntu-latest
 
     steps:
@@ -58,7 +58,9 @@ jobs:
           retention-days: 30
 
   build-signed-release:
-    if: github.event_name == 'workflow_dispatch' && inputs.release
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +94,14 @@ jobs:
           gradle :app:assembleRelease --stacktrace
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           test -n "$signer"
-          "$signer" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          # Public certificate digest of the 1.0.10 release (run 49341581451).
+          # Reject a changed signer before publishing an incompatible upgrade.
+          "$signer" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee "$RUNNER_TEMP/oc11-cert.txt"
+          actual="$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/oc11-cert.txt" | sort -u)"
+          if [[ "$actual" != "bb42612414e578fc8ed126daa595a22b7dac146ad2a5c135d1e4faf6b6729066" ]]; then
+            echo "::error::The release signing certificate differs from OC11 1.0.10."
+            exit 1
+          fi
 
       - name: Upload signed release APK
         uses: actions/upload-artifact@v4

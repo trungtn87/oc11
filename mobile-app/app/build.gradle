@@ -12,8 +12,8 @@ android {
         applicationId "com.oc11.purchase"
         minSdk 24
         targetSdk 35
-        versionCode 12
-        versionName "1.1.0"
+        versionCode 13
+        versionName "1.1.1"
     }
 
     signingConfigs {
@@ -43,6 +43,8 @@ android {
 }
 
 dependencies {
+    // CaptureManager calls ContextCompat and ActivityCompat at runtime for camera permission.
+    implementation "androidx.core:core:1.15.0"
     implementation "com.journeyapps:zxing-android-embedded:4.3.0"
     implementation "com.google.zxing:core:3.5.3"
 }

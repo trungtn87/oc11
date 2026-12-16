@@ -313,6 +313,20 @@ def header_is_reachable():
     assert not overlap, "Home title overlaps the connection button"
 
 
+def scanner_flow():
+    # Go through the actual home button and the library Activity. A successful
+    # compilation alone does not guarantee its permission helpers exist in DEX.
+    before = payloads("receipts")
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    tap("Quét mã PC", cls="Button", scroll=True)
+    find("Quét mã trên máy thu ngân")
+    snapshot("01c-qr-camera")
+    assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-b", "crash"), "Camera crashed"
+    shell("input keyevent 4")
+    find("Quét mã PC", cls="Button", scroll=True)
+    assert before == payloads("receipts"), "Opening the scanner changed the queue"
+
+
 def receipt_layout_preferences():
     def choose_layout(label):
         tap("Cài đặt", cls="Button", scroll=True)
@@ -584,9 +598,17 @@ def main():
         shell("settings put secure show_ime_with_hard_keyboard 1")
         shell("input keyevent 82")
         adb("logcat", "-c")
+        adb("logcat", "-b", "crash", "-c")
         seed()
         launch()
         header_is_reachable()
+        # Reinstall the same signed APK over a populated database, without clearing it.
+        queued = payloads("receipts")
+        assert any(row[2] == 0 for row in queued), "No pending receipt in upgrade fixture"
+        adb("install", "-r", str(args.apk), timeout=90)
+        launch()
+        assert payloads("receipts") == queued, "Reinstall changed offline receipts"
+        print("Reinstall with matching signature preserved pending receipts", flush=True)
         snapshot("01-home-360dp")
         failures = {}
         scenario_results = {}
@@ -619,6 +641,7 @@ def main():
                     except Exception:
                         (OUTPUT / f"{name}-{suffix}-error.txt").write_text(traceback.format_exc())
 
+        run_scenario("qr-camera", scanner_flow)
         run_scenario("receipt-layout", receipt_layout_preferences)
         run_scenario("daily-receipt-history", daily_receipt_history)
         run_scenario("receipt", receipt_flow)
