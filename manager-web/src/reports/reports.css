@@ -623,6 +623,26 @@
     gap: 8px;
     print-color-adjust: exact;
   }
+  .rp .rp-plot svg {
+    max-height: 168px;
+  }
+  .rp .rp-plot aside {
+    display: none;
+  }
+  .rp .rp-tablebar,
+  .rp .rp-foot,
+  .rp .rp-caption {
+    padding: 3px 8px;
+  }
+  .rp .rp-foot {
+    break-before: avoid;
+  }
+  .rp .rp-tabs button {
+    padding: 2px;
+  }
+  .rp .rp-breakdown button {
+    padding-block: 2px;
+  }
   .rp .rp-onlyprint {
     display: block;
   }

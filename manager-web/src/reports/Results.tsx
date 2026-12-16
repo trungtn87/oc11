@@ -204,6 +204,16 @@ export default function Results({
             </button>
           ))}
         </div>
+        <span className="rp-onlyprint">
+          {[
+            search,
+            filters.status,
+            filters.group,
+            data?.options.find((o) => o.id && String(o.id) === filters.fund)?.name,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
         <div className="rp-filters">
           <Input
             allowClear
@@ -249,7 +259,7 @@ export default function Results({
       </div>
       {(caption || view === "operating" || filters.active_only) && (
         <div className="rp-caption">
-          {caption || "Chi phí đang tính vào lãi"}{" "}
+          {caption || (filters.active_only ? "Chỉ hàng hóa đang hoạt động" : "Chi phí đang tính vào lãi")}{" "}
           <Button size="small" type="link" onClick={() => onSelect({ view: views[0] })}>
             Bỏ lọc
           </Button>

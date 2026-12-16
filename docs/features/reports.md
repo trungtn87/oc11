@@ -27,3 +27,5 @@ Trong **Lợi nhuận → Loại chi vận hành**, kiểm tra các loại chi �
 ## Kiểm thử
 
 Chạy `python -m pytest backend/tests/test_reports.py` từ thư mục dự án. Bộ kiểm thử dùng SQLite tạm, đối chiếu Dashboard, nợ khác ngày, chi gộp và chi tách, tồn lịch sử, thiếu giá vốn, lọc bảng, lưu đồng thời và lịch sử chốt. Chạy `npm run build` trong `manager-web` trước khi đóng gói.
+
+Để kiểm tra giao diện sau khi build, cài thêm Playwright cho Python và Chromium bằng `python -m pip install playwright` rồi `python -m playwright install chromium`. Từ thư mục gốc chạy `python -m backend.scripts.check_reports_ui`. Lệnh dùng cơ sở dữ liệu tạm và cổng cục bộ riêng. Có thể đặt `OC11_TEST_CHROMIUM` trỏ tới tệp chạy Chromium có sẵn.
