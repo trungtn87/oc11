@@ -19,6 +19,7 @@ export const pageTitles = {
   "money-ledgers": "Sổ tiền mặt - Sổ tiền gửi",
   "fund-vouchers": "Sổ thu chi",
   "cash-categories": "Loại thu/chi",
+  "report-closing": "Chốt ngày",
   "report-revenue": "Báo cáo doanh thu",
   "report-stock": "Báo cáo tồn kho",
   "report-purchases": "Báo cáo nhập hàng",

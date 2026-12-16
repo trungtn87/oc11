@@ -19,7 +19,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Hóa đơn điện tử | **Tạm dừng.** Ẩn lựa chọn HĐĐT trên POS, menu HĐĐT và cấu hình MISA; backend chặn tạo yêu cầu mới. Bản nháp, lịch sử và cấu hình đã lưu được giữ nguyên. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
 | Cài đặt | Khu vực/bàn, sao lưu; các cấu hình in được cung cấp trong giao diện quản lý/POS. Cấu hình HĐĐT tạm ẩn. |
-| Báo cáo chuyên sâu | Menu doanh thu, tồn kho, nhập hàng, thu chi, lợi nhuận hiện vẫn là trang placeholder; không nhầm với Dashboard đã lấy dữ liệu thật. |
+| [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
 ### Giới hạn cần giữ khi phát hành
 

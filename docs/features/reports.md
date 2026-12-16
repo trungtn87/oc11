@@ -1,0 +1,31 @@
+# Báo cáo trong Ốc 11 Manager
+
+Mở **OC11.exe**, vào [web quản lý tại quán](http://127.0.0.1:8000/) rồi chọn **Báo cáo** ở thanh bên. Dữ liệu lấy từ SQLite của máy chạy OC11. Trước khi nâng cấp, đóng OC11 và sao lưu cả thư mục `data`. Giữ nguyên thư mục này khi cập nhật hai tệp chạy Windows.
+
+## Chốt ngày
+
+1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Xem cảnh báo đơn đang mở. Chỉ đơn đã chốt mới vào doanh thu. Gửi hết phiếu từ điện thoại nếu có.
+2. Đối chiếu doanh thu theo ngày bán với tiền thực vào quỹ. Khoản thu nợ cũ đã nằm trong tiền bán thu trong ngày. Tương tự, tiền thực chi có thể là thanh toán cho phiếu nhập ngày trước.
+3. Đếm từng quỹ tiền mặt đang dùng, nhập cả số 0 nếu quỹ trống. Các tài khoản ngân hàng có thể để trống nếu chưa đối chiếu. Số cuối ngày bằng đầu ngày cộng thu, trừ chi, cộng chuyển ròng và các bút toán đầu kỳ hoặc cân đối trong ngày. Số lệch bằng thực tế trừ cuối ngày.
+4. Xem **Sổ thu chi trong ngày** để tìm chứng từ. Khi có lệch, ghi lý do trước khi lưu. Chọn **Lưu chốt ngày** rồi xác nhận. Lưu chỉ thêm một biên bản, không điều chỉnh số dư, tạo phiếu hoặc khóa giao dịch.
+5. Mở **Lịch sử chốt** để đối chiếu các bản đã lưu. Nếu số tổng hợp thay đổi, tải lại, kiểm đếm lại và lưu bản mới. Các khoản nợ của đơn hoặc phiếu trong ngày được tính theo tình trạng lúc xem, nên việc thu hoặc trả nợ muộn cũng có thể làm thay đổi bản đối chiếu.
+
+## Xem báo cáo theo kỳ
+
+Mặc định xem bảy ngày đến hôm nay. Chọn nhanh hoặc kéo khoảng ngày, tối đa 366 ngày. Kỳ trước dài bằng kỳ hiện tại và kết thúc vào ngày liền trước. Chọn thẻ số liệu để xem cách tính. Chọn điểm biểu đồ hoặc nhóm cơ cấu để xem chi tiết. Lọc bảng không làm đổi tổng kỳ. CSV lấy tất cả các trang đang lọc. Bản in gồm tổng hợp và trang bảng đang xem.
+
+| Mục | Cách đọc |
+| --- | --- |
+| Doanh thu | Theo ngày đơn đã chốt, gồm cả ghi nợ. Thực nhận và nợ còn lại tính đến lúc xem. Chênh lệch thực nhận được tách riêng. Chọn món để tìm đơn và giao dịch liên kết. |
+| Tồn kho | Tồn cuối theo biến động đến hết ngày, theo đơn vị quy đổi của từng hàng. Giá trị ước tính theo giá nhập gần nhất đến cuối kỳ cho tồn dương có giá. Biểu đồ chỉ gộp kg. Xem hàng âm, hết và thiếu giá tại **Cần kiểm tra**. |
+| Nhập hàng | Theo ngày nhập và phiếu còn hiệu lực. Tổng nhập gồm hàng và vận chuyển. Mở phiếu để xem từng khoản chi kể cả khi trả sau. Dòng chi cũ gộp hai khoản được giữ nguyên. |
+| Thu chi | Theo ngày giao dịch thực tế. Loại phiếu hủy, chuyển nội bộ, đầu kỳ và cân đối. Chọn quỹ để đối chiếu. |
+| Lợi nhuận | Lãi gộp bằng doanh thu trừ giá vốn đã lưu khi bán. Lãi ước tính trừ thêm vận chuyển theo ngày nhập và chi vận hành theo ngày chi. Thiếu giá vốn hoặc thiếu dòng món sẽ ẩn kết quả lãi của kỳ. |
+
+Trong **Lợi nhuận → Loại chi vận hành**, kiểm tra các loại chi được tính. Mặc định lấy chi thông thường có phân loại, loại trừ giao dịch gắn với nhập hàng, bán hàng và thanh toán nhà cung cấp. Chọn các loại phù hợp và lưu trên trình duyệt đang dùng. Chi không có loại được cảnh báo. Không tự trừ lại tiền mua hàng, không tự phân bổ chi phí tháng, khấu hao hay thuế. Vận chuyển ghi riêng trên phiếu nhập được trừ một lần, tránh tạo thêm phiếu chi thủ công trùng khoản này.
+
+## Kiểm thử
+
+Chạy `python -m pytest backend/tests/test_reports.py` từ thư mục dự án. Bộ kiểm thử dùng SQLite tạm, đối chiếu Dashboard, nợ khác ngày, chi gộp và chi tách, tồn lịch sử, thiếu giá vốn, lọc bảng, lưu đồng thời và lịch sử chốt. Chạy `npm run build` trong `manager-web` trước khi đóng gói.
+
+Để kiểm tra giao diện sau khi build, cài thêm Playwright cho Python và Chromium bằng `python -m pip install playwright` rồi `python -m playwright install chromium`. Từ thư mục gốc chạy `python -m backend.scripts.check_reports_ui`. Lệnh dùng cơ sở dữ liệu tạm và cổng cục bộ riêng. Có thể đặt `OC11_TEST_CHROMIUM` trỏ tới tệp chạy Chromium có sẵn.

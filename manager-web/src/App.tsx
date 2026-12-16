@@ -28,6 +28,7 @@ import ModuleBoundary from "./ModuleBoundary";
 import { useToday } from "./dashboardData";
 import "./Manager.css";
 
+const ReportsPage = lazy(() => import("./reports/ReportsPage"));
 const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
 const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
 const PurchaseOrdersPage = lazy(() => import("./PurchaseOrdersPage"));
@@ -115,11 +116,12 @@ const menuItems: NonNullable<MenuProps["items"]> = [
     icon: <BarChartOutlined />,
     label: "Báo cáo",
     children: [
+      pageItem("report-closing", <AuditOutlined />, "Chốt ngày"),
       pageItem("report-revenue", <FileTextOutlined />, "Doanh thu"),
       pageItem("report-stock", <FileTextOutlined />, "Tồn kho"),
       pageItem("report-purchases", <FileTextOutlined />, "Nhập hàng"),
       pageItem("report-cash", <FileTextOutlined />, "Thu chi"),
-      pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận (sau này)")
+      pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận")
     ]
   },
   {
@@ -177,6 +179,12 @@ function App() {
     menuSection && "label" in menuSection ? menuSection.label : null;
 
   const renderPage = () => {
+    if (page === "report-revenue" || page === "report-purchases" ||
+        page === "report-stock" || page === "report-cash" ||
+        page === "report-profit" || page === "report-closing") {
+      return <ReportsPage page={page} today={todayKey} />;
+    }
+
     if (page === "dashboard") {
       return <Dashboard onNavigate={setPage} />;
     }

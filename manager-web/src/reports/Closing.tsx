@@ -1,0 +1,363 @@
+import { useState } from "react";
+import { Alert, Button, Drawer, Input, InputNumber, Modal, Select, Spin, message } from "antd";
+import { CheckCircleOutlined, DownloadOutlined, HistoryOutlined } from "@ant-design/icons";
+import { request } from "../api";
+import { dateText, exportCSV, money, n, query, Row, Target, useRead } from "./model";
+import Results from "./Results";
+import Details, { Pair } from "./Details";
+
+type Counts = Record<number, number | null>;
+type Fund = {
+  id: number;
+  name: string;
+  type: string;
+  is_active: number;
+  opening: number;
+  income: number;
+  expense: number;
+  transfer: number;
+  adjustment: number;
+  closing: number;
+};
+type Snapshot = { day: string; accounts: Fund[]; totals: Row };
+type Entry = {
+  id: number;
+  recorded_at: string;
+  counts: Counts;
+  snapshot: Snapshot;
+  note: string;
+  changed: boolean;
+};
+type ClosingData = Snapshot & { token: string; history: Entry[] };
+const keys = ["opening", "income", "expense", "transfer", "adjustment", "closing"] as const;
+const names = [
+  "Quỹ / tài khoản",
+  "Đầu ngày",
+  "Thu",
+  "Chi",
+  "Chuyển ròng",
+  "Đầu kỳ / cân đối",
+  "Cuối ngày",
+  "Thực tế",
+  "Lệch",
+];
+const diff = (a: Fund, c: Counts) => (c[a.id] == null ? null : Number(c[a.id]) - a.closing);
+function tableRows(accounts: Fund[], counts: Counts) {
+  return accounts.map((a) => [a.name, ...keys.map((k) => a[k]), counts[a.id] ?? null, diff(a, counts)]);
+}
+function FundTable({
+  accounts,
+  counts,
+  change,
+}: {
+  accounts: Fund[];
+  counts: Counts;
+  change?: (c: Counts) => void;
+}) {
+  const sum = (fn: (a: Fund) => number) => accounts.reduce((s, a) => s + fn(a), 0);
+  const complete = accounts.length && accounts.every((a) => counts[a.id] != null);
+  return (
+    <div className="rp-scroll">
+      <table>
+        <thead>
+          <tr>
+            {names.map((label, i) => (
+              <th key={label} className={i ? "numeric" : ""}>
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {accounts.map((a) => {
+            const delta = diff(a, counts);
+            return (
+              <tr key={a.id}>
+                <td>
+                  <b>{a.name}</b>
+                  <small>
+                    {a.type === "CASH" ? "Tiền mặt" : "Ngân hàng"}
+                    {!a.is_active ? " · Đã ngừng" : ""}
+                  </small>
+                </td>
+                {keys.map((k) => (
+                  <td className="numeric" key={k}>
+                    {n(a[k])}
+                  </td>
+                ))}
+                <td className="numeric">
+                  {change && (
+                    <InputNumber<string | number>
+                      aria-label={"Thực tế " + a.name}
+                      min={0}
+                      precision={0}
+                      controls={false}
+                      max={Number.MAX_SAFE_INTEGER}
+                      value={counts[a.id]}
+                      placeholder={a.type === "CASH" && a.is_active ? "Bắt buộc" : "Tùy chọn"}
+                      formatter={(v, info) =>
+                        info.userTyping ? info.input : v == null || String(v) === "" ? "" : n(Number(v))
+                      }
+                      parser={(s) => (s ?? "").replace(/[. ]/g, "")}
+                      onChange={(v) => change({ ...counts, [a.id]: v == null ? null : Number(v) })}
+                    />
+                  )}
+                  <span className={change ? "rp-onlyprint" : ""}>
+                    {counts[a.id] != null ? n(Number(counts[a.id])) : "—"}
+                  </span>
+                </td>
+                <td className={"numeric " + (delta === null ? "" : delta === 0 ? "rp-green" : "rp-red")}>
+                  {delta === null ? "—" : (delta > 0 ? "+" : "") + n(delta)}
+                </td>
+              </tr>
+            );
+          })}
+          <tr className="rp-sum">
+            <td>Tổng cộng</td>
+            {keys.map((k) => (
+              <td key={k} className="numeric">
+                {n(sum((a) => a[k]))}
+              </td>
+            ))}
+            <td className="numeric">{complete ? n(sum((a) => Number(counts[a.id]))) : "—"}</td>
+            <td className="numeric">{complete ? n(sum((a) => diff(a, counts)!)) : "—"}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+function Overview({ totals: t }: { totals: Row }) {
+  const show = (name: string, k: string) => <Pair name={name} value={money(Number(t[k]))} />;
+  return (
+    <div className="rp-overview">
+      <div className="rp-panel">
+        <h3>Bán hàng · {t.orders} đơn</h3>
+        {show("Doanh thu đã chốt", "revenue")}
+        {show("Đã thu của đơn trong ngày", "collected")}
+        {show("Khách còn nợ", "debt")}
+        {show("Chênh lệch thực thu", "difference")}
+      </div>
+      <div className="rp-panel">
+        <h3>Tiền bán thu trong ngày</h3>
+        {show("Tiền mặt", "cash_sales")}
+        {show("Chuyển khoản", "bank_sales")}
+        {show("Trong đó thu nợ ngày trước", "old_debt")}
+        {show("Tổng thu trừ tổng chi", "net")}
+      </div>
+      <div className="rp-panel">
+        <h3>Nhập hàng · {t.receipts} phiếu</h3>
+        {show("Tiền hàng theo ngày nhập", "goods")}
+        {show("Vận chuyển theo ngày nhập", "shipping")}
+        {show("Nợ nhà cung cấp", "due")}
+        {show("Thực chi từ phiếu nhập", "buying")}
+        {show("Trong đó chi riêng vận chuyển", "freight")}
+      </div>
+    </div>
+  );
+}
+export default function Closing({
+  day,
+  revision,
+  reload,
+}: {
+  day: string;
+  revision: number;
+  reload: () => void;
+}) {
+  const { data, error } = useRead<ClosingData>(query("closing", { day }), revision);
+  const [edit, setEdit] = useState<{ token: string; counts: Counts; note: string }>();
+  const [history, setHistory] = useState<Entry>();
+  const [busy, setBusy] = useState(false);
+  const [stack, push] = useState<Target[]>([]);
+  const [msg, context] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
+  const [ledger, setLedger] = useState(false);
+  if (error) return <Alert type="error" message={error} action={<Button onClick={reload}>Thử lại</Button>} />;
+  if (!data) return <Spin />;
+  const latest = data.history[0];
+  const draft =
+    edit?.token === data.token
+      ? edit
+      : {
+          token: data.token,
+          counts: latest && !latest.changed ? latest.counts : {},
+          note: latest && !latest.changed ? latest.note : "",
+        };
+  const counts = draft.counts;
+  const changed = data.accounts.filter((a) => diff(a, counts));
+  const missing = data.accounts.filter((a) => a.type === "CASH" && a.is_active && counts[a.id] == null);
+  const counted = data.accounts.filter((a) => counts[a.id] != null);
+  const valid = Boolean(counted.length && !missing.length && (!changed.length || draft.note.trim()));
+  async function save() {
+    const ok = await modal.confirm({
+      title: "Lưu biên bản ngày " + dateText(day) + "?",
+      content: `Đã đối chiếu ${counted.length}/${data!.accounts.length} quỹ, ${changed.length} quỹ có chênh lệch. Số dư và chứng từ giữ nguyên. Biên bản trước vẫn xem được.`,
+      okText: "Lưu biên bản",
+      cancelText: "Quay lại",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await request("/api/reports/closing", {
+        method: "POST",
+        body: JSON.stringify({
+          day,
+          token: draft.token,
+          note: draft.note,
+          counts: Object.fromEntries(counted.map((a) => [a.id, counts[a.id]])),
+        }),
+      });
+      msg.success("Đã lưu biên bản chốt ngày.");
+      setEdit(undefined);
+      reload();
+    } catch (e) {
+      msg.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const t = data.totals;
+  return (
+    <>
+      {context}
+      {modalContext}
+      <div className="rp-flex rp-statusline">
+        <span>
+          {latest ? "Đã lưu lúc " + dateText(latest.recorded_at) + " · Bản #" + latest.id : "Chưa lưu biên bản"}
+          {edit?.token === data.token ? " · Đang sửa" : ""}
+        </span>
+        {latest && (
+          <Button icon={<HistoryOutlined />} onClick={() => setHistory(latest)}>
+            Lịch sử chốt ({data.history.length})
+          </Button>
+        )}
+      </div>
+      {latest?.changed && (
+        <Alert
+          type="warning"
+          showIcon
+          message="Số liệu đã thay đổi sau lần chốt gần nhất. Kiểm tra lại và lưu biên bản mới."
+        />
+      )}
+      {!!t.open_orders && (
+        <Alert
+          type="warning"
+          showIcon
+          message={`Còn ${t.open_orders} đơn đang mở đến ngày này, chưa tính vào doanh thu.`}
+        />
+      )}
+      <div className="rp-metrics">
+        {[
+          ["Số dư đầu ngày", "opening"],
+          ["Tổng thu", "income"],
+          ["Tổng chi", "expense"],
+          ["Số dư cuối ngày", "closing"],
+        ].map(([label, k]) => (
+          <div className="rp-metric" key={k}>
+            <span>{label}</span>
+            <strong>{money(Number(t[k]))}</strong>
+          </div>
+        ))}
+      </div>
+      <Overview totals={t} />
+      <section className="rp-panel rp-closing">
+        <div className="rp-flex">
+          <h3>Đối chiếu từng quỹ · đồng</h3>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() =>
+              exportCSV(
+                "OC11-chot-ngay-" + day,
+                ["Ngày", ...names, "Ghi chú"],
+                tableRows(data.accounts, counts).map((r) => [day, ...r, draft.note]),
+              )
+            }
+          >
+            Xuất CSV
+          </Button>
+        </div>
+        <p>
+          Cuối ngày = đầu ngày + thu − chi + chuyển ròng + số dư đầu kỳ và cân đối phát sinh trong ngày. Lệch =
+          thực tế − cuối ngày.
+        </p>
+        {!data.accounts.length ? (
+          <p>Chưa có quỹ để đối chiếu.</p>
+        ) : (
+          <FundTable
+            accounts={data.accounts}
+            counts={counts}
+            change={(v) => setEdit({ ...draft, counts: v })}
+          />
+        )}
+        <div className="rp-hint">
+          {missing.length ? "Cần đếm tiền mặt tại " + missing.map((a) => a.name).join(", ") + ". " : ""}Đã đối
+          chiếu {counted.length}/{data.accounts.length} quỹ.{" "}
+          {changed.length ? changed.length + " quỹ có chênh lệch. Cần ghi chú lý do." : ""}
+        </div>
+        <Input.TextArea
+          aria-label="Ghi chú chốt ngày"
+          value={draft.note}
+          maxLength={1000}
+          placeholder="Ghi chú bàn giao hoặc lý do chênh lệch"
+          onChange={(e) => setEdit({ ...draft, note: e.target.value })}
+        />
+        <div className="rp-onlyprint">{draft.note}</div>
+        <div className="rp-flex rp-save">
+          <span>Biên bản chỉ lưu kết quả đối chiếu, không khóa sổ hoặc sửa quỹ.</span>
+          <Button type="primary" icon={<CheckCircleOutlined />} loading={busy} disabled={!valid} onClick={save}>
+            {latest ? "Lưu lần chốt mới" : "Lưu chốt ngày"}
+          </Button>
+        </div>
+      </section>
+      <Button className="rp-no-print" onClick={() => setLedger(!ledger)}>
+        {ledger ? "Ẩn" : "Xem"} sổ thu chi trong ngày
+      </Button>
+      {ledger && (
+        <Results
+          key={revision}
+          selection={{ view: "flows" }}
+          views={["flows"]}
+          period={{ start: day, end: day }}
+          days={[]}
+          revision={revision}
+          onOpen={(target) => push([target])}
+          onSelect={() => setLedger(false)}
+          reload={reload}
+        />
+      )}
+      {stack.length > 0 && (
+        <Details
+          key={stack.length}
+          target={stack[stack.length - 1]}
+          period={{ start: day, end: day }}
+          onOpen={(target) => push((x) => [...x, target])}
+          onClose={() => push([])}
+          back={stack.length > 1 ? () => push((x) => x.slice(0, -1)) : undefined}
+        />
+      )}
+      {history && (
+        <Drawer
+          width="min(1120px,96vw)"
+          title={"Biên bản ngày " + dateText(day)}
+          open
+          onClose={() => setHistory(undefined)}
+        >
+          <div className="rp">
+            <Select
+              value={history.id}
+              onChange={(id) => setHistory(data.history.find((r) => r.id === id))}
+              options={data.history.map((h) => ({
+                value: h.id,
+                label: "#" + h.id + " · " + dateText(h.recorded_at),
+              }))}
+            />
+            <Overview totals={history.snapshot.totals} />
+            <FundTable accounts={history.snapshot.accounts} counts={history.counts} />
+            <p>Ghi chú · {history.note || "Không có"}</p>
+          </div>
+        </Drawer>
+      )}
+    </>
+  );
+}
