@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from . import sync_service
 from .backup import backup_database
 from .backup_routes import router as backup_router
 from .database import init_db
@@ -34,7 +35,11 @@ from .units import router as units_router
 async def lifespan(_: FastAPI):
     init_db()
     backup_database(reason="startup")
-    yield
+    sync_service.start()
+    try:
+        yield
+    finally:
+        sync_service.stop()
 
 
 app = FastAPI(
@@ -53,6 +58,7 @@ async def disable_frontend_cache(request: Request, call_next):
         response.headers["Expires"] = "0"
     return response
 
+app.include_router(sync_service.admin)
 app.include_router(dashboard_router)
 app.include_router(item_groups_router)
 app.include_router(cost_router)

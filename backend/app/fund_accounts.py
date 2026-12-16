@@ -117,41 +117,45 @@ def list_fund_accounts(
     type: str | None = Query(default=None),
 ) -> list[FundAccountOutput]:
     with connect() as connection:
-        params: tuple = ()
-        where = ""
-        if type:
-            account_type = normalize_type(type)
-            where = "WHERE type = ?"
-            params = (account_type,)
+        return read_fund_accounts(connection, type)
 
-        rows = connection.execute(
-            f"""
-            SELECT
-                id,
-                name,
-                type,
-                bank_name,
-                bank_bin,
-                account_number,
-                account_name,
-                note,
-                is_active,
-                is_default,
-                current_balance
-            FROM fund_accounts
-            {where}
-            ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE ASC, id ASC
-            """,
-            params,
-        ).fetchall()
 
-        return [
-            row_to_output(
-                row,
-                can_delete=not has_transactions(connection, row["id"]),
-            )
-            for row in rows
-        ]
+def read_fund_accounts(connection, type):
+    params: tuple = ()
+    where = ""
+    if type:
+        account_type = normalize_type(type)
+        where = "WHERE type = ?"
+        params = (account_type,)
+
+    rows = connection.execute(
+        f"""
+        SELECT
+            id,
+            name,
+            type,
+            bank_name,
+            bank_bin,
+            account_number,
+            account_name,
+            note,
+            is_active,
+            is_default,
+            current_balance
+        FROM fund_accounts
+        {where}
+        ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE ASC, id ASC
+        """,
+        params,
+    ).fetchall()
+
+    return [
+        row_to_output(
+            row,
+            can_delete=not has_transactions(connection, row["id"]),
+        )
+        for row in rows
+    ]
 
 
 @router.post(

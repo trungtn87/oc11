@@ -343,6 +343,11 @@ def list_inventory_stock(
     as_of: str | None = Query(default=None),
     tracking: Literal["ALL", "TRACKED", "UNTRACKED"] = Query(default="ALL"),
 ) -> list[InventoryStockItem]:
+    with connect() as connection:
+        return read_inventory_stock(connection, search, group_id, as_of, tracking)
+
+
+def read_inventory_stock(connection, search, group_id, as_of, tracking):
     as_of_time = (
         normalize_datetime(as_of, end_of_day=True)
         if as_of
@@ -360,37 +365,36 @@ def list_inventory_stock(
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     normalized_search = normalize_stock_search(search or "")
 
-    with connect() as connection:
-        rows = connection.execute(f"""
-            WITH stock AS ({STOCK_SNAPSHOT} {where})
-            SELECT i.id AS item_id, i.name AS item_name, i.item_group_id, g.name AS item_group_name,
-                   i.smallest_unit_id, i.smallest_unit_name, i.default_unit_name,
-                   i.default_factor AS default_unit_conversion_factor, i.qty AS stock_quantity,
-                   i.is_active, i.is_stock_tracked,
-                   (SELECT COALESCE(MAX(id), 0) FROM inventory_movements
-                    WHERE item_id = i.id AND movement_time <= :as_of) AS stock_revision,
-                   r.receipt_time AS last_purchase_time, r.receipt_code AS last_purchase_receipt_code,
-                   i.unit_id AS last_purchase_unit_id, i.purchase_unit_name AS last_purchase_unit_name,
-                   i.unit_price AS last_purchase_unit_price,
-                   CASE WHEN i.conversion_factor > 0 THEN i.conversion_factor END AS last_purchase_conversion_factor,
-                   CASE WHEN i.conversion_factor > 0 THEN 1.0 * i.unit_price / i.conversion_factor END
-                     AS last_purchase_price_per_smallest_unit,
-                   sa.adjustment_time AS last_reconciled_at, line.actual_quantity AS last_reconciled_quantity
-            FROM stock i JOIN item_groups g ON g.id = i.item_group_id
-            LEFT JOIN purchase_receipts r ON r.id = i.purchase_receipt_id
-            LEFT JOIN stock_adjustment_items line ON line.id = (
-                SELECT sai.id FROM stock_adjustment_items sai
-                JOIN stock_adjustments adj ON adj.id = sai.stock_adjustment_id
-                WHERE sai.item_id = i.id AND adj.adjustment_time <= :as_of
-                ORDER BY adj.adjustment_time DESC, sai.id DESC LIMIT 1)
-            LEFT JOIN stock_adjustments sa ON sa.id = line.stock_adjustment_id
-        """, params)
-        result = [
-            InventoryStockItem(**dict(row)) for row in rows
-            if not normalized_search or normalized_search in normalize_stock_search(row["item_name"])
-        ]
-        result.sort(key=lambda x: (x.stock_quantity, x.item_name.casefold(), x.item_id))
-        return result
+    rows = connection.execute(f"""
+        WITH stock AS ({STOCK_SNAPSHOT} {where})
+        SELECT i.id AS item_id, i.name AS item_name, i.item_group_id, g.name AS item_group_name,
+               i.smallest_unit_id, i.smallest_unit_name, i.default_unit_name,
+               i.default_factor AS default_unit_conversion_factor, i.qty AS stock_quantity,
+               i.is_active, i.is_stock_tracked,
+               (SELECT COALESCE(MAX(id), 0) FROM inventory_movements
+                WHERE item_id = i.id AND movement_time <= :as_of) AS stock_revision,
+               r.receipt_time AS last_purchase_time, r.receipt_code AS last_purchase_receipt_code,
+               i.unit_id AS last_purchase_unit_id, i.purchase_unit_name AS last_purchase_unit_name,
+               i.unit_price AS last_purchase_unit_price,
+               CASE WHEN i.conversion_factor > 0 THEN i.conversion_factor END AS last_purchase_conversion_factor,
+               CASE WHEN i.conversion_factor > 0 THEN 1.0 * i.unit_price / i.conversion_factor END
+                 AS last_purchase_price_per_smallest_unit,
+               sa.adjustment_time AS last_reconciled_at, line.actual_quantity AS last_reconciled_quantity
+        FROM stock i JOIN item_groups g ON g.id = i.item_group_id
+        LEFT JOIN purchase_receipts r ON r.id = i.purchase_receipt_id
+        LEFT JOIN stock_adjustment_items line ON line.id = (
+            SELECT sai.id FROM stock_adjustment_items sai
+            JOIN stock_adjustments adj ON adj.id = sai.stock_adjustment_id
+            WHERE sai.item_id = i.id AND adj.adjustment_time <= :as_of
+            ORDER BY adj.adjustment_time DESC, sai.id DESC LIMIT 1)
+        LEFT JOIN stock_adjustments sa ON sa.id = line.stock_adjustment_id
+    """, params)
+    result = [
+        InventoryStockItem(**dict(row)) for row in rows
+        if not normalized_search or normalized_search in normalize_stock_search(row["item_name"])
+    ]
+    result.sort(key=lambda x: (x.stock_quantity, x.item_name.casefold(), x.item_id))
+    return result
 
 
 @router.get(

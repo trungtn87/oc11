@@ -1199,6 +1199,8 @@ def init_db() -> None:
             connection.execute(
                 "ALTER TABLE purchase_receipts ADD COLUMN client_sync_id TEXT"
             )
+        if "client_payload_hash" not in purchase_receipt_columns:
+            connection.execute("ALTER TABLE purchase_receipts ADD COLUMN client_payload_hash TEXT")
         if "actual_paid_amount" not in purchase_receipt_columns:
             connection.execute(
                 """

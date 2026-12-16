@@ -58,7 +58,7 @@ jobs:
       - name: Build OC11.exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name OC11 --add-data "manager-web/dist;static" launcher.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name OC11 --collect-all zeroconf --add-data "manager-web/dist;static" launcher.py
 
       - name: Build OC11-POS.exe
         shell: pwsh
@@ -92,6 +92,9 @@ jobs:
 
             $runtime = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/runtime" -TimeoutSec 5
             $runtimePid = [int]$runtime.pid
+
+            $android = Invoke-RestMethod -Method Post -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/android/status" -TimeoutSec 5
+            if (-not $android.pc) { throw "Android HTTPS listener unavailable." }
 
             $backup = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/backup/status" -TimeoutSec 5
             if (-not $backup.folder) {
@@ -224,6 +227,10 @@ jobs:
           2. Chay OC11.exe de mo trang quan ly.
           3. Chay OC11-POS.exe de mo app ban hang PC. POS se tu khoi dong OC11.exe ngam neu backend chua chay.
           4. POS dung bo cuc Order / So do / Ban hang va dung chung database voi web quan ly.
+
+          Android:
+          - Cai dat > Ket noi Android > Them dien thoai. Quet ma PC, doi chieu ma va duyet.
+          - Giu nguyen data/android-sync khi nang cap. Chi dung mang noi bo tin cay.
 
           Gui bep:
           - Vao Web quan ly > Cai dat > May in bep.

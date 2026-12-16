@@ -59,13 +59,17 @@ def row_to_output(row: sqlite3.Row) -> ItemGroupOutput:
 @router.get("", response_model=list[ItemGroupOutput])
 def list_item_groups() -> list[ItemGroupOutput]:
     with connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT id, name, note, is_active
-            FROM item_groups
-            ORDER BY is_active DESC, name ASC
-            """
-        ).fetchall()
+        return read_item_groups(connection)
+
+
+def read_item_groups(connection):
+    rows = connection.execute(
+        """
+        SELECT id, name, note, is_active
+        FROM item_groups
+        ORDER BY is_active DESC, name ASC
+        """
+    ).fetchall()
 
     return [row_to_output(row) for row in rows]
 

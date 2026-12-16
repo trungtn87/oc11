@@ -3,90 +3,139 @@ package com.oc11.purchase;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
-public final class ApiClient {
-    private ApiClient() {}
-
-    public static String normalizeBaseUrl(String value) {
-        String v = value == null ? "" : value.trim();
-        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
-        return v;
+/** The QR key, never DNS or the remembered IPv4 address, identifies the PC. */
+final class ApiClient {
+    static String hex(byte[] bytes) {
+        StringBuilder result = new StringBuilder();
+        for (byte b : bytes) result.append(Integer.toHexString(256 + (b & 255)).substring(1));
+        return result.toString();
     }
 
-    public static JSONObject getObject(String baseUrl, String path) throws Exception {
-        return new JSONObject(request("GET", baseUrl, path, null));
+    static String hash(byte[] bytes) throws Exception {
+        return hex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
-    public static JSONArray getArray(String baseUrl, String path) throws Exception {
-        return new JSONArray(request("GET", baseUrl, path, null));
+    static boolean local(String ip) {
+        try {
+            return ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}") && InetAddress.getByName(ip).isSiteLocalAddress();
+        } catch (Exception e) { return false; }
     }
 
-    public static JSONObject postObject(String baseUrl, String path, JSONObject body) throws Exception {
-        return new JSONObject(request("POST", baseUrl, path, body == null ? null : body.toString()));
+    static final class Problem extends Exception {
+        final int status;
+        final String reason, code;
+        Problem(int status, String reason, String message, String code) {
+            super(message);
+            this.status = status;
+            this.reason = reason;
+            this.code = code;
+        }
     }
 
-    private static String request(String method, String baseUrl, String path, String body) throws Exception {
-        URL url = new URL(normalizeBaseUrl(baseUrl) + path);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod(method);
-        conn.setConnectTimeout(6000);
-        conn.setReadTimeout(12000);
-        conn.setRequestProperty("Accept", "application/json");
-        if (body != null) {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.getBytes(StandardCharsets.UTF_8));
+    final String pc, token, run;
+    final SSLContext tls;
+    String ip;
+    int status;
+    String tag;
+
+    ApiClient(String pin, String token, String run) throws Exception {
+        if (!pin.matches("[a-f0-9]{64}")) throw new Exception("Cần quét lại mã PC.");
+        this.pc = pin.substring(0, 24);
+        this.token = token;
+        this.run = run;
+        tls = SSLContext.getInstance("TLS");
+        tls.init(null, new TrustManager[]{new X509TrustManager() {
+            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            public void checkClientTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+                throw new CertificateException();
             }
-        }
-
-        int code = conn.getResponseCode();
-        InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-        String text = readAll(stream);
-        conn.disconnect();
-
-        if (code < 200 || code >= 300) {
-            String detail = text;
-            try {
-                JSONObject error = new JSONObject(text);
-                Object raw = error.opt("detail");
-                if (raw instanceof JSONObject) {
-                    JSONObject problem = (JSONObject) raw;
-                    detail = problem.optString("message", text);
-                    JSONArray items = problem.optJSONArray("items");
-                    if (items != null && items.length() > 0) {
-                        StringBuilder names = new StringBuilder();
-                        for (int i = 0; i < items.length(); i++) {
-                            JSONObject item = items.optJSONObject(i);
-                            if (item == null) continue;
-                            if (names.length() > 0) names.append(", ");
-                            names.append(item.optString("item_name", "Hàng #" + item.optInt("item_id")));
-                        }
-                        detail += " Mặt hàng: " + names;
-                    }
-                } else {
-                    detail = error.optString("detail", text);
-                }
-            } catch (Exception ignored) {}
-            throw new Exception("HTTP " + code + ": " + detail);
-        }
-        return text;
+            public void checkServerTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+                try {
+                    chain[0].checkValidity();
+                    if (pin.equals(hash(chain[0].getPublicKey().getEncoded()))) return;
+                } catch (Exception e) { throw new CertificateException(e); }
+                throw new CertificateException("Khóa PC không khớp");
+            }
+        }}, null);
     }
 
-    private static String readAll(InputStream stream) throws Exception {
-        if (stream == null) return "";
-        StringBuilder out = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) out.append(line);
-        }
-        return out.toString();
+    JSONObject call(String path, JSONObject body, String etag) throws Exception {
+        status = 0;
+        if (!local(ip)) throw new IOException("IPv4");
+        boolean probe = path.equals("identity") || path.equals("pair");
+        HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + ip + ":8443/api/sync/" + path)
+                .openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(tls.getSocketFactory());
+        // SPKI is enforced in the TLS handshake, before any headers or body are transmitted.
+        c.setHostnameVerifier((host, session) -> host.equals(ip));
+        c.setInstanceFollowRedirects(false);
+        c.setUseCaches(false);
+        c.setRequestProperty("X-OC11-Run", run);
+        c.setRequestProperty("Accept-Encoding", "identity");
+        if (!path.equals("pair")) c.setRequestProperty("Authorization", "Bearer " + token);
+        if (etag != null) c.setRequestProperty("If-None-Match", etag);
+        c.setConnectTimeout(probe ? 1800 : 4000);
+        c.setReadTimeout(probe ? 2400 : 15000);
+        try {
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(bytes.length);
+                c.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = c.getOutputStream()) { out.write(bytes); }
+            }
+            status = c.getResponseCode();
+            tag = c.getHeaderField("ETag");
+            if (status == 304 && etag != null && etag.equals(tag)) return null;
+            if (status >= 500 || status < 0) throw new IOException("HTTP " + status);
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            try (InputStream in = status == 200 ? c.getInputStream() : c.getErrorStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while (in != null && (n = in.read(buf)) > 0) data.write(buf, 0, n);
+            }
+            byte[] bytes = data.toByteArray();
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            if (status != 200) {
+                String message = status == 401 ? "Hãy ghép lại điện thoại trên PC." : "HTTP " + status;
+                String reason = "", code = "";
+                try {
+                    Object detail = new JSONObject(text).opt("detail");
+                    if (detail instanceof String) message = (String) detail;
+                    if (detail instanceof JSONObject) {
+                        JSONObject d = (JSONObject) detail;
+                        reason = d.optString("code");
+                        code = d.optString("server_code");
+                        message = d.optString("message", message);
+                        JSONArray rows = d.optJSONArray("items");
+                        if (rows != null) for (int i = 0; i < rows.length(); i++)
+                            message += "\n• " + rows.getJSONObject(i).getString("item_name");
+                    }
+                } catch (Exception ignored) {}
+                throw new Problem(status, reason, message, code);
+            }
+            if (!path.equals("pair") && !pc.equals(c.getHeaderField("X-OC11-PC")))
+                throw new IOException("PC");
+            if (path.equals("snapshot") && !("\"" + hash(bytes) + "\"").equals(tag))
+                throw new IOException("ETag");
+            return new JSONObject(text);
+        } finally { c.disconnect(); }
     }
 }

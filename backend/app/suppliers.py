@@ -109,30 +109,34 @@ def cleaned_payload(payload: SupplierInput) -> tuple:
 @router.get("", response_model=list[SupplierOutput])
 def list_suppliers() -> list[SupplierOutput]:
     with connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT
-                id,
-                name,
-                phone,
-                address,
-                note,
-                bank_name,
-                bank_account_number,
-                bank_account_name,
-                payment_qr_image
-            FROM suppliers
-            ORDER BY name COLLATE NOCASE ASC, id ASC
-            """
-        ).fetchall()
+        return read_suppliers(connection)
 
-        return [
-            row_to_output(
-                row,
-                can_delete=not has_supplier_links(connection, row["id"]),
-            )
-            for row in rows
-        ]
+
+def read_suppliers(connection):
+    rows = connection.execute(
+        """
+        SELECT
+            id,
+            name,
+            phone,
+            address,
+            note,
+            bank_name,
+            bank_account_number,
+            bank_account_name,
+            payment_qr_image
+        FROM suppliers
+        ORDER BY name COLLATE NOCASE ASC, id ASC
+        """
+    ).fetchall()
+
+    return [
+        row_to_output(
+            row,
+            can_delete=not has_supplier_links(connection, row["id"]),
+        )
+        for row in rows
+    ]
 
 
 @router.post(
