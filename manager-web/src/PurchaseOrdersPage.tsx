@@ -709,6 +709,7 @@ export default function PurchaseOrdersPage({
     onPayDebt({
       direction: "OUT",
       amount: receipt.total_amount,
+      shipping_fee: receipt.shipping_fee,
       category_name: "Thanh toán nhà cung cấp",
       description: `Thanh toán phiếu nhập ${receipt.receipt_code} - ${receipt.supplier_name}`,
       note: `Phiếu nhập ${receipt.receipt_code}`,
@@ -1508,6 +1509,22 @@ export default function PurchaseOrdersPage({
                       : "Chưa thanh toán"}
                 </strong>
               </div>
+              <div>
+                <Text type="secondary">Tiền hàng</Text>
+                <strong>{money(viewReceipt.goods_total)} đ</strong>
+                {viewReceipt.payment_reference_code && (
+                  <span>{fundName(viewReceipt.payment_fund_account_id, viewReceipt.payment_account_type)} · {viewReceipt.payment_reference_code}</span>
+                )}
+              </div>
+              {viewReceipt.shipping_fee > 0 && (
+                <div>
+                  <Text type="secondary">Phí vận chuyển</Text>
+                  <strong>{money(viewReceipt.shipping_fee)} đ</strong>
+                  {viewReceipt.shipping_payment_reference_code && (
+                    <span>{fundName(viewReceipt.shipping_payment_fund_account_id, viewReceipt.shipping_payment_account_type)} · {viewReceipt.shipping_payment_reference_code}</span>
+                  )}
+                </div>
+              )}
               <div><Text type="secondary">Tổng tính</Text><strong>{money(viewReceipt.total_amount)} đ</strong></div>
               {viewReceipt.payment_status === "PAID" && (
                 <div>

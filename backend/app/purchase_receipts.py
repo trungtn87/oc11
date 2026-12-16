@@ -926,6 +926,7 @@ def update_purchase_receipt(
     parse_datetime(payload.receipt_time)
 
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = select_receipt(connection, receipt_id)
         if existing is None:
             raise HTTPException(
@@ -1226,6 +1227,7 @@ def void_purchase_receipt_for_reentry(
     receipt_id: int,
 ) -> PurchaseReceiptOutput:
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         receipt = select_receipt(connection, receipt_id)
         if receipt is None:
             raise HTTPException(

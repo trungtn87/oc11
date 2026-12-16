@@ -148,6 +148,8 @@ export type FundTransactionType =
   | "OPENING_BALANCE";
 
 export type FundTransactionCreateInput = {
+  shipping_fund_account_id?: number;
+  expected_shipping_fee?: number;
   account_type: FundAccountType;
   fund_account_id: number;
   direction: "IN" | "OUT";
@@ -284,6 +286,7 @@ export type PurchaseReceiptInput = {
 };
 
 export type VoucherPrefill = {
+  shipping_fee?: number;
   direction: "OUT";
   amount: number;
   description: string;

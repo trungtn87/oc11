@@ -62,6 +62,8 @@ class FundTransactionCreateInput(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     source_type: str | None = Field(default=None, max_length=60)
     source_id: str | None = Field(default=None, max_length=80)
+    shipping_fund_account_id: int | None = Field(default=None, gt=0)
+    expected_shipping_fee: int | None = Field(default=None, ge=0)
 
 
 class FundTransactionCreateOutput(BaseModel):
@@ -207,6 +209,7 @@ def insert_transaction(
     note: str | None,
     source_type: str | None = None,
     source_id: str | None = None,
+    source_component: str | None = None,
 ) -> int:
     cursor = connection.execute(
         """
@@ -221,12 +224,13 @@ def insert_transaction(
             group_id,
             source_type,
             source_id,
+            source_component,
             description,
             note,
             created_at,
             is_void
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
         """,
         (
             fund_account_id,
@@ -239,26 +243,11 @@ def insert_transaction(
             group_id,
             source_type,
             source_id,
+            source_component,
             description,
             note,
         ),
     )
-
-    if (
-        direction == "OUT"
-        and source_type == "PURCHASE_RECEIPT"
-        and source_id is not None
-    ):
-        connection.execute(
-            """
-            UPDATE purchase_receipts
-            SET payment_status = 'PAID',
-                payment_reference_code = ?
-            WHERE id = ?
-              AND payment_status = 'DEBT'
-            """,
-            (reference_code, source_id),
-        )
 
     delta = amount if direction == "IN" else -amount
     connection.execute(
@@ -271,6 +260,47 @@ def insert_transaction(
     )
 
     return int(cursor.lastrowid)
+
+
+def purchase_debt_parts(
+    connection: sqlite3.Connection,
+    payload: FundTransactionCreateInput,
+    source_id: str | None,
+) -> tuple[str, list[tuple[str | None, int, int]]]:
+    if not source_id:
+        raise HTTPException(422, "Thiếu phiếu nhập cần thanh toán.")
+    receipt = connection.execute(
+        """
+        SELECT id, goods_total, shipping_fee, total_amount, payment_status, is_void
+        FROM purchase_receipts WHERE id = ?
+        """,
+        (source_id,),
+    ).fetchone()
+    if receipt is None:
+        raise HTTPException(404, "Không tìm thấy phiếu nhập cần thanh toán.")
+    if receipt["is_void"]:
+        raise HTTPException(409, "Phiếu nhập đã hủy.")
+    if receipt["payment_status"] != "DEBT":
+        raise HTTPException(409, "Phiếu nhập này đã được thanh toán.")
+    if payload.amount != receipt["total_amount"]:
+        raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền phiếu nhập.")
+
+    goods = int(receipt["goods_total"])
+    shipping = int(receipt["shipping_fee"])
+    if min(goods, shipping) < 0 or goods + shipping != payload.amount or (
+        payload.expected_shipping_fee is not None and payload.expected_shipping_fee != shipping
+    ):
+        raise HTTPException(409, "Tiền hàng hoặc phí vận chuyển đã thay đổi. Vui lòng mở lại phiếu nhập.")
+    if not shipping and payload.shipping_fund_account_id is not None:
+        raise HTTPException(422, "Phiếu nhập không có phí vận chuyển.")
+
+    # Older clients supply one fund. Still keep the two ledger entries separate.
+    parts: list[tuple[str | None, int, int]] = []
+    if goods:
+        parts.append(("GOODS", payload.fund_account_id, goods))
+    if shipping:
+        parts.append(("SHIPPING", payload.shipping_fund_account_id or payload.fund_account_id, shipping))
+    return str(receipt["id"]), parts
 
 
 @router.post(
@@ -290,7 +320,17 @@ def create_fund_transaction(
     created_ids: list[int] = []
     reference_codes: list[str] = []
 
+    source_type = clean_text(payload.source_type)
+    source_id = clean_text(payload.source_id)
+    purchase = source_type == "PURCHASE_RECEIPT"
+    if purchase and (direction != "OUT" or transaction_type != "NORMAL"):
+        raise HTTPException(422, "Trả nợ phiếu nhập phải dùng phiếu chi thông thường.")
+    if not purchase and (payload.shipping_fund_account_id is not None or payload.expected_shipping_fee is not None):
+        raise HTTPException(422, "Chỉ tách phí vận chuyển khi trả nợ phiếu nhập.")
+
     with connect() as connection:
+        if purchase:
+            connection.execute("BEGIN IMMEDIATE")
         account = get_account(connection, payload.fund_account_id)
 
         if account["type"] != account_type:
@@ -494,38 +534,6 @@ def create_fund_transaction(
                     detail="Nhập số tiền.",
                 )
 
-            source_type = clean_text(payload.source_type)
-            source_id = clean_text(payload.source_id)
-            if source_type == "PURCHASE_RECEIPT":
-                if source_id is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail="Thiếu phiếu nhập cần thanh toán.",
-                    )
-                receipt = connection.execute(
-                    """
-                    SELECT id, total_amount, payment_status
-                    FROM purchase_receipts
-                    WHERE id = ?
-                    """,
-                    (source_id,),
-                ).fetchone()
-                if receipt is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail="Không tìm thấy phiếu nhập cần thanh toán.",
-                    )
-                if receipt["payment_status"] != "DEBT":
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Phiếu nhập này đã được thanh toán.",
-                    )
-                if payload.amount != int(receipt["total_amount"]):
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail="Số tiền trả nợ phải bằng tổng tiền phiếu nhập.",
-                    )
-
             if payload.category_id is None:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -534,35 +542,58 @@ def create_fund_transaction(
 
             get_category(connection, payload.category_id, direction)
 
-            if direction == "OUT" and int(account["current_balance"]) < payload.amount:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Số dư quỹ/tài khoản không đủ.",
-                )
+            parts: list[tuple[str | None, int, int]] = [(None, payload.fund_account_id, payload.amount)]
+            if purchase:
+                source_id, parts = purchase_debt_parts(connection, payload, source_id)
 
-            reference = next_reference_code(
-                connection,
-                direction,
-                payload.transaction_time,
-            )
-            created_ids.append(
-                insert_transaction(
-                    connection,
-                    fund_account_id=payload.fund_account_id,
-                    transaction_time=payload.transaction_time,
-                    transaction_type=transaction_type,
-                    category_id=payload.category_id,
-                    direction=direction,
-                    amount=payload.amount,
-                    reference_code=reference,
-                    group_id=None,
-                    description=description,
-                    note=note,
-                    source_type=source_type,
-                    source_id=source_id,
+            goods_reference = None
+            for component, account_id, amount in parts:
+                # Re-read after the goods debit, including when both use the same fund.
+                fund = get_account(connection, account_id) if component == "SHIPPING" else account
+                if not fund["is_active"]:
+                    raise HTTPException(409, "Quỹ/tài khoản vận chuyển đang ngừng sử dụng.")
+                if direction == "OUT" and int(fund["current_balance"]) < amount:
+                    raise HTTPException(409, f"Số dư quỹ/tài khoản {fund['name']} không đủ.")
+
+                reference = next_reference_code(connection, direction, payload.transaction_time)
+                part_description = description
+                if component:
+                    label = "Tiền hàng" if component == "GOODS" else "Phí vận chuyển"
+                    part_description = f"{label} · {description}" if description else label
+                if component == "GOODS":
+                    goods_reference = reference
+                created_ids.append(
+                    insert_transaction(
+                        connection,
+                        fund_account_id=account_id,
+                        transaction_time=payload.transaction_time,
+                        transaction_type=transaction_type,
+                        category_id=payload.category_id,
+                        direction=direction,
+                        amount=amount,
+                        reference_code=reference,
+                        group_id=None,
+                        description=part_description,
+                        note=note,
+                        source_type=source_type,
+                        source_id=source_id,
+                        source_component=component,
+                    )
                 )
-            )
-            reference_codes.append(reference)
+                reference_codes.append(reference)
+
+            if purchase:
+                updated = connection.execute(
+                    """
+                    UPDATE purchase_receipts
+                    SET payment_status = 'PAID', actual_paid_amount = ?,
+                        payment_reference_code = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND payment_status = 'DEBT' AND is_void = 0
+                    """,
+                    (payload.amount, goods_reference, source_id),
+                )
+                if updated.rowcount != 1:
+                    raise HTTPException(409, "Phiếu nhập đã thay đổi. Vui lòng mở lại phiếu.")
 
         connection.commit()
 
