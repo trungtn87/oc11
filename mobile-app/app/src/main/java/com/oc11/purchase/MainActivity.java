@@ -1,6 +1,12 @@
 package com.oc11.purchase;
 
 import android.app.AlertDialog;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.Settings;
+import com.google.zxing.client.android.Intents;
+import com.journeyapps.barcodescanner.CaptureActivity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -551,23 +557,59 @@ public class MainActivity extends Activity {
         watchSync.run();
     }
 
-    @SuppressWarnings("deprecation")
+    private static final int CAMERA_REQUEST = 401;
+    private static final int QR_REQUEST = 402;
+
     private void scanPc() {
         if (SyncRun.busy.get()) return;
-        new com.google.zxing.integration.android.IntentIntegrator(this)
-                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                .setPrompt("Quét mã trên máy thu ngân").setBeepEnabled(false)
-                .setOrientationLocked(false).initiateScan();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST);
+            return;
+        }
+        openScanner();
     }
 
-    @Override @SuppressWarnings("deprecation")
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (request != CAMERA_REQUEST) return;
+        if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+            openScanner();
+            return;
+        }
+        ui.show(ui.dialog("Cần quyền máy ảnh")
+                .setMessage("Cho phép Ốc 11 dùng máy ảnh để quét mã PC. Bạn vẫn có thể làm việc offline.")
+                .setNegativeButton("Đóng", null)
+                .setPositiveButton("Mở cài đặt", (d, w) -> {
+                    Intent settings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", getPackageName(), null));
+                    if (settings.resolveActivity(getPackageManager()) != null) startActivity(settings);
+                }));
+    }
+
+    private void openScanner() {
+        Intent intent = new Intent(this, CaptureActivity.class)
+                .setAction(Intents.Scan.ACTION)
+                .putExtra(Intents.Scan.FORMATS, "QR_CODE")
+                .putExtra(Intents.Scan.PROMPT_MESSAGE, "Quét mã trên máy thu ngân")
+                .putExtra(Intents.Scan.BEEP_ENABLED, false)
+                .putExtra(Intents.Scan.ORIENTATION_LOCKED, false);
+        try {
+            startActivityForResult(intent, QR_REQUEST);
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "Không mở được máy ảnh. Kiểm tra quyền máy ảnh của Ốc 11.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        com.google.zxing.integration.android.IntentResult scan =
-                com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(request, result, data);
-        if (scan == null || scan.getContents() == null) return;
+        if (request != QR_REQUEST || result != RESULT_OK || data == null) return;
+        String raw = data.getStringExtra(Intents.Scan.RESULT);
+        if (raw == null) return;
         try {
-            JSONObject qr = new JSONObject(scan.getContents());
+            JSONObject qr = new JSONObject(raw);
             String pin = qr.getString("pin");
             if (!pin.matches("[a-f0-9]{64}") || !pin.substring(0, 24).equals(qr.getString("pc"))
                     || qr.getJSONArray("ips").length() == 0 || !qr.has("ticket")) throw new Exception();
