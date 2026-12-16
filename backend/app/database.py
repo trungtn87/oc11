@@ -1254,6 +1254,11 @@ def init_db() -> None:
         )
 
         connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_purchase_receipts_payment_ref "
+            "ON purchase_receipts(payment_reference_code)"
+        )
+
+        connection.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_purchase_receipts_replaces
             ON purchase_receipts (replaces_receipt_id)
@@ -1436,6 +1441,20 @@ def init_db() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_purchase_lines_item "
             "ON purchase_receipt_items(item_id, purchase_receipt_id)"
+        )
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS daily_reconciliations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_day TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                snapshot TEXT NOT NULL,
+                counts TEXT NOT NULL,
+                note TEXT NOT NULL
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reconciliation_day ON daily_reconciliations(business_day,id)"
         )
 
         connection.commit()

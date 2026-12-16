@@ -10,6 +10,7 @@ from .backup import backup_database
 from .backup_routes import router as backup_router
 from .database import init_db
 from .dashboard import router as dashboard_router
+from .reports import router as reports_router
 from .cost_recipes import router as cost_router
 from .consumption import router as consumption_router
 from .fund_accounts import router as fund_accounts_router
@@ -60,6 +61,7 @@ async def disable_frontend_cache(request: Request, call_next):
 
 app.include_router(sync_service.admin)
 app.include_router(dashboard_router)
+app.include_router(reports_router)
 app.include_router(item_groups_router)
 app.include_router(cost_router)
 app.include_router(consumption_router)

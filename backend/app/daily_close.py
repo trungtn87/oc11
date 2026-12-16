@@ -1,0 +1,135 @@
+"""Append-only daily cash reconciliation. Saving never posts a voucher."""
+
+import hashlib
+import json
+from datetime import date, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, StrictInt
+
+from .backup import backup_database
+from .database import connect
+from .report_queries import FLOWS, bounds, period, rows
+
+router = APIRouter()
+
+BALANCES = """
+WITH ledger AS (
+ SELECT fund_account_id, date(transaction_time) day,transaction_type kind,
+        CASE WHEN direction='IN' THEN amount ELSE -amount END amount
+ FROM fund_transactions WHERE is_void=0 AND date(transaction_time)<=:end
+)
+SELECT f.id,f.name,f.type,f.is_active,
+       SUM(CASE WHEN day<:end THEN amount ELSE 0 END) opening,
+       SUM(CASE WHEN day=:end AND kind='NORMAL' AND amount>0 THEN amount ELSE 0 END) income,
+       SUM(CASE WHEN day=:end AND kind='NORMAL' AND amount<0 THEN -amount ELSE 0 END) expense,
+       SUM(CASE WHEN day=:end AND kind='TRANSFER' THEN amount ELSE 0 END) transfer,
+       SUM(CASE WHEN day=:end AND kind NOT IN ('NORMAL','TRANSFER') THEN amount ELSE 0 END) adjustment,
+       COALESCE(SUM(amount),0) closing
+FROM fund_accounts f LEFT JOIN ledger l ON l.fund_account_id=f.id
+GROUP BY f.id HAVING f.is_active OR COUNT(l.day)>0
+ORDER BY f.type DESC,f.id
+"""
+
+
+def checksum(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
+def daily_snapshot(db, day):
+    args = bounds(day, day)
+    accounts = rows(db, BALANCES, args)
+    totals = period(db, "closing", day, day)["totals"]
+    # Only day-of-payment vouchers determine cash movement, including debts.
+    totals.update(
+        dict(
+            db.execute(
+                f"""
+        SELECT COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='CASH' THEN income END),0) cash_sales,
+               COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='BANK' THEN income END),0) bank_sales,
+               COALESCE(SUM(CASE WHEN kind='Thu nợ bán hàng' THEN income END),0) old_debt,
+               COALESCE(SUM(CASE WHEN source_type='PURCHASE_RECEIPT' THEN expense END),0) buying,
+               COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense END),0) freight
+        FROM ({FLOWS})
+    """,
+                args,
+            ).fetchone()
+        )
+    )
+    totals["open_orders"] = db.execute(
+        "SELECT COUNT(*) FROM sales_orders WHERE status='OPEN' AND date(order_time)<=:end", args
+    ).fetchone()[0]
+    for key in ("opening", "transfer", "adjustment", "closing"):
+        totals[key] = sum(r[key] for r in accounts)
+    return {"day": day.isoformat(), "accounts": accounts, "totals": totals}
+
+
+def current(db, day):
+    snapshot = daily_snapshot(db, day)
+    saved = db.execute(
+        "SELECT MAX(id) FROM daily_reconciliations WHERE business_day=?", (day.isoformat(),)
+    ).fetchone()[0]
+    return snapshot, checksum([snapshot, saved])
+
+
+@router.get("/closing")
+def get_close(day: date):
+    with connect() as db:
+        db.execute("BEGIN")
+        snapshot, token = current(db, day)
+        history = rows(
+            db,
+            """SELECT id,recorded_at,counts,note,snapshot FROM daily_reconciliations
+                              WHERE business_day=? ORDER BY id DESC""",
+            (day.isoformat(),),
+        )
+        for entry in history:
+            entry["counts"] = json.loads(entry["counts"])
+            entry["snapshot"] = json.loads(entry["snapshot"])
+            entry["changed"] = snapshot != entry["snapshot"]
+    return {**snapshot, "token": token, "history": history}
+
+
+class Reconciliation(BaseModel):
+    day: date
+    token: str = Field(min_length=64, max_length=64)
+    counts: dict[int, Annotated[StrictInt, Field(ge=0, le=9_007_199_254_740_991)]]
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/closing", status_code=201)
+def save_close(form: Reconciliation):
+    if form.day > date.today():
+        raise HTTPException(422, "Không thể chốt ngày tương lai.")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot, token = current(db, form.day)
+        if token != form.token:
+            raise HTTPException(
+                409, "Sổ quỹ hoặc biên bản đã thay đổi. Tải lại để đối chiếu trước khi chốt."
+            )
+        accounts = {r["id"]: r for r in snapshot["accounts"]}
+        if not form.counts or form.counts.keys() - accounts.keys():
+            raise HTTPException(422, "Kiểm tra số thực tế và quỹ cần đối chiếu.")
+        if any(
+            r["type"] == "CASH" and r["is_active"] and i not in form.counts for i, r in accounts.items()
+        ):
+            raise HTTPException(422, "Nhập số đếm thực tế của từng quỹ tiền mặt đang dùng.")
+        if any(v != accounts[k]["closing"] for k, v in form.counts.items()) and not form.note.strip():
+            raise HTTPException(422, "Ghi chú lý do chênh lệch trước khi lưu.")
+        saved = db.execute(
+            """
+            INSERT INTO daily_reconciliations(business_day,recorded_at,snapshot,counts,note)
+            VALUES(?,?,?,?,?)
+        """,
+            (
+                form.day.isoformat(),
+                datetime.now().isoformat(timespec="seconds"),
+                json.dumps(snapshot),
+                json.dumps(form.counts),
+                form.note.strip(),
+            ),
+        ).lastrowid
+    backup_database(reason="daily-reconciliation")
+    return {"id": saved}

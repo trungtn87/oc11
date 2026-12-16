@@ -9,7 +9,7 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 # A settled header already includes shipping. Older headers (including later
 # debt payments) may have only the outgoing money entries or a reference code.
-PURCHASE_TOTALS = """
+PURCHASE_CTE = """
 WITH receipts AS MATERIALIZED (
     SELECT r.*,
         CASE WHEN payment_status = 'PAID' AND actual_paid_amount IS NOT NULL
@@ -37,6 +37,8 @@ WITH receipts AS MATERIALIZED (
     FROM purchase_receipts r
     WHERE is_void = 0 AND date(receipt_time) BETWEEN ? AND ?
 )
+"""
+PURCHASE_TOTALS = PURCHASE_CTE + """
 SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total,
        COALESCE(SUM(paid), 0) AS paid,
        COUNT(*) FILTER (WHERE payment_status = 'DEBT') AS debt_count,
