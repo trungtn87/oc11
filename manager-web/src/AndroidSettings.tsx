@@ -6,6 +6,7 @@ type Status = {
   pc: string;
   seconds: number;
   mdns: boolean;
+  ips?: string[];
   qr: { ips: string[] } | null;
   pending: { model: string; id: string } | null;
   devices: Record<string, string>;
@@ -47,12 +48,15 @@ export default function AndroidSettings() {
         <Space direction="vertical" size="middle" style={{width:"100%"}}>
           <Typography.Text>Mở ứng dụng Ốc 11 trên điện thoại cùng mạng nội bộ, chọn Quét mã PC.
             Chỉ duyệt khi mã trên hai màn hình trùng nhau.</Typography.Text>
-          {!state.mdns && <Alert type="warning" message="Chưa phát hiện dịch vụ tìm máy. Nếu đổi IP, hãy quét mã mới." />}
+          {state.ips && (state.ips.length
+            ? <Typography.Text strong>IP máy tính · {state.ips.join(" · ")}</Typography.Text>
+            : <Alert type="warning" message="PC chưa có địa chỉ mạng nội bộ. Kiểm tra Wi-Fi hoặc dây mạng." />)}
+          {!state.mdns && <Alert type="warning" message="Chưa phát được tín hiệu tìm máy. Điện thoại đã ghép có thể chọn Nhập IP máy tính khi đồng bộ thất bại." />}
           {state.qr && (state.qr.ips.length ? <Flex gap={24} align="center" wrap>
             <QRCode value={JSON.stringify(state.qr)} size={248} errorLevel="M" />
             <Space direction="vertical">
               <Typography.Title level={4}>Còn {state.seconds} giây</Typography.Title>
-              <Typography.Text type="secondary">{state.qr.ips.join(" · ")}</Typography.Text>
+              {!state.ips && <Typography.Text type="secondary">{state.qr.ips.join(" · ")}</Typography.Text>}
               <Button onClick={() => void request("cancel")}>Hủy mã</Button>
             </Space>
           </Flex> : <Alert type="warning" message="Kết nối PC vào mạng nội bộ của quán rồi tạo lại mã." />)}

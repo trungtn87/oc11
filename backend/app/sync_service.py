@@ -114,9 +114,10 @@ class Hub:
             elif action == "revoke":
                 self.devices.pop(identifier, None)
                 self.save("devices", self.devices)
+            ips = addresses()
             qr = dict(pc=self.pc, name=self.name, pin=self.pin, port=PORT,
-                      ips=addresses(), ticket=self.ticket) if self.ticket else None
-            return dict(name=self.name, pc=self.pc, qr=qr, pending=self.pending,
+                      ips=ips, ticket=self.ticket) if self.ticket else None
+            return dict(name=self.name, pc=self.pc, ips=ips, qr=qr, pending=self.pending,
                         seconds=max(0, int(self.until-time.monotonic())), mdns=self.mdns,
                         devices=self.devices, history=self.history)
 
@@ -169,16 +170,21 @@ class Hub:
                             zc = None
                         if ips:
                             zc = Zeroconf(interfaces=ips, ip_version=IPVersion.V4Only)
-                            host = "OC11-" + self.pc
+                            # A DHCP change must invalidate both cached SRV and A records.
+                            # Keep the paired identity as the prefix for older phones.
+                            suffix = ips[0].replace(".", "-") if len(ips) == 1 else digest(",".join(ips))[:12]
+                            host = f"OC11-{self.pc}-{suffix}"
+                            # Older Android resolvers expose only one A record, often a VPN adapter.
                             info = ServiceInfo(SERVICE, host + "." + SERVICE, port=PORT,
-                                               parsed_addresses=ips, server=host + ".local.")
+                                               parsed_addresses=ips, server=host + ".local.",
+                                               properties={"ipv4": ",".join(ips[:12])})
                             zc.register_service(info, allow_name_change=True)
                             self.mdns = True
                         current = ips
                 except Exception:
                     self.mdns = False
                     current = None
-                self.stop.wait(5)
+                self.stop.wait(2)
         finally:
             if zc:
                 zc.close()

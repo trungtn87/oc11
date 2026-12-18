@@ -26,6 +26,7 @@ final class SyncRun {
     private final String run = random(8);
     private final JSONObject qr;
     private final boolean loadOnly;
+    private final String preferredIp;
     private ApiClient api;
     private LocalStore store;
     private int purchases, counts;
@@ -37,18 +38,23 @@ final class SyncRun {
         return context.getSharedPreferences("oc11_pair", Context.MODE_PRIVATE);
     }
 
-    private SyncRun(Context context, JSONObject qr, boolean loadOnly) {
+    private SyncRun(Context context, JSONObject qr, boolean loadOnly, String preferredIp) {
         ctx = context.getApplicationContext();
         prefs = prefs(ctx);
         this.qr = qr;
         this.loadOnly = loadOnly;
+        this.preferredIp = preferredIp;
     }
 
     static void start(Context context, JSONObject qr, boolean loadOnly) {
+        start(context, qr, loadOnly, null);
+    }
+
+    static void start(Context context, JSONObject qr, boolean loadOnly, String preferredIp) {
         if (!busy.compareAndSet(false, true)) return;
         progress = "Bắt đầu đồng bộ…";
         worker.execute(() -> {
-            try { new SyncRun(context, qr, loadOnly).execute(); }
+            try { new SyncRun(context, qr, loadOnly, preferredIp).execute(); }
             finally { busy.set(false); }
         });
     }
@@ -116,7 +122,7 @@ final class SyncRun {
 
     private void find() throws Exception {
         stage("Đang tìm máy thu ngân");
-        new PcDiscovery(ctx, api).find(prefs.getString("ip", ""));
+        new PcDiscovery(ctx, api).find(preferredIp != null ? preferredIp : prefs.getString("ip", ""));
         prefs.edit().putString("ip", api.ip).apply();
     }
 
@@ -207,7 +213,10 @@ final class SyncRun {
             }
         } catch (Exception err) {
             failure = err.getClass().getSimpleName();
-            problem = err instanceof IOException ? "Kiểm tra OC11 trên PC và Wi-Fi của quán." :
+            problem = err instanceof PcDiscovery.UnverifiedPc ? err.getMessage()
+                    : err instanceof IOException && step.equals("Đang tìm máy thu ngân")
+                    ? "Không tìm thấy PC. Kiểm tra Wi-Fi cùng mạng LAN rồi chọn Nhập IP máy tính."
+                    : err instanceof IOException ? "Kiểm tra OC11 trên PC và Wi-Fi của quán." :
                     err instanceof ApiClient.Problem || err.getClass() == Exception.class
                             ? err.getMessage() : "Lỗi tại bước " + step + ". Dữ liệu cũ được giữ nguyên.";
             if (loading) outcome = "Chưa tải được dữ liệu mới. Vẫn giữ dữ liệu cũ.";

@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
     private TextView cacheText;
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
-    private Button syncButton, retryScan;
+    private Button syncButton, retryScan, retryIp;
     private final Set<String> expandedReceiptDays = new HashSet<>();
     private String latestReceiptDay;
     private int visibleReceiptDays = RECEIPT_DAYS_PER_PAGE;
@@ -158,6 +158,9 @@ public class MainActivity extends Activity {
         syncButton.setOnClickListener(v -> syncManually());
         status.addView(syncButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        retryIp = ui.button("Nhập IP máy tính", AppUi.BUTTON_QUIET);
+        retryIp.setOnClickListener(v -> enterPcIp());
+        status.addView(retryIp);
         retryScan = ui.button("Quét lại mã PC", AppUi.BUTTON_QUIET);
         retryScan.setOnClickListener(v -> scanPc());
         status.addView(retryScan);
@@ -185,6 +188,7 @@ public class MainActivity extends Activity {
         boolean busy = SyncRun.busy.get();
         syncButton.removeCallbacks(watchSync);
         retryScan.setVisibility(!busy && pc.getBoolean("failed", false) && pc.contains("pin") ? View.VISIBLE : View.GONE);
+        retryIp.setVisibility(retryScan.getVisibility());
         syncButton.setEnabled(!busy);
         syncButton.setText(!pc.contains("pin") ? "Quét mã PC" : pc.getBoolean("reload", false)
                 ? "Tải lại dữ liệu" : pc.getBoolean("failed", false) ? "Thử lại" : "Đồng bộ với máy tính");
@@ -547,6 +551,28 @@ public class MainActivity extends Activity {
         if (!SyncRun.busy.get()) return true;
         Toast.makeText(this, "Đang đồng bộ. Vui lòng chờ.", Toast.LENGTH_SHORT).show();
         return false;
+    }
+
+    private void enterPcIp() {
+        SharedPreferences pc = SyncRun.prefs(this);
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_PHONE);
+        input.setHint("192.168.1.10");
+        AlertDialog dialog = ui.show(ui.dialog("Nhập IP máy tính")
+                .setMessage("Trên PC, mở Cài đặt → Kết nối Android → Làm mới. Nhập IP máy tính đang hiển thị.")
+                .setView(input).setNegativeButton("Hủy", null)
+                .setPositiveButton("Thử lại", null));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String ip = input.getText().toString().trim();
+            if (!ApiClient.local(ip)) {
+                input.setError("Nhập địa chỉ IPv4 nội bộ của PC.");
+                return;
+            }
+            dialog.dismiss();
+            SyncRun.start(this, null, pc.getBoolean("reload", false), ip);
+            refreshHome();
+        });
     }
 
     private void syncManually() {

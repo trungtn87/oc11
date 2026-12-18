@@ -19,7 +19,7 @@ Khóa máy và danh sách điện thoại nằm trong `data/android-sync/`, tác
 | Chưa rõ PC đã nhận | Không sửa hoặc xóa. Kết nối lại rồi bấm **Thử lại**. App tra biên nhận và chỉ gửi lại đúng mã, đúng nội dung khi PC chưa có phiếu. |
 | Cần đối chiếu trên PC | Kiểm tra mã chứng từ, hàng, tiền và quỹ trên PC. Xử lý chênh lệch trước khi chọn **Đối chiếu phiếu** và nhập mã chứng từ. Phiếu được lưu riêng với nhãn đối chiếu thủ công, không gửi lại. Cũng áp dụng cho phiếu cũ chưa có dấu kiểm tra. |
 | Cần kiểm lại tồn | Kiểm lại các hàng được báo, tải tồn mới và mở **Sửa → Lấy mốc tồn mới**. Chỉ xác nhận sau khi đối chiếu số thực tế. Lưu và đồng bộ lại. |
-| Không thấy PC | Kiểm tra OC11, Wi-Fi nội bộ, chế độ ngủ và mạng khách. Nếu mDNS bị chặn, tạo mã mới rồi quét lại. App không gửi qua HTTP dự phòng. |
+| Không thấy PC | PC cắm dây LAN và điện thoại dùng Wi-Fi cần cùng mạng nội bộ, tránh Wi-Fi khách. Sau khi PC đổi IP, bấm **Thử lại**. Nếu vẫn lỗi, trên PC vào **Cài đặt → Kết nối Android → Làm mới**. Trên điện thoại đã ghép, chọn **Nhập IP máy tính**, nhập IP vừa hiển thị rồi bấm **Thử lại**. Địa chỉ chỉ được lưu khi xác minh đúng PC. Nếu IP trực tiếp cũng thất bại, kiểm tra OC11 đang mở, chế độ ngủ và tường lửa TCP 8443 trên mạng riêng. App không gửi qua HTTP dự phòng. |
 
 Trong **Xem lịch sử** trên Android hoặc **Kết nối Android → Làm mới** trên PC, sao chép chi tiết cùng mã lượt. Mỗi bên giữ 20 lượt. Lỗi trước khi kết nối tới PC chỉ hiện trên điện thoại. Nhật ký không chứa nội dung phiếu, khóa hay mã ghép.
 

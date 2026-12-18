@@ -124,3 +124,45 @@ def test_stale_stocktake_and_replay(services):
     stale = mobile.post(path+"send", json=dict(body, client_sync_id="test-stock-002"))
     assert stale.status_code == 409
     assert stale.json()["detail"]["items"][0]["item_id"] == item["id"]
+
+
+def test_dhcp_change_replaces_cached_service_without_repairing(services, monkeypatch):
+    _, hub, mobile = services
+    device = connect(hub, mobile)
+    changes = iter([["192.168.1.12"], [], ["192.168.1.78"]])
+    ips = next(changes)
+    events = []
+
+    class Publisher:
+        def __init__(self, interfaces, ip_version):
+            assert interfaces == ips
+
+        def register_service(self, info, allow_name_change):
+            assert info.port == 8443
+            assert info.parsed_addresses() == ips
+            assert info.properties[b"ipv4"] == ips[0].encode()
+            events.append(info)
+
+        def close(self):
+            events.append(None)
+
+    def advance(timeout):
+        nonlocal ips
+        assert hub.command("status")["ips"] == ips
+        assert hub.mdns == bool(ips)
+        try:
+            ips = next(changes)
+        except StopIteration:
+            hub.stop.set()
+
+    monkeypatch.setattr("backend.app.sync_service.addresses", lambda: ips)
+    monkeypatch.setattr("backend.app.sync_service.Zeroconf", Publisher)
+    monkeypatch.setattr(hub.stop, "wait", advance)
+    hub.advertise()
+    old, closed, new, stopped = events
+    assert closed is stopped is None
+    assert old.server != new.server
+    assert old.name == f"OC11-{hub.pc}-192-168-1-12._oc11._tcp.local."
+    assert new.name == f"OC11-{hub.pc}-192-168-1-78._oc11._tcp.local."
+    assert device in hub.devices
+    assert mobile.get(BASE + "identity").json() == {"pc": hub.pc}
