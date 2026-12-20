@@ -163,8 +163,9 @@ def payments(source: Literal["SALE", "PURCHASE_RECEIPT"], document_id: int):
     table = "sales_orders" if source == "SALE" else "purchase_receipts"
     with connect() as db:
         db.execute("BEGIN")
+        batch_column = "batch_payment_id" if source == "PURCHASE_RECEIPT" else "NULL"
         record = db.execute(
-            f"SELECT payment_reference_code FROM {table} WHERE id=?", (document_id,)
+            f"SELECT payment_reference_code, {batch_column} FROM {table} WHERE id=?", (document_id,)
         ).fetchone()
         if not record:
             raise HTTPException(404, "Chứng từ không tồn tại.")
@@ -176,6 +177,12 @@ def payments(source: Literal["SALE", "PURCHASE_RECEIPT"], document_id: int):
             "ref": record[0] or None,
             "direction": "Thu" if source == "SALE" else "Chi",
         }
+        if record[1] is not None:
+            return rows(
+                db,
+                f"SELECT * FROM ({FLOWS}) WHERE id=:batch AND source_type='PURCHASE_RECEIPT_BATCH'",
+                {**args, "batch": record[1]},
+            )
         linked = rows(
             db,
             f"""SELECT * FROM ({FLOWS})

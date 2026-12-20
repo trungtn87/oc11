@@ -49,9 +49,12 @@ def daily_snapshot(db, day):
         SELECT COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='CASH' THEN income END),0) cash_sales,
                COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='BANK' THEN income END),0) bank_sales,
                COALESCE(SUM(CASE WHEN kind='Thu nợ bán hàng' THEN income END),0) old_debt,
-               COALESCE(SUM(CASE WHEN source_type='PURCHASE_RECEIPT' THEN expense END),0) buying,
-               COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense END),0) freight
-        FROM ({FLOWS})
+               COALESCE(SUM(CASE WHEN source_type IN ('PURCHASE_RECEIPT','PURCHASE_RECEIPT_BATCH') THEN expense END),0) buying,
+               COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense
+                   WHEN source_type='PURCHASE_RECEIPT_BATCH' THEN
+                       (SELECT SUM(shipping_fee) FROM purchase_receipts WHERE batch_payment_id=flows.id)
+                   END),0) freight
+        FROM ({FLOWS}) flows
     """,
                 args,
             ).fetchone()

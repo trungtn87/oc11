@@ -12,6 +12,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 import {
   deleteFundTransaction,
   getFundAccounts,
@@ -278,7 +279,12 @@ export default function FundVouchersPage({
     {
       title: "Thao tác",
       width: 125,
-      render: (_, row) => (
+      render: (_, row) => row.source_type === "PURCHASE_RECEIPT_BATCH" ? (
+        <Button type="link" size="small" onClick={(event) => {
+          event.stopPropagation();
+          openVoucher(row);
+        }}>Xem phiếu gộp</Button>
+      ) : (
         <Space size={0}>
           <Button type="link" size="small" disabled={!canEdit(row)}
             onClick={(event) => { event.stopPropagation(); openVoucher(row, true); }}>
@@ -386,6 +392,15 @@ export default function FundVouchersPage({
               <Button onClick={() => setEditing(false)}>Hủy</Button>
               <Button type="primary" loading={saving} onClick={() => void save()}>Lưu thay đổi</Button>
             </Space>
+          ) : selected?.source_type === "PURCHASE_RECEIPT_BATCH" ? (
+            <div className="supplier-modal-footer">
+              <VoidPurchaseBatchButton messageApi={messageApi} transactionId={selected.id} onVoided={() => {
+                closeVoucher();
+                void loadVouchers();
+                void loadAccounts();
+              }} />
+              <Button onClick={closeVoucher}>Đóng</Button>
+            </div>
           ) : (
             <div className="supplier-modal-footer">
               <Button danger disabled={!selectedEditable} onClick={() => selected && deleteVoucher(selected)}>Xóa</Button>
@@ -401,7 +416,17 @@ export default function FundVouchersPage({
           <>
             {!selectedEditable && (
               <Text type="secondary">
-                Giao dịch tự động hoặc giao dịch đặc biệt chỉ được xem tại đây.
+                {selected.source_type === "PURCHASE_RECEIPT_BATCH"
+                  ? "Các phiếu nhập đã thanh toán chung"
+                  : "Giao dịch tự động hoặc giao dịch đặc biệt chỉ được xem tại đây."}
+                {selected.batch_receipts?.map((receipt) => (
+                  <Button key={receipt.id} type="link" onClick={() => {
+                    onOpenSourceDocument?.("PURCHASE_RECEIPT", String(receipt.id));
+                    closeVoucher();
+                  }}>
+                    {receipt.receipt_code} · {formatMoney(receipt.total_amount)} đ
+                  </Button>
+                ))}
                 {selected.source_type && selected.source_id && onOpenSourceDocument && (
                   <Button type="link" onClick={() => {
                     onOpenSourceDocument(selected.source_type as string, selected.source_id as string);

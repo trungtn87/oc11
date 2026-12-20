@@ -40,6 +40,7 @@ export default function Details({ target, period, onOpen, onClose, back }: Props
                 <Pair name="Quỹ" value={r.account} />
                 <Pair name="Nội dung" value={r.description || "—"} />
                 <Pair name="Ghi chú" value={r.note || "—"} />
+                {source === "PURCHASE_RECEIPT_BATCH" && <Pair name="Phiếu nhập" value={r.origin} />}
                 {(source === "SALE" || source === "PURCHASE_RECEIPT") && id > 0 && (
                   <Button block onClick={() => onOpen({ type: source, id })}>
                     Mở chứng từ gốc {r.origin}
@@ -128,6 +129,7 @@ export default function Details({ target, period, onOpen, onClose, back }: Props
             >
               <span>
                 {p.code} · {p.kind}
+                {p.source_type === "PURCHASE_RECEIPT_BATCH" && <small>Tổng chi cho {p.origin}</small>}
                 <small>
                   {dateText(String(p.stamp))} · {p.account}
                 </small>

@@ -13,6 +13,7 @@ import type {
   PaymentQrInput,
   PaymentQrPrintInput,
   FundTransactionCreateInput,
+  PurchaseBatchDetail,
   FundTransactionCreateOutput,
   FundTransactionUpdateInput,
   FundTransactionList,
@@ -397,6 +398,14 @@ export function updateFundTransaction(
     method: "PUT",
     body: JSON.stringify(payload)
   });
+}
+
+export function getPurchaseBatch(id: number) {
+  return request<PurchaseBatchDetail>(`/api/fund-transactions/${id}/purchase-batch`);
+}
+
+export function voidPurchaseBatch(id: number) {
+  return request<PurchaseBatchDetail>(`/api/fund-transactions/${id}/void-purchase-batch`, { method: "POST" });
 }
 
 export function deleteFundTransaction(id: number): Promise<{ deleted: boolean }> {
