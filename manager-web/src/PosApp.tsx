@@ -56,6 +56,8 @@ import type {
   SurchargePreset
 } from "./types";
 import "./PosApp.css";
+import PosTableMap from "./PosTableMap";
+import { oc11LogoDataUri } from "./oc11LogoData";
 import PosDashboard from "./PosDashboard";
 import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
@@ -87,21 +89,6 @@ const money = (value: number) =>
 const normalizeMenuSearch = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d").replace(/Đ/g, "D").toLocaleLowerCase("vi");
-
-function defaultPosition(index: number) {
-  return {
-    x: 4 + (index % 5) * 19,
-    y: 6 + Math.floor(index / 5) * 19
-  };
-}
-
-function tablePosition(table: RestaurantTable, index: number) {
-  if (table.pos_x === 0 && table.pos_y === 0) return defaultPosition(index);
-  return {
-    x: Math.max(0, Math.min(84, table.pos_x)),
-    y: Math.max(0, Math.min(84, table.pos_y))
-  };
-}
 
 function rowTotal(line: CartLine): number {
   return (
@@ -154,6 +141,7 @@ export default function PosApp() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editingOrder, setEditingOrder] = useState<SaleOrder | null>(null);
+  const [guestCount, setGuestCount] = useState(0);
   const [tableId, setTableId] = useState<number | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [kitchenStatus, setKitchenStatus] = useState<PosKitchenStatus | null>(null);
@@ -169,6 +157,7 @@ export default function PosApp() {
   const [surchargeName, setSurchargeName] = useState("");
   const [surchargeAmount, setSurchargeAmount] = useState(0);
   const [surchargeSaving, setSurchargeSaving] = useState(false);
+  const [moving, setMoving] = useState<SaleOrder | null>(null);
   const [tableActions, setTableActions] = useState<RestaurantTable | null>(null);
   const [cancelOrder, setCancelOrder] = useState<SaleOrder | null>(null);
   const [cancelReason, setCancelReason] = useState("Khách hủy Order");
@@ -198,13 +187,16 @@ export default function PosApp() {
   const [messageApi, contextHolder] = message.useMessage();
   const [navigationModal, navigationModalHolder] = Modal.useModal();
 
+  const refreshRevision = useRef(0);
   async function refresh() {
+    const revision = ++refreshRevision.current;
     const [areaRows, tableRows, openOrders] = await Promise.all([
       getRestaurantAreas(true),
       getRestaurantTables({ active_only: true }),
       getSaleOrders({ status: "OPEN" })
     ]);
 
+    if (revision !== refreshRevision.current) return;
     setAreas(areaRows);
     setTables(tableRows);
     setOrders(openOrders.filter((order) => order.order_type === "DINE_IN"));
@@ -243,16 +235,6 @@ export default function PosApp() {
       cancelled = true;
     };
   }, [salesRequested]);
-
-  const selectedArea =
-    areas.find((area) => area.id === selectedAreaId) ?? null;
-  const areaTables = tables
-    .filter((table) => table.area_id === selectedAreaId)
-    .sort(
-      (a, b) => a.display_order - b.display_order || a.id - b.id
-    );
-  const emptyCount = tables.filter((table) => !table.open_order_id).length;
-  const areaEmptyCount = areaTables.filter((table) => !table.open_order_id).length;
 
   const groups = useMemo(() => {
     const unique = new Map<number, string>();
@@ -322,18 +304,19 @@ export default function PosApp() {
 
   function changeKitchenNote(value: string) {
     setKitchenNote(value);
-    if (tableId !== null) {
-      if (value.trim()) kitchenNoteDrafts.current.set(tableId, value);
-      else kitchenNoteDrafts.current.delete(tableId);
+    if (editingOrder) {
+      if (value.trim()) kitchenNoteDrafts.current.set(editingOrder.id, value);
+      else kitchenNoteDrafts.current.delete(editingOrder.id);
     }
   }
 
   function newOrder(table: RestaurantTable) {
     setEditingOrder(null);
     setTableId(table.id);
+    setGuestCount(0);
     setCart([]);
     setKitchenStatus({ sent_items: [], retry_pending: false });
-    setKitchenNote(kitchenNoteDrafts.current.get(table.id) ?? "");
+    setKitchenNote("");
     setSelectedLineKey(null);
     setDirty(false);
     setSearch("");
@@ -347,7 +330,9 @@ export default function PosApp() {
       const [order, status] = await Promise.all([
         getSaleOrder(orderId), getPosKitchenStatus(orderId)
       ]);
-      if (order.status !== "OPEN" || order.order_type !== "DINE_IN") {
+      if (order.status !== "OPEN" || order.order_type !== "DINE_IN" ||
+          (tableActions && tableActions.id !== order.table_id)) {
+        setTableActions(null);
         messageApi.warning("Order này không còn đang phục vụ.");
         await refresh();
         return;
@@ -361,6 +346,7 @@ export default function PosApp() {
       setEditingOrder(order);
       setKitchenStatus(status);
       setTableId(order.table_id);
+      setGuestCount(order.guest_count);
       setCart(
         order.items.map((item) => ({
           key: `saved-${item.id}`,
@@ -377,7 +363,7 @@ export default function PosApp() {
           }))
         }))
       );
-      setKitchenNote(order.table_id === null ? "" : kitchenNoteDrafts.current.get(order.table_id) ?? "");
+      setKitchenNote(kitchenNoteDrafts.current.get(order.id) ?? "");
       setSelectedLineKey(null);
       setDirty(false);
       setSearch("");
@@ -388,6 +374,35 @@ export default function PosApp() {
       messageApi.error(
         error instanceof Error ? error.message : "Không mở được Order."
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startTableMove() {
+    if (busy || cancelLoading || !tableActions?.open_order_id) return;
+    setBusy(true);
+    try {
+      const [order, kitchen] = await Promise.all([
+        getSaleOrder(tableActions.open_order_id),
+        getPosKitchenStatus(tableActions.open_order_id),
+        refresh()
+      ]);
+      if (order.status !== "OPEN" || order.order_type !== "DINE_IN" ||
+          order.table_id !== tableActions.id) {
+        setTableActions(null);
+        messageApi.warning("Đơn đã thay đổi. Hãy chọn lại bàn trên sơ đồ.");
+        return;
+      }
+      if (kitchen.retry_pending) {
+        messageApi.warning("Chọn Tiếp tục order và gửi lại phần phiếu còn thiếu trước khi chuyển bàn.");
+        return;
+      }
+      setTableActions(null);
+      setMoving(order);
+    } catch (error) {
+      setTableActions(null);
+      messageApi.error(error instanceof Error ? error.message : "Không mở được đơn.");
     } finally {
       setBusy(false);
     }
@@ -522,7 +537,8 @@ export default function PosApp() {
     const payload: SaleOrderInput = {
       order_type: "DINE_IN",
       table_id: tableId,
-      guest_count: editingOrder?.guest_count ?? 0,
+      expected_version: editingOrder?.version,
+      guest_count: guestCount,
       customer_id: editingOrder?.customer_id ?? null,
       note: editingOrder?.note ?? null,
       payment_status: "DEBT", // compatibility with old installed POS
@@ -546,6 +562,7 @@ export default function PosApp() {
         ? await updateSaleOrder(editingOrder.id, payload)
         : await createSaleOrder(payload);
       setDirty(false);
+      if (kitchenNote.trim()) kitchenNoteDrafts.current.set(saved.id, kitchenNote);
       setEditingOrder(saved);
       if (returnToMap) setView("MAP");
       messageApi.success(`Đã lưu ${saved.order_code}.`);
@@ -615,7 +632,7 @@ export default function PosApp() {
     setBusy(true);
     const noteForThisPrint = kitchenNote;
     try {
-      const ticket = await sendSaleOrderToKitchen(saved.id, noteForThisPrint);
+      const ticket = await sendSaleOrderToKitchen(saved.id, noteForThisPrint, saved.version);
       if (ticket.print_status === "NO_NEW_ITEMS") {
         messageApi.info("Không có món mới cần gửi bếp.");
         return;
@@ -628,9 +645,7 @@ export default function PosApp() {
         return;
       }
       setKitchenNote("");
-      if (saved.table_id !== null) {
-        kitchenNoteDrafts.current.delete(saved.table_id);
-      }
+      kitchenNoteDrafts.current.delete(saved.id);
       setEditingOrder({ ...saved, kitchen_sent_at: ticket.sent_at });
       const printedKitchen = ticket.printer_results.some(
         (row) => row.role === "KITCHEN" && !!row.printer_name && row.ok
@@ -684,7 +699,9 @@ export default function PosApp() {
     setBusy(true);
     try {
       const order = await getSaleOrder(orderId);
-      if (order.status !== "OPEN" || order.order_type !== "DINE_IN") {
+      if (order.status !== "OPEN" || order.order_type !== "DINE_IN" ||
+          (tableActions && tableActions.id !== order.table_id)) {
+        setTableActions(null);
         messageApi.warning("Order không còn đang phục vụ.");
         await refresh();
         return;
@@ -730,8 +747,8 @@ export default function PosApp() {
     const [order, funds] = await Promise.all([
       getSaleOrder(checkoutOrder.id), getFundAccounts()
     ]);
-    if (order.status !== "OPEN") {
-      messageApi.warning("Order không còn đang phục vụ. Đã cập nhật lại sơ đồ bàn.");
+    if (order.status !== "OPEN" || order.table_id !== checkoutOrder.table_id) {
+      messageApi.warning("Đơn đã thay đổi. Đã cập nhật lại sơ đồ bàn.");
       setEstimateOpen(false);
       setPaymentOpen(false);
       setCheckoutOrder(null);
@@ -815,7 +832,7 @@ export default function PosApp() {
     setCancelLoading(true);
     try {
       const order = await getSaleOrder(orderId);
-      if (order.status !== "OPEN") {
+      if (order.status !== "OPEN" || order.table_id !== tableActions?.id) {
         setTableActions(null);
         messageApi.warning("Order đã thay đổi. Đang làm mới sơ đồ bàn.");
         await refresh();
@@ -840,7 +857,7 @@ export default function PosApp() {
     setCancelSaving(true);
     setBusy(true);
     try {
-      const canceled = await voidSaleOrder(order.id, reason);
+      const canceled = await voidSaleOrder(order.id, reason, order.version);
       setCancelOrder(null);
       setTableActions(null);
       setCheckoutOrder(null);
@@ -849,7 +866,7 @@ export default function PosApp() {
       setCart([]);
       setDirty(false);
       setView("MAP");
-      if (canceled.table_id !== null) kitchenNoteDrafts.current.delete(canceled.table_id);
+      kitchenNoteDrafts.current.delete(canceled.id);
       setKitchenNote("");
       await refresh().catch(() =>
         messageApi.warning("Đã hủy Order nhưng chưa cập nhật được sơ đồ."));
@@ -955,6 +972,7 @@ export default function PosApp() {
     try {
       const paid = await paySaleOrder(checkoutOrder.id, {
         payment_method: paymentMethod,
+        expected_version: checkoutOrder.version,
         expected_total_amount: checkoutOrder.total_amount,
         fund_account_id: paymentMethod === "DEBT" ? null : paymentFundAccountId,
         actual_received_amount: paymentMethod === "DEBT" ? null : Math.round(paymentAmount),
@@ -967,7 +985,7 @@ export default function PosApp() {
         if (paid.receipt_image_saved === false)
           messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Chọn Ảnh hóa đơn để tải lại.", 7);
       }
-      if (paid.table_id !== null) kitchenNoteDrafts.current.delete(paid.table_id);
+      kitchenNoteDrafts.current.delete(paid.id);
       setKitchenNote("");
       setTableActions(null);
       setCheckoutOrder(null);
@@ -997,6 +1015,7 @@ export default function PosApp() {
     if (busy) return;
 
     function navigate() {
+      setMoving(null);
       setDirty(false);
       setView(next);
       if (next === "DASHBOARD") {
@@ -1023,7 +1042,7 @@ export default function PosApp() {
 
   return (
     <div
-      className="oc11-pos"
+      className={view === "MAP" ? "oc11-pos pos-map-mode" : "oc11-pos"}
       onClick={() => menuOpen && setMenuOpen(false)}
     >
       {contextHolder}
@@ -1031,6 +1050,7 @@ export default function PosApp() {
       <header className="pos-topbar">
         <button className="pos-home" type="button" aria-label="Trang chủ Ốc 11"
           onClick={() => setViewSafely("DASHBOARD")}>
+          {view === "MAP" && <img src={oc11LogoDataUri} alt="" />}
           <span aria-hidden="true">Ốc 11</span>
         </button>
         <nav className="pos-primary-nav" aria-label="Điều hướng POS">
@@ -1109,89 +1129,11 @@ export default function PosApp() {
       {view === "DASHBOARD" && <PosDashboard key={dashboardRevision} />}
 
       {view === "MAP" && (
-        <main className="pos-map-view">
-          <div className="pos-map-summary">
-            <strong>Toàn bộ nhà hàng:</strong>
-            <span>Trống {emptyCount}/{tables.length} bàn</span>
-            {selectedArea && (
-              <>
-                <span className="pos-map-chevron">›</span>
-                <strong>{selectedArea.name}:</strong>
-                <span>Trống {areaEmptyCount}/{areaTables.length} bàn</span>
-              </>
-            )}
-            <button
-              type="button"
-              className="pos-refresh"
-              onClick={() => void refresh().catch((error) =>
-                messageApi.error(
-                  error instanceof Error ? error.message : "Không làm mới được sơ đồ."
-                )
-              )}
-            >
-              ↻ Làm mới
-            </button>
-            <span className="pos-legend pos-legend-first">
-              <i className="empty" /> Bàn trống
-            </span>
-            <span className="pos-legend">
-              <i className="busy" /> Bàn đang phục vụ
-            </span>
-          </div>
-          <div className="pos-map-body">
-            <aside className="pos-area-list" aria-label="Khu vực bàn">
-              <h2>Khu vực</h2>
-              {areas.map((area) => {
-                const rows = tables.filter((table) => table.area_id === area.id);
-                const empty = rows.filter((table) => !table.open_order_id).length;
-                return (
-                  <button
-                    key={area.id}
-                    type="button"
-                    aria-pressed={selectedAreaId === area.id}
-                    onClick={() => setSelectedAreaId(area.id)}
-                  >
-                    <b>{area.name}</b>
-                    <span>{empty}/{rows.length} trống</span>
-                  </button>
-                );
-              })}
-              {!loading && areas.length === 0 && (
-                <div className="pos-empty">
-                  Chưa có khu vực. Thêm khu vực và bàn trong Web quản lý → Cài đặt.
-                </div>
-              )}
-            </aside>
-            <section className="pos-table-map">
-              {areaTables.map((table, index) => {
-                const position = tablePosition(table, index);
-                return (
-                  <button
-                    key={table.id}
-                    type="button"
-                    disabled={busy}
-                    className={`pos-table ${table.open_order_id ? "busy" : "empty"}`}
-                    style={{ left: `${position.x}%`, top: `${position.y}%` }}
-                    onClick={() => openTable(table)}
-                  >
-                    <span className="table-icon">▣</span>
-                    <strong>{table.name}</strong>
-                    {table.open_order_id !== null && (
-                      <>
-                        <small>{money(table.open_order_total ?? 0)} đ</small>
-                        <small>Đang phục vụ</small>
-                      </>
-                    )}
-                  </button>
-                );
-              })}
-              {!loading && selectedArea && areaTables.length === 0 && (
-                <div className="pos-empty">Khu vực này chưa có bàn.</div>
-              )}
-              {loading && <div className="pos-empty">Đang tải sơ đồ bàn...</div>}
-            </section>
-          </div>
-        </main>
+        <PosTableMap
+          areas={areas} tables={tables} areaId={selectedAreaId} setArea={setSelectedAreaId}
+          moving={moving} setMoving={setMoving} openTable={openTable}
+          loading={loading} busy={busy} setBusy={setBusy} refresh={refresh}
+        />
       )}
 
       {view === "ORDERS" && (
@@ -1308,6 +1250,13 @@ export default function PosApp() {
                     : "Order mới"}
                 </small>
               </div>
+              <label className="pos-guest">Khách
+                <InputNumber min={0} precision={0} placeholder="—" aria-label="Số khách"
+                  disabled={busy} value={guestCount || null} onChange={(value) => {
+                    setGuestCount(value ?? 0);
+                    setDirty(true);
+                  }} />
+              </label>
               <span className="pos-cart-status">Chưa thanh toán</span>
             </div>
             <div className="pos-cart-columns">
@@ -1618,24 +1567,28 @@ export default function PosApp() {
 
       <Modal
         open={tableActions !== null}
-        title={`Bàn ${tableActions?.name ?? ""} · Đang phục vụ`}
-        onCancel={() => setTableActions(null)}
+        title={`${tableActions?.area_name ?? ""} · ${tableActions?.name ?? ""} · Đang phục vụ`}
+        onCancel={() => { if (!busy && !cancelLoading) setTableActions(null); }}
         footer={null}
         destroyOnClose
       >
         <div className="pos-table-actions">
           <strong>{money(tableActions?.open_order_total ?? 0)} đ</strong>
-          <Button block className="pos-table-actions-continue" onClick={() => {
+          <Button block className="pos-table-actions-continue" disabled={busy || cancelLoading} onClick={() => {
             const id = tableActions?.open_order_id;
             setTableActions(null);
             if (id) void openExisting(id);
           }}>Tiếp tục order</Button>
+          <Button block className="pos-table-actions-move" loading={busy}
+            disabled={cancelLoading} onClick={() => void startTableMove()}>
+            Chuyển bàn
+          </Button>
           <Button block danger className="pos-table-actions-cancel"
             disabled={busy || cancelLoading} loading={cancelLoading}
             onClick={() => void openCancelFromTable()}>
             Hủy order
           </Button>
-          <Button block type="primary" className="pos-table-actions-payment" onClick={() => {
+          <Button block type="primary" className="pos-table-actions-payment" disabled={busy || cancelLoading} onClick={() => {
             const id = tableActions?.open_order_id;
             setTableActions(null);
             if (id) void startCheckout(id);

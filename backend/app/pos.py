@@ -20,7 +20,10 @@ from .pos_templates import (
     get_templates, put_template, render_kitchen_template, render_money_template,
     sample_print, with_print_style,
 )
-from .sales import select_item_surcharges, select_order, select_order_items, select_order_surcharges
+from .sales import (
+    check_order_version, select_item_surcharges, select_order,
+    select_order_items, select_order_surcharges,
+)
 from .settings import load_settings, save_settings
 
 
@@ -162,6 +165,7 @@ class PrintDestinationResult(BaseModel):
 
 
 class KitchenSendInput(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0)
     # Print-only: never write to orders, kitchen ticket JSON, logs or settings.
     temporary_note: str = Field(default="", max_length=500)
 
@@ -332,6 +336,7 @@ def create_area(payload: AreaInput) -> AreaOutput:
 def update_area(area_id: int, payload: AreaInput) -> AreaOutput:
     name = clean_name(payload.name)
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = connection.execute(
             "SELECT id FROM restaurant_areas WHERE id = ?", (area_id,)
         ).fetchone()
@@ -539,6 +544,7 @@ def create_tables_bulk(payload: BulkTableCreateInput) -> list[RestaurantTableOut
 def update_table(table_id: int, payload: RestaurantTableInput) -> RestaurantTableOutput:
     name = clean_name(payload.name)
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = select_table(connection, table_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy bàn.")
@@ -1213,6 +1219,19 @@ class KitchenStatusOutput(BaseModel):
     retry_pending: bool
 
 
+def pending_kitchen_ticket(connection, order_id: int):
+    return connection.execute(
+        """
+        SELECT * FROM kitchen_tickets
+        WHERE sales_order_id = ? AND print_status = 'FAILED'
+          AND kitchen_print_ok IS NOT NULL
+          AND check_print_ok IS NOT NULL
+          AND (kitchen_print_ok = 1 OR check_print_ok = 1)
+        ORDER BY id LIMIT 1
+        """, (order_id,),
+    ).fetchone()
+
+
 @router.get("/orders/{order_id}/kitchen-status", response_model=KitchenStatusOutput)
 def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
     """Read-only summary matching the same snapshots used by Gửi bếp."""
@@ -1235,16 +1254,7 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
                 )
                 sent[key] = sent.get(key, 0.0) + float(item["quantity"])
 
-        retry = connection.execute(
-            """
-            SELECT 1 FROM kitchen_tickets
-            WHERE sales_order_id = ? AND print_status = 'FAILED'
-              AND kitchen_print_ok IS NOT NULL
-              AND check_print_ok IS NOT NULL
-              AND (kitchen_print_ok = 1 OR check_print_ok = 1)
-            LIMIT 1
-            """, (order_id,),
-        ).fetchone()
+        retry = pending_kitchen_ticket(connection, order_id)
         return KitchenStatusOutput(
             sent_items=[
                 KitchenSentQuantity(
@@ -1274,19 +1284,11 @@ def send_order_to_kitchen(
                     detail="Chỉ gửi bếp với Order đang phục vụ.",
                 )
 
+            check_order_version(order, payload.expected_version if payload else None)
             # Retry only a partially printed batch. If neither printer succeeded,
             # make a fresh snapshot from the current order instead, so an edit
             # cannot accidentally send a stale failed ticket to the kitchen.
-            retry = connection.execute(
-                """
-                SELECT * FROM kitchen_tickets
-                WHERE sales_order_id = ? AND print_status = 'FAILED'
-                  AND kitchen_print_ok IS NOT NULL
-                  AND check_print_ok IS NOT NULL
-                  AND (kitchen_print_ok = 1 OR check_print_ok = 1)
-                ORDER BY id LIMIT 1
-                """, (order_id,),
-            ).fetchone()
+            retry = pending_kitchen_ticket(connection, order_id)
             if retry is not None:
                 ticket_id = int(retry["id"])
                 sent_at = retry["sent_at"]

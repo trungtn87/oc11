@@ -69,9 +69,14 @@
   opacity: .78;
 }
 
-.layout-table-icon {
-  font-size: 25px;
-  line-height: 1;
+.layout-table-seats {
+  background: #07547f;
+  color: white;
+  min-height: 28px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
   margin-bottom: 5px;
 }
 

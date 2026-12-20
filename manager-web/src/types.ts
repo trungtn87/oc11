@@ -873,6 +873,7 @@ export type SaleOrderItem = {
 };
 
 export type SaleOrder = {
+  version: number;
   receipt_image_saved?: boolean | null;
   id: number;
   order_code: string;
@@ -912,6 +913,7 @@ export type SaleOrder = {
 };
 
 export type SaleOrderInput = {
+  expected_version?: number;
   order_time?: string | null;
   order_type?: SaleOrderType | null;
   table_id?: number | null;
@@ -933,6 +935,7 @@ export type SaleOrderInput = {
 };
 
 export type SalePaymentInput = {
+  expected_version?: number;
   fund_account_id?: number | null;
   actual_received_amount?: number | null;
   payment_method?: "CASH" | "BANK" | "DEBT";
