@@ -56,6 +56,8 @@ import type {
   SurchargePreset
 } from "./types";
 import "./PosApp.css";
+import "./PosOrder.css";
+import PosOrderIcon from "./PosOrderIcon";
 import PosTableMap from "./PosTableMap";
 import { oc11LogoDataUri } from "./oc11LogoData";
 import PosDashboard from "./PosDashboard";
@@ -1042,7 +1044,8 @@ export default function PosApp() {
 
   return (
     <div
-      className={view === "MAP" ? "oc11-pos pos-map-mode" : "oc11-pos"}
+      className={view === "MAP" ? "oc11-pos pos-map-mode"
+        : view === "ORDERS" || view === "SALE" ? "oc11-pos pos-order-mode" : "oc11-pos"}
       onClick={() => menuOpen && setMenuOpen(false)}
     >
       {contextHolder}
@@ -1050,7 +1053,7 @@ export default function PosApp() {
       <header className="pos-topbar">
         <button className="pos-home" type="button" aria-label="Trang chủ Ốc 11"
           onClick={() => setViewSafely("DASHBOARD")}>
-          {view === "MAP" && <img src={oc11LogoDataUri} alt="" />}
+          {(view === "MAP" || view === "ORDERS" || view === "SALE") && <img src={oc11LogoDataUri} alt="" />}
           <span aria-hidden="true">Ốc 11</span>
         </button>
         <nav className="pos-primary-nav" aria-label="Điều hướng POS">
@@ -1140,7 +1143,7 @@ export default function PosApp() {
         <main className="pos-order-view">
           <div className="pos-order-toolbar">
             <b>Chờ thanh toán ({orders.length})</b>
-            <Button onClick={() => void refresh()}>Làm mới</Button>
+            <Button icon={<PosOrderIcon name="reload" />} onClick={() => void refresh()}>Làm mới</Button>
           </div>
           <div className="pos-active-orders">
             {orders.map((order) => (
@@ -1152,12 +1155,12 @@ export default function PosApp() {
                 onClick={() => void openExisting(order.id)}
               >
                 <div>
-                  <strong>{order.area_name} · {order.table_name}</strong>
+                  <strong><PosOrderIcon name="pin" size={19} />{order.area_name} · {order.table_name}</strong>
                   <span>{order.order_code}</span>
                 </div>
                 <div className="pos-active-order-total">
                   <b>{money(order.total_amount)} đ</b>
-                  <span>{timeSince(order.order_time)}</span>
+                  <span><PosOrderIcon name="time" size={16} />{timeSince(order.order_time)}</span>
                 </div>
               </button>
             ))}
@@ -1192,7 +1195,9 @@ export default function PosApp() {
               ))}
             </div>
             <div className="pos-search">
+              <h2>Thực đơn</h2>
               <Input
+                prefix={<PosOrderIcon name="search" size={19} />}
                 allowClear
                 placeholder="Tìm món trong thực đơn..."
                 value={search}
@@ -1245,6 +1250,7 @@ export default function PosApp() {
                     : "Chọn bàn"}
                 </strong>
                 <small>
+                  <PosOrderIcon name="receipt" size={15} />
                   {editingOrder
                     ? `${editingOrder.order_code} · Đang phục vụ`
                     : "Order mới"}
@@ -1336,7 +1342,9 @@ export default function PosApp() {
             </div>
             <div className="pos-cart-bottom">
               <div className="pos-kitchen-note">
-                <label htmlFor="pos-kitchen-note">Ghi chú gửi bếp (không lưu vào đơn)</label>
+                <label htmlFor="pos-kitchen-note">
+                  <PosOrderIcon name="edit" size={17} />Ghi chú gửi bếp (không lưu vào đơn)
+                </label>
                 <Input.TextArea
                   id="pos-kitchen-note"
                   value={kitchenNote}
@@ -1351,12 +1359,16 @@ export default function PosApp() {
                 <strong>{money(total)} đ</strong>
               </div>
               <div className="pos-create-actions">
-                <Button className="pos-kitchen-button" disabled={busy || !hasKitchenPending}
+                <Button className="pos-kitchen-button" icon={<PosOrderIcon name="chef" size={20} />}
+                  disabled={busy || !hasKitchenPending}
                   loading={busy} onClick={sendKitchen}>Gửi bếp</Button>
-                <Button danger disabled={busy} onClick={() => setViewSafely("MAP")}>Huỷ</Button>
-                <Button className="pos-save-order" disabled={!cart.length} loading={busy}
+                <Button danger icon={<PosOrderIcon name="close" />} disabled={busy}
+                  onClick={() => setViewSafely("MAP")}>Huỷ</Button>
+                <Button className="pos-save-order" icon={<PosOrderIcon name="save" size={19} />}
+                  disabled={!cart.length} loading={busy}
                   onClick={() => void saveOrder()}>Lưu</Button>
-                <Button className="pos-pay-button" type="primary" disabled={!cart.length || busy}
+                <Button className="pos-pay-button" icon={<PosOrderIcon name="wallet" size={19} />}
+                  type="primary" disabled={!cart.length || busy}
                   onClick={() => void checkoutFromSale()}>Tính tiền</Button>
               </div>
             </div>
