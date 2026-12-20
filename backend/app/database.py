@@ -1195,6 +1195,24 @@ def init_db() -> None:
                 "PRAGMA table_info(purchase_receipts)"
             ).fetchall()
         }
+        if "batch_payment_id" not in purchase_receipt_columns:
+            connection.execute(
+                "ALTER TABLE purchase_receipts ADD COLUMN batch_payment_id INTEGER REFERENCES fund_transactions(id)"
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_purchase_batch_payment "
+            "ON purchase_receipts(batch_payment_id) WHERE batch_payment_id IS NOT NULL"
+        )
+        # Keep the original allocation after clearing the receipts for re-payment.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS purchase_batch_voids (
+                transaction_id INTEGER PRIMARY KEY REFERENCES fund_transactions(id),
+                voided_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                snapshot TEXT NOT NULL
+            )
+            """
+        )
         if "client_sync_id" not in purchase_receipt_columns:
             connection.execute(
                 "ALTER TABLE purchase_receipts ADD COLUMN client_sync_id TEXT"

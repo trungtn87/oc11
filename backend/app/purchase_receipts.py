@@ -71,6 +71,7 @@ class PurchaseReceiptOutput(BaseModel):
     goods_paid_amount: int | None
     payment_status: str
     payment_reference_code: str | None
+    batch_payment_id: int | None
     payment_fund_account_id: int | None
     payment_account_type: str | None
     shipping_payment_reference_code: str | None
@@ -488,7 +489,9 @@ def payment_lookup(component: str) -> str:
         f"WHERE ft.direction = 'OUT' AND {match} {active} ORDER BY ft.id DESC LIMIT 1)"
         for active in ("AND ft.is_void = 0", "") for match in matches
     ]
-    return "COALESCE(" + ", ".join(lookups) + ")"
+    single = "COALESCE(" + ", ".join(lookups) + ")"
+    batch = "r.batch_payment_id" if component == "GOODS" else "CASE WHEN r.shipping_fee > 0 THEN r.batch_payment_id END"
+    return f"CASE WHEN r.batch_payment_id IS NOT NULL THEN {batch} ELSE {single} END"
 
 
 RECEIPT_HEADERS = f"""
@@ -614,6 +617,7 @@ def row_to_output(
         ),
         payment_status=row["payment_status"],
         payment_reference_code=row["payment_reference_code"],
+        batch_payment_id=row["batch_payment_id"],
         payment_fund_account_id=row["payment_fund_account_id"],
         payment_account_type=row["payment_account_type"],
         shipping_payment_reference_code=row["shipping_payment_reference_code"],
@@ -939,6 +943,8 @@ def update_purchase_receipt(
                 detail="Phiếu đã hủy không thể sửa.",
             )
 
+        if existing["batch_payment_id"] is not None:
+            raise HTTPException(409, "Không thể sửa riêng phiếu nhập đã thanh toán gộp.")
         existing_status = str(existing["payment_status"])
         if payment_status != existing_status:
             raise HTTPException(
@@ -1239,6 +1245,8 @@ def void_purchase_receipt_for_reentry(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Phiếu nhập đã được hủy trước đó.",
             )
+        if receipt["batch_payment_id"] is not None:
+            raise HTTPException(409, "Không thể hủy riêng phiếu nhập đã thanh toán gộp.")
         if receipt["payment_status"] != "PAID":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

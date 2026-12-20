@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -12,6 +13,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
 import {
   createFundTransaction,
@@ -178,7 +180,8 @@ function MoneyLedgerPage({
   const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
   const [quickCategorySaving, setQuickCategorySaving] = useState(false);
   const [voucherSource, setVoucherSource] = useState<VoucherPrefill | null>(null);
-  const debt = voucherSource?.source_type === "PURCHASE_RECEIPT" ? voucherSource : null;
+  const batch = voucherSource?.purchase_batch;
+  const debt = (batch || voucherSource?.source_type === "PURCHASE_RECEIPT") ? voucherSource : null;
   const shippingFee = debt?.shipping_fee ?? 0;
   const shippingOnly = shippingFee > 0 && shippingFee === debt?.amount;
   const paymentAccounts = allAccounts.filter((account) => account.is_active).map((account) => ({
@@ -406,6 +409,7 @@ function MoneyLedgerPage({
 
       const payload: FundTransactionCreateInput = {
         account_type: selectedVoucherAccount?.type ?? values.account_type,
+        purchase_batch: batch,
         expected_shipping_fee: debt?.shipping_fee,
         shipping_fund_account_id: shippingFee > 0 && !shippingOnly ? values.shipping_fund_account_id : undefined,
         fund_account_id: values.fund_account_id,
@@ -518,6 +522,12 @@ function MoneyLedgerPage({
       render: (value: string | null, row) => (
         <Space size={4} wrap>
           {value || ""}
+          {row.transaction?.source_type === "PURCHASE_RECEIPT_BATCH" && (
+            <VoidPurchaseBatchButton messageApi={messageApi} compact transactionId={row.transaction.id} onVoided={() => {
+              void loadAccounts();
+              void loadLedger();
+            }} />
+          )}
           {row.transaction?.direction === "OUT" && row.transaction.can_edit && (
             <Button type="link" size="small" onClick={() => openEditVoucher(row.transaction!)}>
               Sửa
@@ -546,6 +556,21 @@ function MoneyLedgerPage({
       key: "source_reference",
       width: "12%",
       render: (_, row) => {
+        const linked = row.transaction?.batch_receipts;
+        if (linked?.length) {
+          return (
+            <Dropdown trigger={["click"]} menu={{
+              items: linked.map((receipt) => ({
+                key: String(receipt.id),
+                label: `${receipt.receipt_code} · ${formatMoney(receipt.total_amount)} đ`
+              })),
+              onClick: ({ key }) => onOpenSourceDocument?.("PURCHASE_RECEIPT", key),
+              style: { maxHeight: 320, overflow: "auto" }
+            }}>
+              <Button type="link" size="small">{linked.length} phiếu nhập ▾</Button>
+            </Dropdown>
+          );
+        }
         if (row.is_opening || !row.source_type || !row.source_id) {
           return "";
         }
@@ -702,6 +727,7 @@ function MoneyLedgerPage({
         width={650}
         title={editingVoucher
           ? `Sửa ${voucherDirection === "IN" ? "phiếu thu" : "phiếu chi"} ${editingVoucher.reference_code || ""}`
+          : batch ? `Trả nợ gộp ${batch.receipts.length} phiếu nhập`
           : debt ? "Trả nợ phiếu nhập" : voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
         okText={debt ? "Xác nhận thanh toán" : "Lưu phiếu"}
         cancelText="Hủy"
@@ -712,8 +738,11 @@ function MoneyLedgerPage({
         <Form<VoucherForm> name={`ledger-${accountType}`} form={form} layout="vertical">
           {debt ? (
             <>
+              {batch && <p>Sau khi xác nhận, bạn không thể sửa hoặc hủy riêng từng phiếu nhập trong nhóm.</p>}
               <Form.Item
-                label={shippingOnly
+                label={batch
+                  ? `Quỹ thanh toán cả tiền hàng và phí vận chuyển · ${formatMoney(debt.amount)} đ`
+                  : shippingOnly
                   ? `Phí vận chuyển · ${formatMoney(shippingFee)} đ`
                   : `Tiền hàng · ${formatMoney(debt.amount - shippingFee)} đ`}
                 name="fund_account_id"

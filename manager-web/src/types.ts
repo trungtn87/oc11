@@ -112,6 +112,7 @@ export type FundAccountInput = Omit<
 
 
 export type FundTransaction = {
+  batch_receipts?: PurchaseBatchDetail["receipts"];
   id: number;
   fund_account_id: number;
   fund_account_name: string;
@@ -147,7 +148,22 @@ export type FundTransactionType =
   | "BALANCE_ADJUSTMENT"
   | "OPENING_BALANCE";
 
+export type PurchaseBatchDetail = {
+  reference_code: string;
+  fund_account_id: number;
+  fund_account_name: string;
+  supplier_name: string;
+  amount: number;
+  receipts: Pick<PurchaseReceipt, "id" | "receipt_code" | "total_amount">[];
+};
+
+export type PurchaseBatch = {
+  supplier_id: number;
+  receipts: Pick<PurchaseReceipt, "id" | "total_amount" | "shipping_fee">[];
+};
+
 export type FundTransactionCreateInput = {
+  purchase_batch?: PurchaseBatch;
   shipping_fund_account_id?: number;
   expected_shipping_fee?: number;
   account_type: FundAccountType;
@@ -229,6 +245,7 @@ export type PurchaseReceiptItem = {
 };
 
 export type PurchaseReceipt = {
+  batch_payment_id: number | null;
   id: number;
   receipt_code: string;
   supplier_id: number;
@@ -286,6 +303,7 @@ export type PurchaseReceiptInput = {
 };
 
 export type VoucherPrefill = {
+  purchase_batch?: PurchaseBatch;
   shipping_fee?: number;
   direction: "OUT";
   amount: number;

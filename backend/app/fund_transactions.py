@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import uuid
 from datetime import date, datetime
@@ -19,7 +20,23 @@ TRANSACTION_TYPES = {
 }
 
 
+class LinkedReceipt(BaseModel):
+    id: int
+    receipt_code: str
+    total_amount: int
+
+
+class PurchaseBatchDetail(BaseModel):
+    reference_code: str
+    fund_account_id: int
+    fund_account_name: str
+    supplier_name: str
+    amount: int
+    receipts: list[LinkedReceipt]
+
+
 class FundTransactionOutput(BaseModel):
+    batch_receipts: list[LinkedReceipt] = Field(default_factory=list)
     id: int
     fund_account_id: int
     fund_account_name: str
@@ -48,7 +65,19 @@ class FundTransactionListOutput(BaseModel):
     items: list[FundTransactionOutput]
 
 
+class DebtReceipt(BaseModel):
+    id: int = Field(gt=0, le=2**63 - 1)
+    total_amount: int = Field(gt=0)
+    shipping_fee: int = Field(ge=0)
+
+
+class PurchaseBatch(BaseModel):
+    supplier_id: int = Field(gt=0)
+    receipts: list[DebtReceipt] = Field(min_length=2)
+
+
 class FundTransactionCreateInput(BaseModel):
+    purchase_batch: PurchaseBatch | None = None
     account_type: str
     fund_account_id: int
     direction: str
@@ -262,6 +291,38 @@ def insert_transaction(
     return int(cursor.lastrowid)
 
 
+def validate_purchase_batch(
+    connection: sqlite3.Connection, batch: PurchaseBatch, amount: int
+) -> list[int]:
+    expected = {item.id: item for item in batch.receipts}
+    if len(expected) != len(batch.receipts):
+        raise HTTPException(422, "Không được chọn trùng phiếu nhập.")
+    receipts = connection.execute(
+        """
+        SELECT id, supplier_id, goods_total, shipping_fee, total_amount, payment_status, is_void
+        FROM purchase_receipts WHERE id IN (SELECT value FROM json_each(?))
+        """,
+        (json.dumps(list(expected)),),
+    ).fetchall()
+    if len(receipts) != len(expected):
+        raise HTTPException(404, "Không tìm thấy đầy đủ các phiếu nhập đã chọn.")
+    for row in receipts:
+        item = expected[row["id"]]
+        if row["supplier_id"] != batch.supplier_id:
+            raise HTTPException(422, "Các phiếu nhập phải thuộc cùng nhà cung cấp đã chọn.")
+        if row["is_void"] or row["payment_status"] != "DEBT":
+            raise HTTPException(409, "Có phiếu nhập đã hủy hoặc đã thanh toán. Vui lòng chọn lại.")
+        if (
+            row["total_amount"] != item.total_amount
+            or row["shipping_fee"] != item.shipping_fee
+            or row["goods_total"] + row["shipping_fee"] != row["total_amount"]
+        ):
+            raise HTTPException(409, "Tiền hàng hoặc phí vận chuyển đã thay đổi. Vui lòng chọn lại.")
+    if sum(row["total_amount"] for row in receipts) != amount:
+        raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền các phiếu nhập.")
+    return list(expected)
+
+
 def purchase_debt_parts(
     connection: sqlite3.Connection,
     payload: FundTransactionCreateInput,
@@ -323,13 +384,16 @@ def create_fund_transaction(
     source_type = clean_text(payload.source_type)
     source_id = clean_text(payload.source_id)
     purchase = source_type == "PURCHASE_RECEIPT"
-    if purchase and (direction != "OUT" or transaction_type != "NORMAL"):
+    batch = payload.purchase_batch
+    if (source_type == "PURCHASE_RECEIPT_BATCH") != (batch is not None) or (batch and source_id):
+        raise HTTPException(422, "Thông tin phiếu nhập thanh toán gộp không hợp lệ.")
+    if (purchase or batch) and (direction != "OUT" or transaction_type != "NORMAL"):
         raise HTTPException(422, "Trả nợ phiếu nhập phải dùng phiếu chi thông thường.")
     if not purchase and (payload.shipping_fund_account_id is not None or payload.expected_shipping_fee is not None):
-        raise HTTPException(422, "Chỉ tách phí vận chuyển khi trả nợ phiếu nhập.")
+        raise HTTPException(422, "Chỉ tách phí vận chuyển khi trả nợ từng phiếu nhập.")
 
     with connect() as connection:
-        if purchase:
+        if purchase or batch:
             connection.execute("BEGIN IMMEDIATE")
         account = get_account(connection, payload.fund_account_id)
 
@@ -543,7 +607,9 @@ def create_fund_transaction(
             get_category(connection, payload.category_id, direction)
 
             parts: list[tuple[str | None, int, int]] = [(None, payload.fund_account_id, payload.amount)]
-            if purchase:
+            if batch:
+                batch_ids = validate_purchase_batch(connection, batch, payload.amount)
+            elif purchase:
                 source_id, parts = purchase_debt_parts(connection, payload, source_id)
 
             goods_reference = None
@@ -582,7 +648,20 @@ def create_fund_transaction(
                 )
                 reference_codes.append(reference)
 
-            if purchase:
+            if batch:
+                # One debit for the whole batch. Each receipt owns only its share.
+                updated = connection.execute(
+                    """
+                    UPDATE purchase_receipts
+                    SET payment_status = 'PAID', actual_paid_amount = total_amount,
+                        batch_payment_id = ?, payment_reference_code = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id IN (SELECT value FROM json_each(?)) AND payment_status = 'DEBT' AND is_void = 0
+                    """,
+                    (created_ids[0], reference_codes[0], json.dumps(batch_ids)),
+                )
+                if updated.rowcount != len(batch_ids):
+                    raise HTTPException(409, "Phiếu nhập đã thay đổi. Vui lòng chọn lại.")
+            elif purchase:
                 updated = connection.execute(
                     """
                     UPDATE purchase_receipts
@@ -712,6 +791,100 @@ def update_fund_voucher(
     return {"updated": True}
 
 
+def active_purchase_batch(connection: sqlite3.Connection, transaction_id: int) -> PurchaseBatchDetail:
+    voucher = connection.execute(
+        """
+        SELECT reference_code, fund_account_id, amount, is_void, source_type, transaction_type, direction
+        FROM fund_transactions WHERE id = ?
+        """,
+        (transaction_id,),
+    ).fetchone()
+    if voucher is None:
+        raise HTTPException(404, "Không tìm thấy phiếu chi.")
+    if voucher["is_void"]:
+        raise HTTPException(409, "Phiếu chi đã bị hủy. Vui lòng tải lại dữ liệu.")
+    if (
+        voucher["source_type"] != "PURCHASE_RECEIPT_BATCH"
+        or voucher["direction"] != "OUT"
+        or voucher["transaction_type"] != "NORMAL"
+        or not voucher["reference_code"]
+    ):
+        raise HTTPException(409, "Chỉ có thể hủy phiếu chi gộp trả nợ nhà cung cấp.")
+
+    receipts = connection.execute(
+        """
+        SELECT r.id, r.receipt_code, r.supplier_id, s.name AS supplier_name, r.total_amount,
+               r.actual_paid_amount, r.payment_reference_code, r.payment_status, r.is_void
+        FROM purchase_receipts r LEFT JOIN suppliers s ON s.id = r.supplier_id
+        WHERE r.batch_payment_id = ? ORDER BY r.id
+        """,
+        (transaction_id,),
+    ).fetchall()
+    if (
+        len(receipts) < 2
+        or len({row["supplier_id"] for row in receipts}) != 1
+        or sum(row["total_amount"] for row in receipts) != voucher["amount"]
+        or any(
+            row["is_void"] or row["payment_status"] != "PAID" or row["supplier_name"] is None
+            or row["payment_reference_code"] != voucher["reference_code"]
+            or row["actual_paid_amount"] != row["total_amount"]
+            for row in receipts
+        )
+    ):
+        raise HTTPException(409, "Các phiếu nhập không khớp với phiếu chi gộp. Cần kiểm tra trước khi hủy.")
+    account = get_account(connection, voucher["fund_account_id"])
+    return PurchaseBatchDetail(
+        reference_code=voucher["reference_code"],
+        fund_account_id=account["id"],
+        fund_account_name=account["name"],
+        supplier_name=receipts[0]["supplier_name"],
+        amount=voucher["amount"],
+        receipts=[LinkedReceipt(**dict(row)) for row in receipts],
+    )
+
+
+@router.get("/{transaction_id}/purchase-batch")
+def get_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
+    with connect() as connection:
+        connection.execute("BEGIN")
+        return active_purchase_batch(connection, transaction_id)
+
+
+@router.post("/{transaction_id}/void-purchase-batch")
+def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
+    with connect() as connection:
+        # Recheck the live links under the write lock, including after a second click.
+        connection.execute("BEGIN IMMEDIATE")
+        batch = active_purchase_batch(connection, transaction_id)
+        voided = connection.execute(
+            "UPDATE fund_transactions SET is_void = 1 WHERE id = ? AND is_void = 0",
+            (transaction_id,),
+        )
+        refunded = connection.execute(
+            "UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?",
+            (batch.amount, batch.fund_account_id),
+        )
+        restored = connection.execute(
+            """
+            UPDATE purchase_receipts
+            SET payment_status = 'DEBT', actual_paid_amount = NULL, payment_reference_code = NULL,
+                batch_payment_id = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE batch_payment_id = ? AND payment_status = 'PAID' AND is_void = 0
+            """,
+            (transaction_id,),
+        )
+        if voided.rowcount != 1 or refunded.rowcount != 1 or restored.rowcount != len(batch.receipts):
+            raise HTTPException(409, "Không thể hủy toàn bộ phiếu chi gộp. Chưa hoàn tiền.")
+        connection.execute(
+            "INSERT INTO purchase_batch_voids (transaction_id, snapshot) VALUES (?, ?)",
+            (transaction_id, batch.model_dump_json()),
+        )
+        connection.commit()
+
+    backup_database(reason="purchase-batch-voided")
+    return batch
+
+
 @router.delete("/{transaction_id}")
 def void_fund_voucher(transaction_id: int) -> dict[str, bool]:
     # Never physically remove a financial record: void it and reverse its effect.
@@ -833,6 +1006,11 @@ def list_fund_transactions(
                 t.source_component,
                 t.source_type,
                 t.source_id,
+                CASE WHEN t.source_type = 'PURCHASE_RECEIPT_BATCH' THEN (
+                    SELECT json_group_array(json_object(
+                        'id', r.id, 'receipt_code', r.receipt_code, 'total_amount', r.total_amount
+                    )) FROM purchase_receipts r WHERE r.batch_payment_id = t.id
+                ) END AS batch_receipts,
                 CASE
                     WHEN t.source_type = 'PURCHASE_RECEIPT' THEN pr.receipt_code
                     WHEN t.source_type = 'SALE' THEN so.order_code
@@ -872,8 +1050,10 @@ def list_fund_transactions(
             total_out += amount
             running_balance -= amount
 
+        batch_receipts = json.loads(row["batch_receipts"]) if row["batch_receipts"] else []
         items.append(
             FundTransactionOutput(
+                batch_receipts=batch_receipts,
                 id=row["id"],
                 fund_account_id=row["fund_account_id"],
                 fund_account_name=row["fund_account_name"],
@@ -887,7 +1067,8 @@ def list_fund_transactions(
                 reference_code=row["reference_code"],
                 source_type=row["source_type"],
                 source_id=row["source_id"],
-                source_reference_code=row["source_reference_code"],
+                source_reference_code=(", ".join(r["receipt_code"] for r in batch_receipts)
+                                       or row["source_reference_code"]),
                 description=row["description"],
                 note=row["note"],
                 running_balance=running_balance,

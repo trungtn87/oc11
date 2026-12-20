@@ -10,7 +10,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | --- | --- |
 | Tổng quan | Manager và POS dùng chung [/api/dashboard/summary](docs/features/dashboard.md) để đọc số liệu bán hàng, nhập hàng, quỹ và tồn kho. Manager chọn kỳ, POS xem hôm nay. |
 | Hàng hóa | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi đơn vị, trạng thái hoạt động và cờ theo dõi tồn kho độc lập. |
-| Nhập hàng | Nhà cung cấp, phiếu nhập, dữ liệu giá nhập và mặc định nhập hàng. |
+| Nhập hàng | Nhà cung cấp, phiếu nhập, [trả nợ gộp](docs/features/purchase-debt.md), dữ liệu giá nhập và mặc định nhập hàng. |
 | Kho | Tồn kho thực tế, lịch sử biến động, điều chỉnh/kiểm kho theo nhiều mặt hàng, kho tiêu thụ. |
 | Thực đơn & Cost | Nhóm thực đơn, món ăn, nguyên liệu, kiểu chế biến, định lượng/công thức và cảnh báo cost. |
 | Bán hàng | POS, đơn bán hàng, khách hàng, khu vực/bàn, phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |

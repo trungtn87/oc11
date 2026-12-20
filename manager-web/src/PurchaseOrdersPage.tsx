@@ -15,6 +15,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
 import {
   createInventoryItem,
@@ -26,6 +27,7 @@ import {
   getItemGroups,
   getPurchaseReceipt,
   getPurchaseReceiptPage,
+  getPurchaseReceipts,
   getSuppliers,
   getUnits,
   updateInventoryItem,
@@ -152,6 +154,10 @@ export default function PurchaseOrdersPage({
   const [conversionItem, setConversionItem] = useState<InventoryItem | null>(null);
   const [quickSaving, setQuickSaving] = useState(false);
   const [viewReceipt, setViewReceipt] = useState<PurchaseReceipt | null>(null);
+  const [debtPicker, setDebtPicker] = useState<{
+    choices: PurchaseReceipt[];
+    selected: PurchaseReceipt[];
+  } | null>(null);
   const [viewLoading, setViewLoading] = useState(false);
   const [goodsPaidTouched, setGoodsPaidTouched] = useState(false);
   const [form] = Form.useForm<ReceiptForm>();
@@ -705,7 +711,51 @@ export default function PurchaseOrdersPage({
     }
   };
 
-  const payDebt = (receipt: PurchaseReceipt) => {
+  const payDebt = async (receipt: PurchaseReceipt) => {
+    const token = ++receiptRequest.current;
+    try {
+      setLoading(true);
+      const debts = await getPurchaseReceipts({ supplier_id: receipt.supplier_id, payment_status: "DEBT" });
+      if (token !== receiptRequest.current) return;
+      const choices = debts.filter((row) => !row.is_void && row.total_amount > 0);
+      const current = choices.find((row) => row.id === receipt.id);
+      if (!current) {
+        messageApi.warning("Phiếu nhập không còn khoản nợ cần trả. Vui lòng kiểm tra lại.");
+        await loadReceipts(receiptPage);
+        return;
+      }
+      if (choices.length === 1) {
+        preparePayment([current]);
+      } else {
+        setDebtPicker({ choices: [current, ...choices.filter((row) => row.id !== current.id)], selected: [current] });
+      }
+    } catch (error) {
+      if (token !== receiptRequest.current) return;
+      messageApi.error(error instanceof Error ? error.message : "Không tải được công nợ nhà cung cấp.");
+    } finally {
+      if (token === receiptRequest.current) setLoading(false);
+    }
+  };
+
+  const preparePayment = (selected: PurchaseReceipt[]) => {
+    if (!selected.length) return;
+    const receipt = selected[0];
+    if (selected.length > 1) {
+      const note = "Phiếu nhập " + selected.map((row) => row.receipt_code).join(", ");
+      onPayDebt({
+        direction: "OUT",
+        amount: selected.reduce((sum, row) => sum + row.total_amount, 0),
+        category_name: "Thanh toán nhà cung cấp",
+        description: `Thanh toán gộp ${selected.length} phiếu nhập - ${receipt.supplier_name}`,
+        note: note.length <= 1000 ? note : null,
+        source_type: "PURCHASE_RECEIPT_BATCH",
+        purchase_batch: {
+          supplier_id: receipt.supplier_id,
+          receipts: selected.map(({ id, total_amount, shipping_fee }) => ({ id, total_amount, shipping_fee }))
+        }
+      });
+      return;
+    }
     onPayDebt({
       direction: "OUT",
       amount: receipt.total_amount,
@@ -853,6 +903,10 @@ export default function PurchaseOrdersPage({
               </Button>
             </Space>
           );
+        }
+
+        if (row.batch_payment_id) {
+          return <Button type="link" onClick={() => void showReceipt(row)}>Xem phiếu</Button>;
         }
 
         return (
@@ -1438,6 +1492,44 @@ export default function PurchaseOrdersPage({
         )}
       </Modal>
 
+      {debtPicker && (
+        <Modal
+          open
+          width={760}
+          title={`Trả nợ · ${debtPicker.choices[0].supplier_name}`}
+          okText={debtPicker.selected.length > 1 ? "Lập phiếu chi gộp" : "Tiếp tục"}
+          okButtonProps={{ disabled: !debtPicker.selected.length }}
+          cancelText="Hủy"
+          onCancel={() => setDebtPicker(null)}
+          onOk={() => preparePayment(debtPicker.selected)}
+        >
+          <p>Chọn các phiếu nhập cần trả. Khi chọn nhiều phiếu, tiền hàng và phí vận chuyển sẽ được chi từ cùng một quỹ.</p>
+          <Table<PurchaseReceipt>
+            size="small"
+            rowKey="id"
+            dataSource={debtPicker.choices}
+            pagination={false}
+            scroll={{ x: 605, y: 310 }}
+            rowSelection={{
+              selectedRowKeys: debtPicker.selected.map((row) => row.id),
+              onChange: (_, selected) => setDebtPicker({ ...debtPicker, selected }),
+              getCheckboxProps: (row) => ({ name: row.receipt_code, "aria-label": `Chọn ${row.receipt_code}` })
+            }}
+            columns={[
+              { title: "Số phiếu", dataIndex: "receipt_code" },
+              { title: "Ngày nhập", dataIndex: "receipt_time", render: formatDateTime },
+              { title: "Tiền hàng", dataIndex: "goods_total", align: "right", render: money },
+              { title: "Phí VC", dataIndex: "shipping_fee", align: "right", render: money },
+              { title: "Tổng tiền", dataIndex: "total_amount", align: "right", render: money }
+            ]}
+          />
+          <div style={{ marginTop: 16, textAlign: "right" }} aria-live="polite">
+            Đã chọn {debtPicker.selected.length}/{debtPicker.choices.length} phiếu · Tổng thanh toán{" "}
+            <Text strong>{money(debtPicker.selected.reduce((sum, row) => sum + row.total_amount, 0))} đ</Text>
+          </div>
+        </Modal>
+      )}
+
       <Modal
         open={viewReceipt !== null || viewLoading}
         title={viewReceipt ? `Phiếu nhập ${viewReceipt.receipt_code}` : "Phiếu nhập"}
@@ -1460,6 +1552,17 @@ export default function PurchaseOrdersPage({
                         </Button>
                       ])
                 ]
+              : viewReceipt.batch_payment_id
+                ? [
+                    <VoidPurchaseBatchButton messageApi={messageApi} key="void-batch" transactionId={viewReceipt.batch_payment_id}
+                      onVoided={() => {
+                        setViewReceipt(null);
+                        void loadReceipts(receiptPage);
+                        void loadMasterData().catch(() => messageApi.error("Không tải được số dư mới."));
+                      }}
+                    />,
+                    <Button key="close" onClick={() => setViewReceipt(null)}>Đóng</Button>
+                  ]
               : viewReceipt.payment_status === "DEBT"
                 ? [
                     <Button key="close" onClick={() => setViewReceipt(null)}>Đóng</Button>,
@@ -1496,6 +1599,9 @@ export default function PurchaseOrdersPage({
       >
         {viewReceipt && (
           <>
+            {viewReceipt.batch_payment_id && (
+              <p>Đã thanh toán gộp theo phiếu chi <strong>{viewReceipt.payment_reference_code}</strong>. Không thể sửa hoặc hủy riêng phiếu nhập này.</p>
+            )}
             <div className="purchase-view-meta">
               <div><Text type="secondary">Nhà cung cấp</Text><strong>{viewReceipt.supplier_name}</strong></div>
               <div><Text type="secondary">Ngày nhập</Text><strong>{formatDateTime(viewReceipt.receipt_time)}</strong></div>
