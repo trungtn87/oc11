@@ -103,7 +103,7 @@ def _rows(text: str, width: int = 32) -> list[str]:
 
 
 def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
-                *, sent_at: str | None = None, batch_number: int = 1) -> list[str]:
+                *, sent_at: str | None = None, batch_number: int | None = 1) -> list[str]:
     result = []
     if tpl.show_shop_name and tpl.shop_name.strip():
         result.append(tpl.shop_name.strip())
@@ -129,14 +129,14 @@ def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
                 timestamp = str(timestamp)
             result.append("Ngày: " + timestamp)
     if kind in ("KITCHEN", "CHECK"):
-        result.append(f"Lần gửi: {batch_number} - MÓN MỚI")
+        result.append("MÓN MỚI" if batch_number is None else f"Lần gửi: {batch_number} - MÓN MỚI")
     result.append("-" * 32)
     return result
 
 
 def render_kitchen_template(order: dict, items: list[dict], kind: TemplateKind,
                             tpl: PrintTemplate, *, sent_at: str,
-                            batch_number: int, temporary_note: str = "") -> str:
+                            batch_number: int | None, temporary_note: str = "") -> str:
     if kind not in ("KITCHEN", "CHECK"):
         raise ValueError("Not a kitchen or checking template")
     lines = base_header(order, kind, tpl, sent_at=sent_at, batch_number=batch_number)

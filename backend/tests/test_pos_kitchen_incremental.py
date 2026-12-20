@@ -2,6 +2,7 @@
 import json
 import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
@@ -122,6 +123,45 @@ def test_failed_destination_only_is_retried_no_duplicate_kitchen(
         assert [x[0] for x in calls] == ["Kitchen", "Cashier", "Cashier"]
         assert client.post(url).json()["print_status"] == "NO_NEW_ITEMS"
         assert len(calls) == 3
+        assert all("Lần gửi: 1 - MÓN MỚI" in text for _, text in calls)
+
+
+@pytest.mark.parametrize("cashier_fails", [True, False])
+def test_failed_kitchen_does_not_consume_a_number(tmp_path, monkeypatch, cashier_fails):
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "oc11.db"))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path / "settings"))
+    printed = []
+    offline = {"Kitchen", "Cashier"} if cashier_fails else {"Kitchen"}
+
+    def fake_print(name, text):
+        if name in offline:
+            return False, "Offline"
+        printed.append((name, text))
+        return True, None
+
+    monkeypatch.setattr("backend.app.pos.print_text", fake_print)
+    with TestClient(app) as client:
+        item = seed_menu(tmp_path / "oc11.db")
+        client.put("/api/pos/settings", json={
+            "kitchen_printer_name": "Kitchen", "cashier_printer_name": "Cashier",
+        })
+        sale = {"order_type": "TAKEAWAY", "items": [{"menu_item_id": item, "quantity": 1}]}
+        order_id = client.post("/api/sales/orders", json=sale).json()["id"]
+        url = f"/api/pos/orders/{order_id}/send-kitchen"
+        assert client.post(url).json()["print_status"] == "FAILED"
+        if not cashier_fails:
+            assert printed[0][0] == "Cashier" and "Lần gửi:" not in printed[0][1]
+        offline.clear()
+        assert client.post(url).json()["print_status"] == "PRINTED"
+        assert sorted(name for name, _ in printed) == ["Cashier", "Kitchen"]
+        assert "Lần gửi: 1 - MÓN MỚI" in dict(printed)["Kitchen"]
+
+        sale["items"][0]["quantity"] = 2
+        edited = client.put(f"/api/sales/orders/{order_id}", json=sale)
+        assert edited.status_code == 200, edited.text
+        assert client.post(url).json()["print_status"] == "PRINTED"
+        assert [name for name, _ in printed[2:]] == ["Kitchen", "Cashier"]
+        assert all("Lần gửi: 2 - MÓN MỚI" in text for _, text in printed[2:])
 
 
 def test_kitchen_status_tracks_separate_order_rows_and_only_new_servings(tmp_path, monkeypatch):

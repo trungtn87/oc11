@@ -971,15 +971,18 @@ def current_kitchen_items(connection, order_id: int) -> list[dict]:
     return items
 
 
-def printed_kitchen_snapshots(connection, order_id: int) -> list[dict]:
+def printed_kitchen_snapshots(
+    connection, order_id: int, *, before_id: int | None = None,
+) -> list[dict]:
     rows = connection.execute(
         """
         SELECT payload_json FROM kitchen_tickets
         WHERE sales_order_id = ?
+          AND (? IS NULL OR id < ?)
           AND (kitchen_print_ok = 1
                OR (kitchen_print_ok IS NULL AND print_status = 'PRINTED'))
         ORDER BY id
-        """, (order_id,),
+        """, (order_id, before_id, before_id),
     ).fetchall()
     return [json.loads(row["payload_json"]) for row in rows]
 
@@ -1289,6 +1292,11 @@ def send_order_to_kitchen(
             # make a fresh snapshot from the current order instead, so an edit
             # cannot accidentally send a stale failed ticket to the kitchen.
             retry = pending_kitchen_ticket(connection, order_id)
+            # On a cashier-only retry, the kitchen may have already printed
+            # this ticket. Exclude it so both slips keep the original number.
+            prior = printed_kitchen_snapshots(
+                connection, order_id, before_id=retry["id"] if retry is not None else None,
+            )
             if retry is not None:
                 ticket_id = int(retry["id"])
                 sent_at = retry["sent_at"]
@@ -1297,7 +1305,6 @@ def send_order_to_kitchen(
                 check_ok = bool(retry["check_print_ok"])
             else:
                 current = current_kitchen_items(connection, order_id)
-                prior = printed_kitchen_snapshots(connection, order_id)
                 ticket_items = unsent_items(current, prior)
                 if not ticket_items:
                     return KitchenSendOutput(
@@ -1323,14 +1330,6 @@ def send_order_to_kitchen(
                 kitchen_ok = False
                 check_ok = False
 
-            # Both slips are mandatory for Gửi bếp, regardless of the legacy
-            # send_kitchen_targets setting. They are different documents even
-            # when both configured printer names refer to one physical printer.
-            batch_number = int(connection.execute(
-                "SELECT COUNT(*) FROM kitchen_tickets "
-                "WHERE sales_order_id = ? AND id <= ?",
-                (order_id, ticket_id),
-            ).fetchone()[0])
             results: list[PrintDestinationResult] = []
             templates = get_templates(load_settings())
             # The checker receives ALL new servings; the kitchen receives only
@@ -1339,6 +1338,14 @@ def send_order_to_kitchen(
                 item for item in ticket_items
                 if item.get("print_to_kitchen", True)
             ]
+            # Check-only tickets are acknowledged for quantity tracking, but
+            # only successful slips containing kitchen items count as a batch.
+            batch_number = None
+            if kitchen_items:
+                batch_number = 1 + sum(
+                    any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
+                    for slip in prior
+                )
             for role, already_ok in (
                 ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
             ):
@@ -1376,6 +1383,9 @@ def send_order_to_kitchen(
                         role=role, printer_name=printer_name, ok=ok, error=error,
                     )
                 results.append(result)
+                if role == "KITCHEN" and not result.ok:
+                    # The checker must not claim a kitchen send that failed.
+                    batch_number = None
                 # Persist each destination immediately, so retry never
                 # knowingly reprints a successfully dispatched slip.
                 if result.ok and not already_ok:

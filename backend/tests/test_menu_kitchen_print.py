@@ -119,6 +119,7 @@ def test_order_mixed_and_drinks_only_print_correct_destinations(tmp_path, monkey
         assert sent.status_code == 200, sent.text
         assert sent.json()["print_status"] == "PRINTED"
         assert [name for name, _ in called] == ["Bep", "Thu ngan"]
+        assert all("Lần gửi: 1 - MÓN MỚI" in text for _, text in called)
         assert "Ốc luộc" in called[0][1]
         assert "Nước suối" not in called[0][1]
         assert "Ốc luộc" in called[1][1] and "Nước suối" in called[1][1]
@@ -139,6 +140,7 @@ def test_order_mixed_and_drinks_only_print_correct_destinations(tmp_path, monkey
         assert next_send.json()["print_status"] == "PRINTED"
         assert [name for name, _ in called] == ["Bep", "Thu ngan", "Thu ngan"]
         assert "Nước suối" in called[2][1] and "Ốc luộc" not in called[2][1]
+        assert "Lần gửi:" not in called[2][1]
         with sqlite3.connect(db_path) as connection:
             tickets = connection.execute(
                 "SELECT payload_json, kitchen_print_ok, check_print_ok FROM kitchen_tickets "
@@ -161,6 +163,15 @@ def test_order_mixed_and_drinks_only_print_correct_destinations(tmp_path, monkey
         assert client.post(f"/api/pos/orders/{drink_id}/send-kitchen").json()[
             "print_status"] == "NO_NEW_ITEMS"
         assert client.get(f"/api/sales/orders/{drink_id}").json()["kitchen_sent_at"] is None
+        assert "Lần gửi:" not in called[-1][1]
+
+        # The first kitchen slip still starts at 1 even after a drink-only check.
+        edited = client.put(f"/api/sales/orders/{drink_id}", json=payload)
+        assert edited.status_code == 200, edited.text
+        sent = client.post(f"/api/pos/orders/{drink_id}/send-kitchen")
+        assert sent.json()["print_status"] == "PRINTED"
+        assert [name for name, _ in called[4:]] == ["Bep", "Thu ngan"]
+        assert all("Lần gửi: 1 - MÓN MỚI" in text for _, text in called[4:])
 
 
 def test_captured_print_choice_survives_menu_change_and_order_edit(tmp_path, monkeypatch):
