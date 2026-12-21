@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from .backup import backup_database
+from .business_time import vietnam_now, vietnam_time
 from .database import connect
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"])
@@ -131,8 +132,8 @@ def normalize_datetime(
                 time.max if end_of_day else time.min,
             )
         else:
-            parsed = datetime.fromisoformat(cleaned)
-    except ValueError as exc:
+            parsed = vietnam_time(cleaned)
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Thời gian không hợp lệ.",
@@ -351,7 +352,7 @@ def read_inventory_stock(connection, search, group_id, as_of, tracking):
     as_of_time = (
         normalize_datetime(as_of, end_of_day=True)
         if as_of
-        else datetime.now().isoformat(timespec="microseconds")
+        else vietnam_now()
     )
 
     conditions: list[str] = []
@@ -559,7 +560,7 @@ def create_stock_adjustment(
     adjustment_time = (
         normalize_datetime(payload.adjustment_time)
         if payload.adjustment_time
-        else datetime.now().isoformat(timespec="microseconds")
+        else vietnam_now()
     )
     reason = clean_text(payload.reason) or "Đối chiếu tồn"
     note = clean_text(payload.note)

@@ -6,7 +6,7 @@ from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import sales
+from backend.app import business_time, sales
 from backend.app.database import get_db_path
 from backend.app.main import app
 
@@ -1110,7 +1110,7 @@ def sale(monkeypatch):
         def now(cls, tz=None):
             return cls.instant.astimezone(tz) if tz else cls.instant.replace(tzinfo=None)
 
-    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(business_time, "datetime", Clock)
     with TestClient(app) as client:
         ids = seed_sale_data(get_db_path())
         line = {"menu_item_id": ids["menu_item_id"], "quantity": 1}
@@ -1200,7 +1200,7 @@ def test_paid_edit_retains_snapshots_voucher_and_original_dates(sale, monkeypatc
         db.execute("UPDATE menu_items SET name = 'Mực mới', base_price = 200000")
         db.execute("UPDATE units SET name = 'đĩa' WHERE name = 'kg'")
     monkeypatch.setattr("backend.app.menu.latest_item_cost", lambda *_: {"price": 100_000})
-    sales.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    business_time.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
 
     # Installed clients omit line IDs and submit the full order on every edit.
     edited = client.put(url, json={"items": [{**line, "note": "Ít cay"}]}).json()
@@ -1236,7 +1236,7 @@ def test_paid_edit_retains_snapshots_voucher_and_original_dates(sale, monkeypatc
         ).fetchall() == [(order["order_time"],)]
         assert db.execute(
             "SELECT DISTINCT movement_time FROM inventory_movements WHERE source_type = 'SALE_VOID'"
-        ).fetchall() == [("2026-10-20T07:00:00.000000",)]
+        ).fetchall() == [(order["order_time"],)]
 
     # A later legacy save consumes duplicate variants in their stored order.
     again = client.put(url, json={"items": [line, {**line, "quantity": 1.5}]}).json()
@@ -1278,7 +1278,7 @@ def test_paid_edit_on_inactive_table_can_move_payment_to_another_fund(sale):
         other = db.execute(
             "INSERT INTO fund_accounts (name, type) VALUES ('Ngân hàng', 'BANK')"
         ).lastrowid
-    sales.datetime.instant = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    business_time.datetime.instant = datetime(2026, 11, 1, tzinfo=timezone.utc)
     assert client.post(ORDERS, json=payload).status_code == 404
     response = client.put(url, json={**payload, "fund_account_id": other})
     assert response.status_code == 200, response.text
@@ -1379,7 +1379,7 @@ def test_closed_destination_and_payment_days_are_checked_independently(sale):
     assert_closed(client.post(url + "/pay", json=payment), paid_day)
     override = {"allow_closed_day": True, "closed_day_reason": "Thu tiền"}
     assert client.post(url + "/pay", json={**payment, **override}).status_code == 200
-    sales.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    business_time.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
     assert_closed(client.put(url, json=payload), paid_day)
     assert_closed(client.post(url + "/void"), paid_day)
     assert client.put(url, json={**payload, **override}).status_code == 200
@@ -1400,7 +1400,7 @@ def test_legacy_paid_order_without_payment_fields_uses_original_order_time(sale)
     paid = client.post(url + "/pay", json=payment).json()
     with sqlite3.connect(get_db_path()) as db:
         db.execute("UPDATE sales_orders SET paid_at = NULL, actual_received_amount = NULL")
-    sales.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    business_time.datetime.instant = datetime(2026, 10, 20, tzinfo=timezone.utc)
     edited = client.put(url, json={
         "items": [{**line, "quantity": 2}], "order_time": "2026-10-09T09:00",
     }).json()
@@ -1432,3 +1432,97 @@ def test_duplicate_order_code_is_not_reported_as_an_occupied_table(sale, monkeyp
     monkeypatch.setattr(sales, "next_order_code", lambda db: first["order_code"])
     with pytest.raises(sqlite3.IntegrityError, match="sales_orders.order_code"):
         sales.create_order(sales.SaleOrderInput(table_id=table["id"], items=[line]))
+
+
+def test_stock_and_stocktake_use_vietnam_time_across_local_midnight(sale):
+    client, line, _ = sale
+    # The fixture's server clock reads Oct 7, 17:30 UTC or Oct 8, 00:30 in Vietnam.
+    created = client.post(ORDERS, json={"items": [line]}).json()
+    assert created["order_time"] == "2026-10-08T00:30:00.000000"
+    stock = "/api/inventory/stock"
+    before = client.get(stock, params={"as_of": "2026-10-07T17:29:59Z"}).json()[0]
+    now = client.get(stock).json()[0]
+    assert before["stock_quantity"] == 10
+    assert now["stock_quantity"] == 9.5
+    assert now["stock_revision"] > before["stock_revision"]
+    assert client.get(stock, params={"as_of": "2026-10-07T17:30:00Z"}).json()[0] == now
+
+    counted = client.post("/api/inventory/adjustments/batch", json={
+        "client_sync_id": "midnight-sale",
+        "items": [{
+            "item_id": now["item_id"], "expected_revision": now["stock_revision"],
+            "expected_quantity": 9.5, "actual_quantity": 9.5,
+        }],
+    })
+    assert counted.status_code == 201, counted.text
+    assert counted.json()["adjustment_time"] == created["order_time"]
+    business_time.datetime.instant = datetime(2026, 10, 7, 17, 31, tzinfo=timezone.utc)
+    assert client.post(f"{ORDERS}/{created['id']}/void").status_code == 200
+    assert client.get(stock).json()[0]["stock_quantity"] == 10
+
+
+def test_historical_edit_only_changes_consumption_on_affected_order_days(sale):
+    client, line, payment = sale
+    original, moved, today = "2026-10-06", "2026-10-07", "2026-10-08"
+    order = client.post(ORDERS, json={"items": [line], "order_time": original + "T15:00"}).json()
+    url = f"{ORDERS}/{order['id']}"
+    assert client.post(url + "/pay", json=payment).status_code == 200
+
+    def snapshot(day):
+        stock = client.get("/api/inventory/stock", params={"as_of": day}).json()[0]
+        consumption = client.get(
+            "/api/inventory/consumption", params={"from": day, "to": day},
+        ).json()["items"][0]
+        return (
+            stock["stock_quantity"], consumption["consumed_quantity"],
+            consumption["sale_line_count"], stock["stock_revision"],
+        )
+
+    before = snapshot(original)
+    assert before[:2] == (9.5, 0.5)
+    assert client.put(url, json={"items": [line], "note": "Chỉ sửa ghi chú"}).status_code == 200
+    assert snapshot(original) == before
+    assert snapshot(today)[:2] == (9.5, 0)
+
+    edit = {"items": [{**line, "quantity": 2}]}
+    assert client.put(url, json=edit).status_code == 200
+    assert snapshot(original)[:3] == (9, 1, 1)
+    assert snapshot(today)[:2] == (9, 0)
+    assert client.put(url, json={**edit, "order_time": moved + "T09:00"}).status_code == 200
+    assert snapshot(original)[:3] == (10, 0, 0)
+    assert snapshot(moved)[:3] == (9, 1, 1)
+    assert snapshot(today)[:2] == (9, 0)
+    assert client.post(url + "/void").status_code == 200
+    assert snapshot(today)[:2] == (10, -1)
+
+
+def test_retries_never_reprice_paid_lines_or_replace_the_voucher(sale):
+    client, line, payment = sale
+    order = client.post(ORDERS, json={"items": [line]}).json()
+    url = f"{ORDERS}/{order['id']}"
+    paid = client.post(url + "/pay", json=payment).json()
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("UPDATE menu_items SET base_price = 200000")
+
+    identified = {**line, "id": order["items"][0]["id"], "note": "Ít cay"}
+    for _ in range(2):
+        saved = client.put(url, json={"items": [identified]})
+        assert saved.status_code == 200
+        assert saved.json()["items"][0]["id"] == identified["id"]
+        assert saved.json()["total_amount"] == saved.json()["actual_received_amount"] == 150_000
+        assert saved.json()["payment_reference_code"] == paid["payment_reference_code"]
+    assert client.put(url, json={"items": [identified, identified]}).status_code == 409
+
+    # A quantity change replaces the line. A retry without a version still has its old ID.
+    edit = {"items": [{**identified, "quantity": 2}]}
+    updated = client.put(url, json=edit).json()
+    assert updated["total_amount"] == 300_000
+    assert client.put(url, json=edit).status_code == 409
+    current = client.get(url).json()
+    for key in ("items", "version", "total_amount", "actual_received_amount", "payment_reference_code"):
+        assert current[key] == updated[key]
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute(
+            "SELECT amount, is_void FROM fund_transactions ORDER BY id"
+        ).fetchall() == [(150_000, 1), (300_000, 0)]
+        assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == 300_000

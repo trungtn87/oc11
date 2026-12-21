@@ -6,12 +6,12 @@ Server-side revisions prevent stale phone counts overwriting subsequent sales.
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import backup_database
+from .business_time import vietnam_now
 from .database import connect
 from .inventory import current_quantity, current_revision, next_adjustment_code
 
@@ -140,7 +140,7 @@ def create_stocktake_batch(payload: StocktakeBatchInput) -> StocktakeBatchOutput
                 )
             return get_response(connection, existing, already_synced=True)
 
-        recorded_at = datetime.now().isoformat(timespec="microseconds")
+        recorded_at = vietnam_now()
         prepared = []
         conflicts = []
         for row in payload.items:

@@ -1,12 +1,12 @@
 from collections import defaultdict
-from datetime import date, datetime, time
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from .business_time import vietnam_now
 from .cost_recipes import get_item_conversion, select_recipe, select_recipe_items
 from .database import connect
-from .inventory import current_quantity, last_reconciliation
+from .inventory import current_quantity, last_reconciliation, normalize_datetime
 from .menu import select_components, select_menu_ingredients
 
 router = APIRouter(prefix="/api/inventory/consumption", tags=["inventory-consumption"])
@@ -57,26 +57,6 @@ class ConsumptionSummaryOutput(BaseModel):
     from_time: str
     to_time: str
     items: list[ConsumptionSummaryItem]
-
-
-def normalize_datetime(value: str, *, end_of_day: bool = False) -> str:
-    cleaned = value.strip()
-    try:
-        if len(cleaned) == 10:
-            parsed_date = date.fromisoformat(cleaned)
-            parsed = datetime.combine(
-                parsed_date,
-                time.max if end_of_day else time.min,
-            )
-        else:
-            parsed = datetime.fromisoformat(cleaned)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Thời gian không hợp lệ.",
-        ) from exc
-
-    return parsed.isoformat(timespec="microseconds")
 
 
 def option_identity(connection, menu_item_option_id: int):
@@ -479,7 +459,7 @@ def list_consumption(
                 ) AS consumed_quantity,
                 COUNT(
                     DISTINCT CASE
-                        WHEN m.source_type = 'SALE'
+                        WHEN m.source_type = 'SALE' AND correction.id IS NULL
                          AND m.movement_time >= ?
                          AND m.movement_time <= ?
                         THEN COALESCE(m.source_id, '') || ':' ||
@@ -489,7 +469,7 @@ def list_consumption(
                 ) AS sale_line_count,
                 MAX(
                     CASE
-                        WHEN m.source_type = 'SALE'
+                        WHEN m.source_type = 'SALE' AND correction.id IS NULL
                          AND m.movement_time >= ?
                          AND m.movement_time <= ?
                         THEN m.movement_time
@@ -500,6 +480,12 @@ def list_consumption(
             JOIN item_groups AS g ON g.id = i.item_group_id
             JOIN units AS u ON u.id = i.smallest_unit_id
             LEFT JOIN inventory_movements AS m ON m.item_id = i.id
+            -- An edit cancels the original posting at the same instant. Exclude the
+            -- superseded line from counts and last-sale time, but sum both deltas.
+            LEFT JOIN inventory_movements AS correction
+              ON m.source_type = 'SALE' AND correction.source_type = 'SALE_VOID'
+             AND correction.source_id = m.source_id AND correction.source_line_id = m.source_line_id
+             AND correction.item_id = m.item_id AND correction.movement_time = m.movement_time
             {where}
             GROUP BY
                 i.id,
@@ -516,7 +502,7 @@ def list_consumption(
         ).fetchall()
 
         result: list[ConsumptionSummaryItem] = []
-        now = datetime.now().isoformat(timespec="microseconds")
+        now = vietnam_now()
         for row in rows:
             reconciliation = last_reconciliation(
                 connection,
@@ -534,7 +520,7 @@ def list_consumption(
                     consumed_quantity=float(row["consumed_quantity"]),
                     sale_line_count=int(row["sale_line_count"]),
                     last_sale_time=row["last_sale_time"],
-                    stock_quantity=current_quantity(connection, int(row["id"])),
+                    stock_quantity=current_quantity(connection, int(row["id"]), as_of=now),
                     last_reconciled_at=(
                         reconciliation["adjustment_time"]
                         if reconciliation is not None

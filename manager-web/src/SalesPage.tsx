@@ -51,6 +51,8 @@ type CartSurcharge = {
 
 type CartLine = {
   key: string;
+  id?: number;
+  note?: string | null;
   menu_item_id: number;
   menu_item_option_id: number | null;
   item_name: string;
@@ -197,6 +199,7 @@ export function SalesPosPage({
     address: null, email: null, contact_name: null
   });
   const [messageApi, messageContext] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
 
   useEffect(() => {
     let cancelled = false;
@@ -271,7 +274,9 @@ export function SalesPosPage({
 
     setCart(
       editingOrder.items.map((item) => ({
-        key: cartKey(item.menu_item_id as number, item.menu_item_option_id),
+        key: `saved-${item.id}`,
+        id: item.id,
+        note: item.note,
         menu_item_id: item.menu_item_id as number,
         menu_item_option_id: item.menu_item_option_id,
         item_name: item.item_name_snapshot,
@@ -404,10 +409,12 @@ export function SalesPosPage({
   const addLine = (item: MenuItem, option: MenuItemOption | null) => {
     const key = cartKey(item.id, option?.id ?? null);
     setCart((current) => {
-      const existing = current.find((line) => line.key === key);
+      const existing = current.find((line) =>
+        line.menu_item_id === item.id && line.menu_item_option_id === (option?.id ?? null)
+      );
       if (existing) {
         return current.map((line) =>
-          line.key === key
+          line.key === existing.key
             ? { ...line, quantity: line.quantity + 1 }
             : line
         );
@@ -631,10 +638,14 @@ export function SalesPosPage({
     }
 
     const orderPayload = {
-      order_time: parsedOrderTime.toISOString(),
+      // Preserve the exact timestamp when the minute-precision input was untouched.
+      order_time: editingOrder && orderTimeLocal === toLocalDateTimeInput(editingOrder.order_time)
+        ? undefined : parsedOrderTime.toISOString(),
       customer_id: customerId ?? null,
       note: editingOrder?.note ?? null,
       items: cart.map((line) => ({
+        id: line.id,
+        note: line.note,
         menu_item_id: line.menu_item_id,
         menu_item_option_id: line.menu_item_option_id,
         quantity: line.quantity,
@@ -660,7 +671,29 @@ export function SalesPosPage({
     let created: SaleOrder | null = null;
     try {
       if (editingOrder) {
-        const updated = await updateSaleOrder(editingOrder.id, { ...orderPayload, expected_version: editingOrder.version });
+        const reopening = editingOrder.status === "PAID" && target === "OPEN";
+        if (reopening) {
+          const received = editingOrder.actual_received_amount ?? editingOrder.total_amount;
+          const effect = editingOrder.settlement_status === "DEBT"
+            ? "Đơn sẽ được gỡ khỏi công nợ của khách hàng. "
+            : received > 0
+              ? `Phiếu thu ${money(received)} đ sẽ bị hủy và số dư quỹ sẽ giảm tương ứng. `
+              : "";
+          const confirmed = await modal.confirm({
+            title: `Mở lại đơn ${editingOrder.order_code}?`,
+            content: `${effect}Đơn sẽ trở về trạng thái chờ thanh toán.`,
+            okText: "Mở lại đơn",
+            cancelText: "Giữ nguyên",
+            okButtonProps: { danger: true },
+            autoFocusButton: "cancel"
+          });
+          if (!confirmed) return;
+        }
+        const updated = await updateSaleOrder(editingOrder.id, {
+          ...orderPayload,
+          expected_version: editingOrder.version,
+          allow_reopen_paid: reopening || undefined
+        });
         if (updated.receipt_image_saved === false)
           messageApi.warning("Đã sửa đơn nhưng chưa cập nhật được ảnh trong thư mục hóa đơn.", 7);
         messageApi.success(
@@ -729,6 +762,7 @@ export function SalesPosPage({
   return (
     <>
       {messageContext}
+      {modalContext}
       <div className="page-heading sales-heading">
         <div>
           <Title level={2}>

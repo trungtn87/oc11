@@ -2,7 +2,7 @@ import json
 import math
 import sqlite3
 from collections import defaultdict, deque
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import receipt_image
 from .backup import backup_database
+from .business_time import vietnam_now, vietnam_time
 from .consumption import record_sale_consumption
-from .daily_close import VIETNAM, ensure_business_day_open, vietnam_time
+from .daily_close import ensure_business_day_open
 from .database import connect
 from .einvoice_policy import ensure_einvoice_enabled
 from .fund_transactions import next_reference_code
@@ -153,7 +154,7 @@ def clean_text(value: str | None) -> str | None:
 
 def normalize_datetime(value: str | None) -> str:
     if value is None or not value.strip():
-        return datetime.now(VIETNAM).replace(tzinfo=None).isoformat(timespec="microseconds")
+        return vietnam_now()
     try:
         return vietnam_time(value.strip()).isoformat(timespec="microseconds")
     except (ValueError, OverflowError) as exc:
@@ -879,14 +880,15 @@ def reverse_payment_effects(
 def reverse_stock_effects(
     connection: sqlite3.Connection,
     order: sqlite3.Row,
-    reversed_at: str,
     *,
     note_prefix: str,
+    voided_at: str | None = None,
 ) -> None:
     sale_movements = connection.execute(
         """
         SELECT
             im.item_id,
+            im.movement_time,
             im.quantity_delta,
             im.source_line_id
         FROM inventory_movements AS im
@@ -923,7 +925,8 @@ def reverse_stock_effects(
             """,
             (
                 int(movement["item_id"]),
-                reversed_at,
+                # Corrections offset the actual original posting, even for legacy orders.
+                voided_at or movement["movement_time"],
                 -float(movement["quantity_delta"]),
                 str(int(order["id"])),
                 movement["source_line_id"],
@@ -963,6 +966,60 @@ def record_order_stock(
                 else None
             ),
         )
+
+
+def update_order_items(
+    connection: sqlite3.Connection,
+    existing: sqlite3.Row,
+    items: list[SaleOrderItemInput],
+    order_time: str,
+) -> int:
+    order_id = existing["id"]
+    previous_items = select_order_items(connection, order_id)
+    available_ids = {old["id"] for old in previous_items}
+    for line in items:
+        if line.id is None:
+            continue
+        # A retry after replacing lines must never fall through to current menu prices.
+        if line.id not in available_ids:
+            raise HTTPException(409, "Món trong đơn đã thay đổi. Hãy tải lại đơn trước khi sửa.")
+        available_ids.remove(line.id)
+
+    keep_stock = (
+        existing["stock_deducted"]
+        and order_time == existing["order_time"]
+        and len(previous_items) == len(items)
+        and all(
+            line.id in (None, old["id"])
+            and line.menu_item_id == old["menu_item_id"]
+            and line.menu_item_option_id == old["menu_item_option_id"]
+            and line.quantity == old["quantity"]
+            for line, old in zip(items, previous_items)
+        )
+    )
+    if keep_stock:
+        # Notes, surcharges and payments do not change the recipe already consumed.
+        total = 0
+        for line, old in zip(items, previous_items):
+            connection.execute(
+                "UPDATE sales_order_items SET note = ? WHERE id = ?",
+                (clean_text(line.note), old["id"]),
+            )
+            connection.execute(
+                "DELETE FROM sales_order_item_surcharges WHERE sales_order_item_id = ?",
+                (old["id"],),
+            )
+            total += old["line_total"] + insert_item_surcharges(
+                connection, old["id"], line.surcharges,
+            )
+        return total
+
+    if existing["stock_deducted"]:
+        reverse_stock_effects(connection, existing, note_prefix="Sửa bán hàng")
+    connection.execute("DELETE FROM sales_order_items WHERE sales_order_id = ?", (order_id,))
+    total = insert_order_items(connection, order_id, items, previous_items)
+    record_order_stock(connection, order_id, movement_time=order_time)
+    return total
 
 
 def resolve_received_amount(
@@ -1381,26 +1438,10 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             closed_day_reason=payload.closed_day_reason,
         )
 
-        if bool(existing["stock_deducted"]):
-            reverse_stock_effects(
-                connection,
-                existing,
-                changed_at,
-                note_prefix="Sửa bán hàng",
-            )
-
-        previous_items = select_order_items(connection, order_id)
-        connection.execute(
-            "DELETE FROM sales_order_items WHERE sales_order_id = ?",
-            (order_id,),
-        )
+        total = update_order_items(connection, existing, payload.items, order_time)
         connection.execute(
             "DELETE FROM sales_order_surcharges WHERE sales_order_id = ?",
             (order_id,),
-        )
-
-        total = insert_order_items(
-            connection, order_id, payload.items, previous_items
         )
         total += insert_order_surcharges(
             connection,
@@ -1479,12 +1520,6 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 clean_text(payload.note),
                 order_id,
             ),
-        )
-
-        record_order_stock(
-            connection,
-            order_id,
-            movement_time=order_time,
         )
 
         if target == "PAID" and not keep_payment:
@@ -1674,8 +1709,8 @@ def void_order(
             reverse_stock_effects(
                 connection,
                 order,
-                voided_at,
                 note_prefix="Xóa bán hàng",
+                voided_at=voided_at,
             )
 
         record_order_revision(

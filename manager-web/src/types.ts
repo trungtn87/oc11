@@ -914,6 +914,7 @@ export type SaleOrder = {
 
 export type SaleOrderInput = {
   expected_version?: number;
+  allow_reopen_paid?: boolean;
   order_time?: string | null;
   order_type?: SaleOrderType | null;
   table_id?: number | null;
@@ -923,6 +924,7 @@ export type SaleOrderInput = {
   payment_status?: "PAID" | "DEBT" | null; // legacy callers
   settlement_target?: "OPEN" | "DEBT" | "PAID" | null;
   items: Array<{
+    id?: number;
     menu_item_id: number;
     menu_item_option_id?: number | null;
     quantity: number;
