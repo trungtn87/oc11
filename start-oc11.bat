@@ -16,10 +16,10 @@ if not exist "manager-web\node_modules" (
 
 set OC11_ANDROID_SYNC=1
 echo Dang khoi dong OC11 Backend...
-start "OC11 Backend" cmd /k "cd /d %~dp0 && .venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"
+start "OC11 Backend" /D "%~dp0" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers"
 
 echo Dang khoi dong OC11 Manager Web...
-start "OC11 Manager Web" cmd /k "cd /d %~dp0manager-web && npm run dev -- --host 127.0.0.1"
+start "OC11 Manager Web" /D "%~dp0manager-web" cmd /k "npm run dev -- --host 127.0.0.1"
 
 echo Cho he thong khoi dong...
 timeout /t 4 /nobreak >nul

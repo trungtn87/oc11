@@ -36,7 +36,7 @@ Windows PC
     SQLite: data/oc11.db
     Backup: local / thư mục Google Drive Desktop
        ^
-       | HTTP 8000 (POS và phiên bản cũ), HTTPS 8443 (Android 1.1)
+       | HTTP 8000 (POS trên máy thu ngân), HTTPS 8443 (Android 1.1)
        +-- OC11-POS.exe (mở giao diện POS trên cùng backend)
        +-- Android (LAN, đồng bộ thủ công)
 ```
@@ -50,7 +50,7 @@ Windows PC
 
 Manager Web, POS và Android giao tiếp qua backend chung, không mở trực tiếp database chính. Android có kho dữ liệu cục bộ riêng để làm việc offline.
 
-Máy chủ Portable lắng nghe cổng 8000 trên LAN (`0.0.0.0`). Giao diện quản lý tại `http://127.0.0.1:8000`, POS tại `http://127.0.0.1:8000/?mode=pos`. Chỉ sử dụng trong mạng nội bộ tin cậy; không mở cổng API trực tiếp ra Internet.
+Máy chủ Portable mặc định chỉ lắng nghe tại `127.0.0.1:8000`. Mở giao diện quản lý tại `http://127.0.0.1:8000` và POS tại `http://127.0.0.1:8000/?mode=pos`. Chỉ đặt `OC11_BIND_HOST` khi cần đổi địa chỉ lắng nghe. Android đồng bộ qua HTTPS riêng trên cổng 8443. Bản Portable chỉ mở tài liệu API khi đặt `OC11_ENABLE_DOCS=1`.
 
 ## 3. Sử dụng trên Windows
 
@@ -91,7 +91,7 @@ Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghi
 
 - Mặc định lưu tại `data/backups/`.
 - Có thể chọn thư mục Google Drive for desktop để Drive tự đồng bộ lên cloud. OC11 không gọi trực tiếp Google Drive API.
-- `oc11_latest.db`: bản sao mới nhất; `oc11_YYYY-MM-DD.db`: bản sao theo ngày.
+- OC11 giữ bản mới nhất `oc11_latest.db`, 30 bản theo ngày gần nhất (`oc11_YYYY-MM-DD.db`) và bản cuối cùng còn có của mỗi tháng trước đó.
 - Kiểm tra trạng thái sao lưu và khả năng khôi phục định kỳ; không coi đồng bộ Drive là bảo đảm duy nhất chống mất dữ liệu.
 
 ## 4. Android — Nhập hàng và kiểm kho offline
@@ -154,7 +154,10 @@ start-oc11.bat
 
 Lần sau chỉ cần `start-oc11.bat`. Backend ở cổng 8000, frontend dev ở `http://127.0.0.1:5173`. API health: `/api/health`; tài liệu OpenAPI: `/docs` trên backend.
 
-Khi chạy source, thư mục dữ liệu mặc định là `backend/data/` (khác với `data/` cạnh EXE khi chạy Portable). Có thể cấu hình thư mục riêng bằng biến môi trường `OC11_DATA_DIR`.
+Khi chạy source, dữ liệu mặc định nằm trong `backend/data/`. Bản Portable dùng `data/` cạnh EXE. Hai biến môi trường hoạt động độc lập.
+
+- `OC11_DATA_DIR` đặt thư mục chứa `settings.json` và thư mục sao lưu mặc định `backups/`. Nếu đã chọn thư mục sao lưu riêng trong cài đặt, OC11 dùng thư mục đó.
+- `OC11_DB_PATH` đặt đường dẫn đầy đủ tới tệp SQLite. Nếu bỏ trống, OC11 vẫn dùng `backend/data/oc11.db` khi chạy source hoặc `data/oc11.db` cạnh EXE khi chạy Portable, kể cả khi đã đặt `OC11_DATA_DIR`.
 
 ### Kiểm thử backend (từ root repo)
 

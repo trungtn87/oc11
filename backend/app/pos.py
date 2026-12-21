@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from .backup import backup_database
@@ -24,7 +24,8 @@ from .sales import (
     check_order_version, select_item_surcharges, select_order,
     select_order_items, select_order_surcharges,
 )
-from .settings import load_settings, save_settings
+from .settings import load_settings, update_settings
+from .sync_service import local_only
 
 
 router = APIRouter(prefix="/api/pos", tags=["pos"])
@@ -631,22 +632,21 @@ def pos_settings_output(settings: dict) -> PosSettingsOutput:
     )
 
 
-@router.get("/settings", response_model=PosSettingsOutput)
+@router.get("/settings", response_model=PosSettingsOutput, dependencies=[Depends(local_only)])
 def get_pos_settings() -> PosSettingsOutput:
     return pos_settings_output(load_settings())
 
 
-@router.put("/settings", response_model=PosSettingsOutput)
+@router.put("/settings", response_model=PosSettingsOutput, dependencies=[Depends(local_only)])
 def update_pos_settings(payload: PosSettingsInput) -> PosSettingsOutput:
-    settings = load_settings()
-    settings["kitchen_printer_name"] = (payload.kitchen_printer_name or "").strip()
-    settings["cashier_printer_name"] = (payload.cashier_printer_name or "").strip()
-    settings["send_kitchen_targets"] = "BOTH"
-    if payload.print_receipt_targets is not None:
-        settings["print_receipt_targets"] = payload.print_receipt_targets
-    save_settings(settings)
-    return pos_settings_output(settings)
+    def apply(settings: dict) -> None:
+        settings["kitchen_printer_name"] = (payload.kitchen_printer_name or "").strip()
+        settings["cashier_printer_name"] = (payload.cashier_printer_name or "").strip()
+        settings["send_kitchen_targets"] = "BOTH"
+        if payload.print_receipt_targets is not None:
+            settings["print_receipt_targets"] = payload.print_receipt_targets
 
+    return pos_settings_output(update_settings(apply))
 
 
 @router.get("/print-templates", response_model=dict[str, PrintTemplate])
@@ -656,18 +656,14 @@ def list_print_templates() -> dict[str, PrintTemplate]:
 
 @router.put("/print-templates/{kind}", response_model=PrintTemplate)
 def save_print_template(kind: TemplateKind, payload: PrintTemplate) -> PrintTemplate:
-    settings = load_settings()
-    put_template(settings, kind, payload)
-    save_settings(settings)
+    update_settings(lambda settings: put_template(settings, kind, payload))
     return payload
 
 
 @router.delete("/print-templates/{kind}", response_model=PrintTemplate)
 def reset_print_template(kind: TemplateKind) -> PrintTemplate:
-    settings = load_settings()
     template = default_template(kind)
-    put_template(settings, kind, template)
-    save_settings(settings)
+    update_settings(lambda settings: put_template(settings, kind, template))
     return template
 
 

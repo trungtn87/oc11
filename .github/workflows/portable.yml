@@ -96,10 +96,13 @@ jobs:
             $android = Invoke-RestMethod -Method Post -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/android/status" -TimeoutSec 5
             if (-not $android.pc) { throw "Android HTTPS listener unavailable." }
 
-            $backup = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/backup/status" -TimeoutSec 5
+            $backup = Invoke-RestMethod -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/backup/status" -TimeoutSec 5
             if (-not $backup.folder) {
               throw "Backup API did not return a backup folder."
             }
+
+            $docs = Invoke-WebRequest -Uri "http://127.0.0.1:8000/docs" -SkipHttpErrorCheck -TimeoutSec 5
+            if ($docs.StatusCode -ne 404) { throw "Expected /docs to return 404 in Portable mode." }
           } finally {
             if ($runtimePid) {
               Stop-Process -Id $runtimePid -Force -ErrorAction SilentlyContinue
@@ -116,99 +119,101 @@ jobs:
       - name: Smoke test upgrade takeover
         shell: pwsh
         run: |
+          $env:OC11_NO_BROWSER = "1"
+          $env:OC11_NO_STARTUP_REGISTER = "1"
+          $env:OC11_ANDROID_SYNC = "0"
+          $currentExe = (Resolve-Path "dist/OC11.exe").Path
+          $work = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP "oc11-$([guid]::NewGuid())")
+          $oldExe = Join-Path $work "OC11.exe"
+          $runtimeUrl = "http://127.0.0.1:8000/api/runtime"
+
+          function Wait-Marker($name) {
+            $marker = Join-Path $work $name
+            for ($i = 0; $i -lt 120; $i++) {
+              if (Test-Path $marker) { return }
+              if ($foreign.HasExited) { throw "Python server exited before $name." }
+              Start-Sleep -Milliseconds 250
+            }
+            throw "Timed out waiting for $name."
+          }
+
+          function Wait-Oc11Server($exe) {
+            for ($i = 0; $i -lt 80; $i++) {
+              try {
+                $runtime = Invoke-RestMethod -Uri $runtimeUrl -TimeoutSec 2
+                if ($runtime.app -eq "OC11" -and $runtime.executable -eq $exe) {
+                  # PyInstaller's one-file bootloader starts a separate server process.
+                  $server = Get-Process -Id $runtime.pid -ErrorAction Stop
+                  if ($server.Path -eq $exe) { return $server }
+                }
+              } catch {
+                # The listener may disappear briefly during takeover.
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "Expected $exe to serve port 8000."
+          }
+
+          function Stop-TestProcess($process) {
+            if ($process -and -not $process.HasExited) {
+              $process.Kill($true)
+              $process.WaitForExit()
+            }
+          }
+
+          # A foreign listener can claim to be OC11 and even report its real PID.
           @'
           import json
+          import os
           from http.server import BaseHTTPRequestHandler, HTTPServer
+          from pathlib import Path
 
           class Handler(BaseHTTPRequestHandler):
               def do_GET(self):
-                  if self.path == "/openapi.json":
-                      body = json.dumps({"info": {"title": "OC11 API"}}).encode()
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(body)))
-                      self.end_headers()
-                      self.wfile.write(body)
+                  if self.path != "/api/runtime":
+                      self.send_error(404)
                       return
-                  if self.path == "/api/health":
-                      body = json.dumps({"status": "ok"}).encode()
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(body)))
-                      self.end_headers()
-                      self.wfile.write(body)
-                      return
-                  self.send_response(404)
+                  body = json.dumps({"app": "OC11", "pid": os.getpid()}).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
                   self.end_headers()
+                  self.wfile.write(body)
+                  Path("probed").touch()
 
-              def log_message(self, format, *args):
-                  pass
+          with HTTPServer(("127.0.0.1", 8000), Handler) as server:
+              Path("ready").touch()
+              server.serve_forever()
+          '@ | Set-Content -Encoding UTF8 (Join-Path $work "foreign.py")
 
-          HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
-          '@ | Set-Content -Encoding UTF8 "legacy-oc11.py"
-
-          $env:OC11_NO_BROWSER = "1"
-          $env:OC11_NO_STARTUP_REGISTER = "1"
-          $legacy = Start-Process -FilePath "python" -ArgumentList "legacy-oc11.py" -PassThru -WindowStyle Hidden
-          $current = $null
-          $currentRuntimePid = $null
-
+          $foreign = $probe = $old = $current = $null
           try {
-            $legacyReady = $false
-            for ($i = 0; $i -lt 20; $i++) {
-              Start-Sleep -Milliseconds 250
-              try {
-                $openapi = Invoke-RestMethod -Uri "http://127.0.0.1:8000/openapi.json" -TimeoutSec 2
-                if ($openapi.info.title -eq "OC11 API") {
-                  $legacyReady = $true
-                  break
-                }
-              } catch {
-              }
+            try {
+              $foreign = Start-Process python -ArgumentList "foreign.py" -WorkingDirectory $work -PassThru -WindowStyle Hidden
+              Wait-Marker "ready"
+              $probe = Start-Process $currentExe -PassThru -WindowStyle Hidden
+              Wait-Marker "probed"
+              # Refusal can leave a modal error dialog open on a headless runner.
+              if ($foreign.WaitForExit(5000)) { throw "OC11 terminated the Python listener." }
+              $reply = Invoke-RestMethod -Uri $runtimeUrl -TimeoutSec 2
+              if ($reply.pid -ne $foreign.Id) { throw "Python lost port 8000." }
+            } finally {
+              Stop-TestProcess $probe
+              Stop-TestProcess $foreign
             }
 
-            if (-not $legacyReady) {
-              throw "Legacy OC11 test server did not start."
+            Copy-Item $currentExe $oldExe
+            $old = Start-Process $oldExe -PassThru -WindowStyle Hidden
+            $oldServer = Wait-Oc11Server $oldExe
+            $current = Start-Process $currentExe -PassThru -WindowStyle Hidden
+            $newServer = Wait-Oc11Server $currentExe
+            if ($newServer.Id -eq $oldServer.Id -or -not $oldServer.WaitForExit(5000)) {
+              throw "The old OC11 server did not exit during takeover."
             }
-
-            $current = Start-Process -FilePath "dist/OC11.exe" -PassThru -WindowStyle Hidden
-            $takenOver = $false
-            for ($i = 0; $i -lt 40; $i++) {
-              Start-Sleep -Milliseconds 500
-              try {
-                $runtime = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/runtime" -TimeoutSec 2
-                if ($runtime.app -eq "OC11" -and [int]$runtime.pid -ne $legacy.Id) {
-                  $currentRuntimePid = [int]$runtime.pid
-                  $takenOver = $true
-                  break
-                }
-              } catch {
-              }
-            }
-
-            if (-not $takenOver) {
-              throw "New OC11.exe did not take over port 8000 from a legacy OC11 instance."
-            }
-
-            $legacy.Refresh()
-            if (-not $legacy.HasExited) {
-              throw "Legacy OC11 process is still running after takeover."
-            }
+            Write-Host "Verified OC11 takeover from PID $($oldServer.Id) to $($newServer.Id)."
           } finally {
-            if ($currentRuntimePid) {
-              Stop-Process -Id $currentRuntimePid -Force -ErrorAction SilentlyContinue
-            }
-            if ($current) {
-              $current.Refresh()
-              if (-not $current.HasExited) {
-                Stop-Process -Id $current.Id -Force -ErrorAction SilentlyContinue
-              }
-            }
-            $legacy.Refresh()
-            if (-not $legacy.HasExited) {
-              Stop-Process -Id $legacy.Id -Force -ErrorAction SilentlyContinue
-            }
-            Remove-Item "legacy-oc11.py" -ErrorAction SilentlyContinue
+            Stop-TestProcess $current
+            Stop-TestProcess $old
+            Remove-Item -LiteralPath $work -Recurse -Force
           }
 
       - name: Create portable folder

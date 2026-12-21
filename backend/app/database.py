@@ -22,8 +22,10 @@ def connect() -> sqlite3.Connection:
     db_path = get_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(db_path, check_same_thread=False)
+    connection = sqlite3.connect(db_path, timeout=10.0, check_same_thread=False)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout = 10000")
+    connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
@@ -51,7 +53,19 @@ def migrate_legacy_items(connection: sqlite3.Connection) -> None:
     if "unit_id" not in columns:
         return
 
+    # SQLite ignores changes to foreign_keys inside a transaction. Finish
+    # initialization writes first, then rebuild the table as one transaction.
+    connection.commit()
     connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with connection:
+            connection.execute("BEGIN")
+            _rebuild_legacy_items(connection)
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+
+def _rebuild_legacy_items(connection: sqlite3.Connection) -> None:
     connection.execute(
         """
         CREATE TABLE items_v2 (
@@ -93,7 +107,6 @@ def migrate_legacy_items(connection: sqlite3.Connection) -> None:
     )
     connection.execute("DROP TABLE items")
     connection.execute("ALTER TABLE items_v2 RENAME TO items")
-    connection.execute("PRAGMA foreign_keys = ON")
 
 
 def init_employee_management(connection: sqlite3.Connection) -> None:

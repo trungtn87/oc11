@@ -9,16 +9,15 @@ const mode = new URLSearchParams(window.location.search).get("mode");
 document.body.classList.toggle("oc11-pos-mode", mode === "pos");
 if (mode === "pos") {
   const reportUrl = "/api/backup/pos-reports";
+  const reportRequest = { method: "POST", headers: { "X-OC11-Local": "1" } };
   // The desktop launcher exits before the POS window closes. Ask the running backend
   // to save on page exit and catch up after interrupted sessions on the next open.
   window.addEventListener("pagehide", event => {
     if (event.persisted) return;
-    if (!navigator.sendBeacon?.(reportUrl)) {
-      void fetch(reportUrl, { method: "POST", keepalive: true }).catch(() => {});
-    }
+    void fetch(reportUrl, { ...reportRequest, keepalive: true }).catch(() => {});
   });
   window.addEventListener("pageshow", () => {
-    void fetch(reportUrl + "?check_yesterday=true", { method: "POST" })
+    void fetch(reportUrl + "?check_yesterday=true", reportRequest)
       .then(async response => {
         if (!response.ok || (await response.json()).status === "error") {
           throw new Error("Không thể lưu báo cáo POS. Kiểm tra thư mục Google Drive.");

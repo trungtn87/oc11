@@ -78,11 +78,12 @@ type ApiErrorPayload = {
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
+    ...options,
     headers: {
       "Content-Type": "application/json",
+      "X-OC11-Local": "1",
       ...(options?.headers ?? {})
-    },
-    ...options
+    }
   });
 
   if (!response.ok) {
