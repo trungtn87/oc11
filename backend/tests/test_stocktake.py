@@ -3,6 +3,7 @@ import sqlite3
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+from backend.tests.test_purchase_receipts import create_supplier, receipt_payload
 
 
 def create_item(client, name):
@@ -150,6 +151,7 @@ def test_upload_retry_is_idempotent_and_changed_reuse_is_rejected(
         rejected = client.post("/api/inventory/adjustments/batch", json=altered)
         assert rejected.status_code == 409
         assert rejected.json()["detail"]["code"] == "SYNC_ID_REUSED"
+        assert rejected.json()["detail"]["server_code"] == first.json()["adjustment_code"]
         with sqlite3.connect(db_path) as db:
             assert db.execute("SELECT COUNT(*) FROM stock_adjustments").fetchone()[0] == 1
             assert db.execute("SELECT COUNT(*) FROM inventory_movements").fetchone()[0] == 1
@@ -226,3 +228,19 @@ def test_untracked_and_duplicate_lines_are_not_written(tmp_path, monkeypatch):
         assert duplicate.status_code == 422
         with sqlite3.connect(db_path) as db:
             assert db.execute("SELECT COUNT(*) FROM stock_adjustments").fetchone()[0] == 0
+
+
+def test_future_purchase_does_not_invalidate_current_stocktake():
+    with TestClient(app) as client:
+        item = create_item(client, "Mực")
+        supplier = create_supplier(client)
+        doc = receipt_payload(supplier["id"], item["id"], item["smallest_unit_id"],
+                              quantity=4, unit_price=1000)
+        doc["receipt_time"] = "2099-01-01T00:00"
+        assert client.post("/api/purchase-receipts", json=doc).status_code == 201
+        count = line(client, item["id"], 3)
+        assert count["expected_quantity"] == count["expected_revision"] == 0
+        response = client.post("/api/inventory/adjustments/batch",
+                               json=batch("future-purchase", [count]))
+        assert response.status_code == 201, response.text
+        assert response.json()["items"][0]["quantity_delta"] == 3
