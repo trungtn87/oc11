@@ -186,14 +186,16 @@ def payments(source: Literal["SALE", "PURCHASE_RECEIPT"], document_id: int):
         linked = rows(
             db,
             f"""SELECT * FROM ({FLOWS})
-            WHERE source_type=:source AND source_id=:id AND flow=:direction ORDER BY id""",
+            WHERE raw_source_type=:source AND source_id=:id AND flow=:direction ORDER BY id""",
             args,
         )
         if args["ref"] and not any(r["source_component"] != "SHIPPING" for r in linked):
             legacy = rows(
                 db,
                 f"""SELECT * FROM ({FLOWS})
-                WHERE code=:ref AND flow=:direction AND source_type IS NULL ORDER BY id DESC LIMIT 1""",
+                WHERE code=:ref AND flow=:direction AND raw_source_type IS NULL
+                  AND (:source='SALE' OR (source_type=:source AND source_id=:id))
+                ORDER BY id DESC LIMIT 1""",
                 args,
             )
             linked = legacy + linked

@@ -1,5 +1,6 @@
 import sqlite3
 import unicodedata
+from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -51,20 +52,22 @@ def normalize_type(value: str) -> str:
     return normalized
 
 
+@contextmanager
+def account_write():
+    try:
+        with connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "Tên hoặc quỹ/tài khoản mặc định đã tồn tại.") from exc
+
+
 def ensure_name_unique(
     connection: sqlite3.Connection,
     name: str,
-    account_type: str,
     exclude_id: int | None = None,
 ) -> None:
-    rows = connection.execute(
-        """
-        SELECT id, name
-        FROM fund_accounts
-        WHERE type = ?
-        """,
-        (account_type,),
-    ).fetchall()
+    rows = connection.execute("SELECT id, name FROM fund_accounts")
     requested = clean_name(name).casefold()
     for row in rows:
         if exclude_id is not None and row["id"] == exclude_id:
@@ -180,8 +183,8 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
             detail="Quỹ/tài khoản mặc định phải ở trạng thái đang sử dụng.",
         )
 
-    with connect() as connection:
-        ensure_name_unique(connection, name, account_type)
+    with account_write() as connection:
+        ensure_name_unique(connection, name)
 
         existing_default = connection.execute(
             """
@@ -230,7 +233,6 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
                 clean_text(payload.note),
             ),
         )
-        connection.commit()
 
         row = connection.execute(
             """
@@ -275,7 +277,7 @@ def update_fund_account(
             detail="Quỹ/tài khoản mặc định phải ở trạng thái đang sử dụng.",
         )
 
-    with connect() as connection:
+    with account_write() as connection:
         existing = connection.execute(
             "SELECT id, type, is_default, bank_name, bank_bin FROM fund_accounts WHERE id = ?",
             (account_id,),
@@ -303,14 +305,15 @@ def update_fund_account(
                 detail="Quỹ đã có giao dịch nên không thể đổi loại.",
             )
 
-        ensure_name_unique(
-            connection,
-            name,
-            account_type,
-            exclude_id=account_id,
-        )
+        ensure_name_unique(connection, name, exclude_id=account_id)
 
-        if payload.is_default:
+        type_changed = account_type != existing["type"]
+        # A default belongs to its type, even if the client echoes is_default on edit.
+        if existing["is_default"]:
+            next_default = payload.is_active and not type_changed
+        else:
+            next_default = payload.is_default
+        if next_default:
             connection.execute(
                 """
                 UPDATE fund_accounts
@@ -319,10 +322,6 @@ def update_fund_account(
                 """,
                 (account_type, account_id),
             )
-
-        next_default = int(payload.is_default)
-        if bool(existing["is_default"]) and payload.is_active and not payload.is_default:
-            next_default = 1
 
         connection.execute(
             """
@@ -347,13 +346,13 @@ def update_fund_account(
                 clean_text(payload.account_number),
                 clean_text(payload.account_name),
                 int(payload.is_active),
-                next_default,
+                int(next_default),
                 clean_text(payload.note),
                 account_id,
             ),
         )
 
-        if bool(existing["is_default"]) and not payload.is_active:
+        if existing["is_default"] and not next_default:
             replacement = connection.execute(
                 """
                 SELECT id
@@ -362,15 +361,13 @@ def update_fund_account(
                 ORDER BY id ASC
                 LIMIT 1
                 """,
-                (account_type, account_id),
+                (existing["type"], account_id),
             ).fetchone()
             if replacement is not None:
                 connection.execute(
                     "UPDATE fund_accounts SET is_default = 1 WHERE id = ?",
                     (replacement["id"],),
                 )
-
-        connection.commit()
 
         row = connection.execute(
             """

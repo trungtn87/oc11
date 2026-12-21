@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from datetime import date, datetime
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
@@ -13,6 +14,7 @@ from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
 
 router = APIRouter()
+VIETNAM = timezone(timedelta(hours=7))
 
 BALANCES = """
 WITH ledger AS (
@@ -33,6 +35,47 @@ ORDER BY f.type DESC,f.id
 """
 
 
+def vietnam_time(value: str | datetime) -> datetime:
+    stamp = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(VIETNAM).replace(tzinfo=None)
+    return stamp
+
+
+def ensure_business_day_open(
+    connection: sqlite3.Connection,
+    day_value: date | str,
+    *,
+    allow_closed_day: bool = False,
+    override_reason: str | None = None,
+    entity_type: str,
+    entity_id: str | None = None,
+) -> int | None:
+    """Check under the caller's write lock so overrides commit with the change."""
+    if isinstance(day_value, (datetime, str)):
+        day_value = vietnam_time(day_value).date()
+    day = day_value.isoformat()
+    closed = connection.execute(
+        "SELECT 1 FROM daily_reconciliations WHERE business_day = ? LIMIT 1", (day,)
+    ).fetchone()
+    if not closed:
+        return None
+    if not allow_closed_day:
+        raise HTTPException(409, {
+            "code": "DAY_CLOSED",
+            "day": day,
+            "message": f"Ngày {day} đã chốt sổ. Cần xác nhận và nhập lý do để thay đổi.",
+        })
+    reason = (override_reason or "").strip()
+    if not reason:
+        raise HTTPException(422, "Nhập lý do thay đổi ngày đã chốt sổ.")
+    return connection.execute(
+        """INSERT INTO closed_day_overrides (business_day, entity_type, entity_id, reason)
+           VALUES (?, ?, ?, ?)""",
+        (day, entity_type, entity_id, reason),
+    ).lastrowid
+
+
 def checksum(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
@@ -51,6 +94,7 @@ def daily_snapshot(db, day):
                COALESCE(SUM(CASE WHEN kind='Thu nợ bán hàng' THEN income END),0) old_debt,
                COALESCE(SUM(CASE WHEN source_type IN ('PURCHASE_RECEIPT','PURCHASE_RECEIPT_BATCH') THEN expense END),0) buying,
                COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense
+                   WHEN kind='Chi gộp nhập hàng' AND source_component IS NULL THEN purchase_shipping_fee
                    WHEN source_type='PURCHASE_RECEIPT_BATCH' THEN
                        (SELECT SUM(shipping_fee) FROM purchase_receipts WHERE batch_payment_id=flows.id)
                    END),0) freight
@@ -103,7 +147,7 @@ class Reconciliation(BaseModel):
 
 @router.post("/closing", status_code=201)
 def save_close(form: Reconciliation):
-    if form.day > date.today():
+    if form.day > datetime.now(VIETNAM).date():
         raise HTTPException(422, "Không thể chốt ngày tương lai.")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")

@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from .dashboard import PURCHASE_CTE
+from .dashboard import LEGACY_PURCHASE_PAYMENT_ID, PURCHASE_CTE
 from .inventory import STOCK_SNAPSHOT
 
 SALES = """
@@ -62,9 +62,10 @@ FROM ({PURCHASES}) GROUP BY supplier_id,vendor
 
 # Classify by source first. A legacy combined voucher stays combined, even if
 # its description happens to contain a shipping label.
-FLOWS = """
+FLOWS = f"""
 SELECT t.id,COALESCE(t.reference_code,'#'||t.id) code,t.transaction_time stamp,
        date(t.transaction_time) day,
+       t.source_type raw_source_type,p.shipping_fee purchase_shipping_fee,
        CASE WHEN p.id IS NOT NULL THEN 'PURCHASE_RECEIPT' ELSE t.source_type END source_type,
        COALESCE(t.source_id,CAST(p.id AS TEXT)) source_id,t.source_component,
        CASE WHEN t.source_type='PURCHASE_RECEIPT_BATCH' THEN
@@ -95,7 +96,9 @@ LEFT JOIN sales_orders s ON t.source_type='SALE' AND s.id=t.source_id
 LEFT JOIN purchase_receipts p ON p.id=CASE
     WHEN t.source_type='PURCHASE_RECEIPT' THEN t.source_id
     WHEN t.direction='OUT' AND t.source_type IS NULL THEN
-        (SELECT MAX(id) FROM purchase_receipts WHERE payment_reference_code=NULLIF(t.reference_code,''))
+        (SELECT MAX(r.id) FROM purchase_receipts r
+         WHERE r.payment_reference_code=NULLIF(t.reference_code,'') AND r.is_void=0
+           AND t.id=({LEGACY_PURCHASE_PAYMENT_ID}))
     END
 WHERE t.is_void=0 AND t.transaction_type='NORMAL' AND date(t.transaction_time) BETWEEN :start AND :end
 """
@@ -282,13 +285,13 @@ def period(db, report, start, end, categories=None):
                 r["cost"] = r["gross"] = r["profit"] = r["margin"] = None
             else:
                 r["gross"] = r["revenue"] - r["cost"]
-                r["profit"] = r["gross"] - r["shipping"] - r["operating"]
+                # Recipe cost snapshots already include allocated purchase freight.
+                r["profit"] = r["gross"] - r["operating"]
                 r["margin"] = 100 * r["profit"] / r["revenue"] if r["revenue"] else None
         parts = [
             {"label": label, "amount": totals[key]}
             for label, key in [
                 ("Giá vốn món", "cost"),
-                ("Vận chuyển", "shipping"),
                 ("Vận hành", "operating"),
             ]
         ]

@@ -76,11 +76,17 @@ def test_actual_purchase_paid_and_replacement(client):
             (DAY, 79, "2", "GOODS", "goods", 0), (DAY, 10, "2", "SHIPPING", "ship", 0),
             (DAY, 10, "3", "SHIPPING", "ps3", 0), (DAY, 20, "3", "SHIPPING", "void", 1),
             ("2025-02-11", 100, "5", None, "PC5", 0), (DAY, 10, "5", "SHIPPING", "ps5", 0),
-            (DAY, 86, None, None, "old", 0), (DAY, 10, "6", "SHIPPING", "s6", 0),
+            (DAY, 10, "6", "SHIPPING", "s6", 0),
+        ])
+        # Only the unlinked legacy voucher belongs to receipt 6, despite the reused code.
+        db.executemany("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                         direction,amount,source_type,source_id,reference_code)
+                         VALUES (1,?,'NORMAL','OUT',?,?,?,'old')""", [
+            (DAY, 86, None, None), (DAY, 7, "PURCHASE_RECEIPT", "999"),
         ])
     actual = summary(client)
     assert actual["purchases"] == dict(count=5, total=500, paid=405, debt=90, debt_count=1)
-    assert actual["cash"]["expense"] == 205
+    assert actual["cash"]["expense"] == 212
     assert summary(client, "2025-02-11")["cash"]["expense"] == 100
     assert "void" not in [r["receipt_code"] for r in actual["recent_receipts"]]
 

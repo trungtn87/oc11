@@ -76,6 +76,7 @@ def test_debt_split_linked_to_receipt_and_void_refunds_both(purchase):
 
 
 @pytest.mark.parametrize("change, code", [
+    ({"expected_supplier_id": 999}, 409), ({"expected_shipping_fee": 2**63}, 422),
     ({"expected_shipping_fee": 20_000}, 409), ({"amount": 200_000}, 422),
     ({"direction": "IN"}, 422), ({"transaction_type": "TRANSFER"}, 422),
     ({"shipping_fund_account_id": 999}, 404), ({"source_type": None}, 422),
@@ -142,6 +143,13 @@ def batch_payment(purchase):
     for key in ("source_id", "shipping_fund_account_id", "expected_shipping_fee"):
         del payment[key]
     return client, db, payload, payment, bank, cash
+
+
+@pytest.mark.parametrize("field", ["total_amount", "shipping_fee"])
+def test_batch_money_stays_in_sqlite_range(batch_payment, field):
+    client, _, _, payment, _, _ = batch_payment
+    payment["purchase_batch"]["receipts"][0][field] = 2**63
+    assert client.post("/api/fund-transactions", json=payment).status_code == 422
 
 
 def test_one_voucher_for_supplier_debts(batch_payment):

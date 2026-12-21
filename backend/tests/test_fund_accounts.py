@@ -201,3 +201,21 @@ def test_bank_bin_migration_keeps_existing_account_data(tmp_path, monkeypatch):
             "FROM fund_accounts WHERE name = 'Quỹ cũ'"
         ).fetchone()
         assert saved == ("MB", None, "000123456789", "OC11", 123456, 1)
+
+
+@pytest.mark.parametrize("echo_default", [False, True])
+def test_cross_type_name_conflict_and_default_replacement(echo_default):
+    with TestClient(app) as client:
+        cash = create_account(client, name="Quỹ chính", account_type="CASH").json()
+        create_account(client, name="Quỹ cũ", account_type="CASH", is_active=False)
+        other = create_account(client, name="Quỹ phụ", account_type="CASH").json()
+        bank = create_account(client, name="MB", account_type="BANK").json()
+        assert create_account(client, name=cash["name"], account_type="BANK").status_code == 409
+        url = f"/api/fund-accounts/{cash['id']}"
+        assert client.put(url, json={"type": "CASH", "name": " mb "}).status_code == 409
+
+        result = client.put(url, json={**cash, "type": "BANK", "is_default": echo_default})
+        assert result.status_code == 200, result.text
+        assert result.json()["is_default"] is False
+        accounts = client.get("/api/fund-accounts").json()
+        assert {a["id"] for a in accounts if a["is_default"]} == {other["id"], bank["id"]}

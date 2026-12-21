@@ -1,11 +1,15 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app import daily_close
 from backend.app.database import connect, init_db
 from backend.app.main import app
 from backend.app.report_queries import VIEWS
+from backend.tests.test_purchase_receipts import (
+    create_cash_account, create_item, create_supplier, receipt_payload,
+)
 
 DAY = "2025-11-12"
 YESTERDAY = "2025-11-11"
@@ -157,9 +161,9 @@ def test_day_vs_cash_and_profit(client):
         profit["operating"],
         profit["profit"],
         profit["margin"],
-    ) == (200000, 30000, 20000, 250000, 50)
-    assert report(client, "profit", categories="")["profit"] == 270000
-    assert report(client, "profit", categories="1,3")["profit"] == 250000
+    ) == (200000, 30000, 20000, 280000, 56)
+    assert report(client, "profit", categories="")["profit"] == 300000
+    assert report(client, "profit", categories="1,3")["profit"] == 280000
     assert table(client, "flows", operating=True)["total"] == 1
     dash = client.get("/api/dashboard/summary", params=dict(from_date=DAY, to_date=DAY)).json()
     assert dash["sales"]["revenue"] == sale["revenue"]
@@ -182,7 +186,8 @@ def test_no_double_count_and_legacy(client):
         )
         db.execute("UPDATE purchase_receipts SET payment_reference_code='PC01' WHERE id=1")
     assert [r["kind"] for r in client.get(url).json()] == ["Chi gộp nhập hàng"]
-    assert client.get(REPORTS + "/closing", params={"day": DAY}).json()["totals"]["buying"] == 230000
+    totals = client.get(REPORTS + "/closing", params={"day": DAY}).json()["totals"]
+    assert (totals["buying"], totals["freight"]) == (230000, 30000)
     assert report(client, "purchases", YESTERDAY)["paid"] == 230000
     assert report(client, "profit")["operating"] == 20000
 
@@ -286,3 +291,130 @@ def test_concurrent_close(client):
         statuses = list(pool.map(lambda _: client.post(url, json=form).status_code, range(2)))
     assert sorted(statuses) == [201, 409]
     assert len(client.get(url, params=dict(day=DAY)).json()["history"]) == 1
+
+
+def test_purchase_freight_flows_through_menu_cost_once():
+    with TestClient(app) as client:
+        supplier = create_supplier(client)
+        item, unit = create_item(client)
+        cash = create_cash_account(client)
+        payment = {"account_type": "CASH", "fund_account_id": cash["id"]}
+        receipt = receipt_payload(
+            supplier["id"], item["id"], unit["id"], quantity=1, unit_price=100_000,
+            shipping_fee=20_000, payment_status="PAID", payment=payment,
+        )
+        receipt["shipping_payment"] = payment
+        day = receipt["receipt_time"][:10]
+        purchase = client.post("/api/purchase-receipts", json=receipt)
+        assert purchase.status_code == 201, purchase.text
+        group = client.post("/api/menu/groups", json={"name": "Ốc"}).json()
+        dish = client.post("/api/menu/items", json={
+            "name": "Ốc hương hấp", "menu_group_id": group["id"],
+            "sale_unit_id": unit["id"], "base_price": 300_000,
+            "ingredients": [{"item_id": item["id"], "unit_id": unit["id"], "quantity": 1}],
+        })
+        assert dish.status_code == 201, dish.text
+        order = client.post("/api/sales/orders", json={
+            "order_time": day + "T12:00",
+            "items": [{"menu_item_id": dish.json()["id"], "quantity": 1}],
+        })
+        assert order.status_code == 201, order.text
+        paid = client.post(f"/api/sales/orders/{order.json()['id']}/pay", json={
+            "fund_account_id": cash["id"], "actual_received_amount": 300_000,
+        })
+        assert paid.status_code == 200, paid.text
+        assert paid.json()["items"][0]["cost_total_snapshot"] == 120_000
+        current = client.get(REPORTS + "/summary", params={
+            "report": "profit", "start": day, "end": day,
+        }).json()["current"]
+        for row in (current["totals"], current["days"][0]):
+            assert (row["revenue"], row["shipping"], row["cost"], row["profit"]) == (
+                300_000, 20_000, 120_000, 180_000
+            )
+        assert sum(part["amount"] for part in current["parts"]) == 120_000
+
+
+def test_void_receipt_reference_does_not_hide_operating_expense(client):
+    with connect() as db:
+        db.execute("UPDATE purchase_receipts SET is_void=1, payment_reference_code='PC03' WHERE id=2")
+    assert report(client, "profit")["operating"] == 20_000
+    assert table(client, "flows", operating=True)["items"][0]["code"] == "PC03"
+    assert client.get(REPORTS + "/payments/PURCHASE_RECEIPT/2").json() == []
+
+
+def test_linked_goods_take_precedence_over_reused_operating_code(client):
+    with connect() as db:
+        db.execute("UPDATE purchase_receipts SET payment_reference_code='PC03' WHERE id=1")
+    assert report(client, "profit")["operating"] == 20_000
+    linked = client.get(REPORTS + "/payments/PURCHASE_RECEIPT/1").json()
+    assert [r["code"] for r in linked] == ["PC01", "PC02"]
+
+
+def test_close_uses_vietnam_calendar_day(client, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2025, 11, 11, 17, 15, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(daily_close, "datetime", Clock)
+    url = REPORTS + "/closing"
+    for day, status in [(DAY, 201), ("2025-11-13", 422)]:
+        token = client.get(url, params={"day": day}).json()["token"]
+        form = {"day": day, "token": token, "counts": {"1": 1_240_000}}
+        assert client.post(url, json=form).status_code == status
+
+
+def test_closed_day_requires_confirmation_and_audits_only_committed_changes(client):
+    url = REPORTS + "/closing"
+    token = client.get(url, params={"day": DAY}).json()["token"]
+    form = {"day": DAY, "token": token, "counts": {"1": 1_240_000}}
+    assert client.post(url, json=form).status_code == 201
+
+    vouchers = "/api/fund-transactions"
+    payload = {
+        "fund_account_id": 1, "account_type": "CASH", "transaction_type": "NORMAL",
+        "category_id": 3, "direction": "OUT", "amount": 50_000,
+        "transaction_time": YESTERDAY + "T18:00:00Z",
+    }
+    locked = client.post(vouchers, json=payload)
+    assert locked.status_code == 409
+    assert locked.json()["detail"] == {
+        "code": "DAY_CLOSED", "day": DAY,
+        "message": f"Ngày {DAY} đã chốt sổ. Cần xác nhận và nhập lý do để thay đổi.",
+    }
+    override = {"allow_closed_day": True, "closed_day_reason": "  Sửa phiếu  "}
+    blank = {**payload, **override, "closed_day_reason": "  "}
+    assert client.post(vouchers, json=blank).status_code == 422
+    failed = client.post(vouchers, json={**payload, **override, "amount": 2_000_000})
+    assert failed.status_code == 409
+    created = client.post(vouchers, json={**payload, **override})
+    assert created.status_code == 201, created.text
+    assert created.json()["reference_codes"] == ["PC-20251112-001"]
+    key = created.json()["created_ids"][0]
+    voucher = f"{vouchers}/{key}"
+
+    def stored_time():
+        with connect() as db:
+            return db.execute("SELECT transaction_time FROM fund_transactions WHERE id=?", (key,)).fetchone()[0]
+
+    assert stored_time() == DAY + "T01:00:00"
+    move = {**payload, "transaction_time": YESTERDAY + "T11:00"}
+    assert client.put(voucher, json=move).status_code == 409
+    assert client.put(voucher, json={**move, **override}).status_code == 200
+    move["transaction_time"] = DAY + "T04:00:00+09:00"
+    assert client.put(voucher, json=move).status_code == 409
+    assert client.put(voucher, json={**move, **override}).status_code == 200
+    assert stored_time() == DAY + "T02:00:00"
+    assert client.delete(voucher).status_code == 409
+    assert client.delete(voucher, params={"allow_closed_day": True}).status_code == 422
+    assert client.delete(voucher, params=override).status_code == 200
+    with connect() as db:
+        audit = db.execute("SELECT * FROM closed_day_overrides ORDER BY id").fetchall()
+        assert [r["entity_type"] for r in audit] == [
+            "FUND_TRANSACTION_CREATE", "FUND_TRANSACTION_UPDATE",
+            "FUND_TRANSACTION_UPDATE", "FUND_TRANSACTION_VOID",
+        ]
+        for row in audit:
+            assert (row["business_day"], row["entity_id"], row["reason"]) == (DAY, str(key), "Sửa phiếu")
+            assert row["created_at"]
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=1").fetchone()[0] == 1_240_000
