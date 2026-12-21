@@ -72,7 +72,6 @@
   font-weight: 800;
   border-left: 1px solid rgba(255,255,255,.25);
 }
-.pos-map-view,
 .pos-order-view {
   height: calc(100vh - 48px);
   background: #d1d1d1;
@@ -112,119 +111,9 @@
 .pos-menu-popup button:hover {
   background: #f3f5f7;
 }
-.pos-map-summary {
-  height: 46px;
-  background: #fff;
-  border-bottom: 1px solid #c7c7c7;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-}
-.pos-map-chevron {
-  color: #8a8a8a;
-}
-.pos-legend {
-  margin-left: 18px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.pos-legend-first {
-  margin-left: auto;
-}
-.pos-legend i {
-  width: 22px;
-  height: 22px;
-  display: inline-block;
-}
-.pos-legend i.empty { background: #0d80bf; }
-.pos-legend i.busy { background: #9c9c9c; }
-.pos-map-body {
-  height: calc(100% - 46px);
-  display: flex;
-}
-.pos-area-list {
-  flex: 0 0 clamp(125px, 25%, 225px);
-  min-width: 0;
-  overflow: auto;
-  background: #f5f8fc;
-  border-right: 1px solid #c8d8e5;
-  padding: 12px 8px;
-}
-.pos-area-list h2 {
-  margin: 0 8px 8px;
-  font-size: 14px;
-  color: #40576c;
-}
-.pos-area-list button {
-  width: 100%;
-  min-height: 48px;
-  margin-bottom: 6px;
-  padding: 7px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: #162e43;
-  text-align: left;
-  display: grid;
-  justify-items: start;
-  gap: 2px;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-.pos-area-list button:hover { background: #e9f2fa; }
-.pos-area-list button[aria-pressed="true"] {
-  background: #e0f0ff;
-  border-color: #91bfe1;
-  box-shadow: inset 3px 0 #087bbb;
-  color: #064566;
-}
-.pos-area-list span {
-  font-size: 12px;
-  color: #40576c;
-}
-.pos-area-list button:focus-visible,
 .pos-group-tabs button:focus-visible {
   outline: 2px solid #086a9f;
   outline-offset: -3px;
-}
-.pos-table-map {
-  position: relative;
-  flex: 1;
-  overflow: hidden;
-  background: #fff;
-}
-.pos-table {
-  position: absolute;
-  width: 150px;
-  height: 104px;
-  border: 0;
-  border-radius: 4px;
-  color: white;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  cursor: pointer;
-  box-shadow: 0 2px 5px rgba(0,0,0,.18);
-}
-.pos-table.empty { background: #0d80bf; }
-.pos-table.busy { background: #969696; }
-.pos-table .table-icon {
-  font-size: 30px;
-  line-height: 1;
-  margin-bottom: 5px;
-}
-.pos-table strong {
-  font-size: 22px;
-  max-width: 128px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pos-table small {
-  margin-top: 5px;
 }
 .pos-placeholder {
   height: 100%;
@@ -432,7 +321,7 @@
   flex-direction: column;
 }
 .pos-cart-head small { color: #159447; }
-.pos-guest { display: flex; align-items: center; gap: 4px; }
+.pos-guest { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
 .pos-guest .ant-input-number { width: 64px; }
 .pos-cart-columns {
   display: grid;
@@ -659,20 +548,6 @@
 }
 
 /* PC POS - table order creation */
-.pos-refresh {
-  border: 1px solid #d0d8e0;
-  background: #fff;
-  color: #1679b1;
-  padding: 5px 9px;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.pos-table:disabled {
-  cursor: wait;
-}
-
 .pos-order-toolbar {
   background: #fff;
   border-bottom: 1px solid #cbd5e1;
@@ -745,6 +620,7 @@
 
 .pos-cart-head {
   justify-content: space-between;
+  flex-wrap: wrap;
 }
 
 .pos-cart-head > div:first-child {
@@ -818,12 +694,6 @@
 @media (max-width: 1050px) {
   .pos-active-orders {
     grid-template-columns: repeat(auto-fill, minmax(180px, 225px));
-  }
-  .pos-map-summary {
-    font-size: 12px;
-  }
-  .pos-refresh {
-    padding: 4px;
   }
 }
 
@@ -997,7 +867,7 @@
 .pos-checkout-total strong { font-size: 30px; color: #086ca6; }
 .pos-checkout-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
 .pos-checkout-actions .ant-btn { height: 54px; font-size: 18px; }
-/* Table action dialog: two distinct actions above a full-width payment CTA. */
+/* Occupied table actions */
 .pos-table-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1033,8 +903,10 @@
   background: #fff2f0;
   border-color: #ee9794;
 }
-.pos-table-actions .pos-table-actions-payment {
-  grid-column: 1 / -1;
+.pos-table-actions .pos-table-actions-move {
+  color: #075c90;
+  background: #e8f6ff;
+  border-color: #97ccec;
 }
 @media (max-width: 420px) {
   .pos-table-actions { gap: 10px; }

@@ -741,6 +741,40 @@ export function getSaleOrders(params?: {
   return request<SaleOrder[]>(`/api/sales/orders${suffix}`, { signal });
 }
 
+export type TableMove = {
+  id: number;
+  order_id: number;
+  order_code: string;
+  order_version: number;
+  from_table_id: number;
+  from_table_name: string;
+  from_area_name: string;
+  to_table_id: number;
+  to_table_name: string;
+  to_area_name: string;
+  to_area_id: number;
+  moved_at: string;
+  undo_of: number | null;
+};
+
+export type TableMoveInput = {
+  request_id: string;
+  expected_version: number;
+  from_table_id: number;
+  to_table_id: number;
+  undo_of?: number;
+};
+
+export function moveSaleOrder(id: number, payload: TableMoveInput) {
+  return request<{ move: TableMove; order: SaleOrder }>(`/api/sales/orders/${id}/move-table`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
+}
+
+export function getTableMoves() {
+  return request<TableMove[]>("/api/sales/table-moves");
+}
+
 export function getSaleOrder(id: number): Promise<SaleOrder> {
   return request<SaleOrder>(`/api/sales/orders/${id}`);
 }
@@ -774,11 +808,13 @@ export function paySaleOrder(
 
 export function voidSaleOrder(
   id: number,
-  reason?: string
+  reason?: string,
+  expectedVersion?: number
 ): Promise<SaleOrder> {
-  const query = reason?.trim()
-    ? `?reason=${encodeURIComponent(reason.trim())}`
-    : "";
+  const params = new URLSearchParams();
+  if (reason?.trim()) params.set("reason", reason.trim());
+  if (expectedVersion !== undefined) params.set("expected_version", String(expectedVersion));
+  const query = params.size ? "?" + params.toString() : "";
   return request<SaleOrder>(`/api/sales/orders/${id}/void${query}`, {
     method: "POST"
   });
@@ -931,11 +967,12 @@ export function getPosKitchenStatus(orderId: number): Promise<PosKitchenStatus> 
 
 export function sendSaleOrderToKitchen(
   orderId: number,
-  temporaryNote = ""
+  temporaryNote = "",
+  expectedVersion?: number
 ): Promise<KitchenSendResult> {
   return request<KitchenSendResult>(
     `/api/pos/orders/${orderId}/send-kitchen`,
-    { method: "POST", body: JSON.stringify({ temporary_note: temporaryNote }) }
+    { method: "POST", body: JSON.stringify({ temporary_note: temporaryNote, expected_version: expectedVersion }) }
   );
 }
 

@@ -91,6 +91,9 @@ export function RestaurantTablesSettings() {
   const [bulkCount, setBulkCount] = useState(1);
   const [bulkCreating, setBulkCreating] = useState(false);
   const [autoArranging, setAutoArranging] = useState(false);
+  const [seatTable, setSeatTable] = useState<RestaurantTable | null>(null);
+  const [seatCount, setSeatCount] = useState(0);
+  const [savingSeats, setSavingSeats] = useState(false);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [areaForm] = Form.useForm<RestaurantAreaInput>();
@@ -276,6 +279,22 @@ export function RestaurantTablesSettings() {
     }
   }
 
+  async function saveSeats() {
+    if (!seatTable || savingSeats) return;
+    setSavingSeats(true);
+    try {
+      const saved = await updateRestaurantTable(
+        seatTable.id, tablePayload(seatTable, { seats: seatCount })
+      );
+      setTables(current => current.map(row => row.id === saved.id ? saved : row));
+      setSeatTable(null);
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không lưu được số chỗ.");
+    } finally {
+      setSavingSeats(false);
+    }
+  }
+
   async function toggleTable(table: RestaurantTable) {
     const nextActive = !table.is_active;
     try {
@@ -441,7 +460,7 @@ export function RestaurantTablesSettings() {
         </div>
 
         <div className="table-layout-hint">
-          Kéo bàn để đổi vị trí. Bấm đúp vào tên hoặc nút ✎ để đổi tên. Vị trí được lưu và POS hiển thị theo đúng sơ đồ này.
+          Kéo bàn để đổi vị trí. Bấm đúp vào tên hoặc nút ✎ để đổi tên. Bấm số chỗ để đặt sức chứa. POS có thể hiển thị theo vị trí đã lưu.
         </div>
 
         <div ref={canvasRef} className="table-layout-canvas">
@@ -472,7 +491,15 @@ export function RestaurantTablesSettings() {
                   {table.is_active ? "●" : "○"}
                 </button>
 
-                <div className="layout-table-icon">▣</div>
+                <button
+                  type="button"
+                  className="layout-table-seats"
+                  aria-label={`Số chỗ của ${table.name}`}
+                  onPointerDown={event => event.stopPropagation()}
+                  onClick={() => { setSeatTable(table); setSeatCount(table.seats); }}
+                >
+                  {table.seats ? table.seats + " chỗ" : "+ Số chỗ"}
+                </button>
 
                 {isRenaming ? (
                   <Input
@@ -535,6 +562,15 @@ export function RestaurantTablesSettings() {
         </div>
       </Card>
 
+      <Modal open={!!seatTable} title={`Số chỗ · ${seatTable?.name ?? ""}`}
+        confirmLoading={savingSeats} onOk={() => void saveSeats()} okText="Lưu"
+        onCancel={() => { if (!savingSeats) setSeatTable(null); }} cancelText="Hủy">
+        <Space>
+          <InputNumber min={0} max={100} precision={0} aria-label="Số chỗ"
+            value={seatCount} onChange={value => setSeatCount(value ?? 0)} />
+          <Text>Nhập 0 nếu chưa xác định số chỗ.</Text>
+        </Space>
+      </Modal>
       <Modal
         open={areaOpen}
         title={editingArea ? "Sửa khu vực" : "Thêm khu vực"}

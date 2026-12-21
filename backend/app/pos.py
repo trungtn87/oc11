@@ -20,7 +20,10 @@ from .pos_templates import (
     get_templates, put_template, render_kitchen_template, render_money_template,
     sample_print, with_print_style,
 )
-from .sales import select_item_surcharges, select_order, select_order_items, select_order_surcharges
+from .sales import (
+    check_order_version, select_item_surcharges, select_order,
+    select_order_items, select_order_surcharges,
+)
 from .settings import load_settings, save_settings
 
 
@@ -162,6 +165,7 @@ class PrintDestinationResult(BaseModel):
 
 
 class KitchenSendInput(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0)
     # Print-only: never write to orders, kitchen ticket JSON, logs or settings.
     temporary_note: str = Field(default="", max_length=500)
 
@@ -332,6 +336,7 @@ def create_area(payload: AreaInput) -> AreaOutput:
 def update_area(area_id: int, payload: AreaInput) -> AreaOutput:
     name = clean_name(payload.name)
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = connection.execute(
             "SELECT id FROM restaurant_areas WHERE id = ?", (area_id,)
         ).fetchone()
@@ -539,6 +544,7 @@ def create_tables_bulk(payload: BulkTableCreateInput) -> list[RestaurantTableOut
 def update_table(table_id: int, payload: RestaurantTableInput) -> RestaurantTableOutput:
     name = clean_name(payload.name)
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = select_table(connection, table_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy bàn.")
@@ -965,15 +971,18 @@ def current_kitchen_items(connection, order_id: int) -> list[dict]:
     return items
 
 
-def printed_kitchen_snapshots(connection, order_id: int) -> list[dict]:
+def printed_kitchen_snapshots(
+    connection, order_id: int, *, before_id: int | None = None,
+) -> list[dict]:
     rows = connection.execute(
         """
         SELECT payload_json FROM kitchen_tickets
         WHERE sales_order_id = ?
+          AND (? IS NULL OR id < ?)
           AND (kitchen_print_ok = 1
                OR (kitchen_print_ok IS NULL AND print_status = 'PRINTED'))
         ORDER BY id
-        """, (order_id,),
+        """, (order_id, before_id, before_id),
     ).fetchall()
     return [json.loads(row["payload_json"]) for row in rows]
 
@@ -1213,6 +1222,19 @@ class KitchenStatusOutput(BaseModel):
     retry_pending: bool
 
 
+def pending_kitchen_ticket(connection, order_id: int):
+    return connection.execute(
+        """
+        SELECT * FROM kitchen_tickets
+        WHERE sales_order_id = ? AND print_status = 'FAILED'
+          AND kitchen_print_ok IS NOT NULL
+          AND check_print_ok IS NOT NULL
+          AND (kitchen_print_ok = 1 OR check_print_ok = 1)
+        ORDER BY id LIMIT 1
+        """, (order_id,),
+    ).fetchone()
+
+
 @router.get("/orders/{order_id}/kitchen-status", response_model=KitchenStatusOutput)
 def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
     """Read-only summary matching the same snapshots used by Gửi bếp."""
@@ -1235,16 +1257,7 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
                 )
                 sent[key] = sent.get(key, 0.0) + float(item["quantity"])
 
-        retry = connection.execute(
-            """
-            SELECT 1 FROM kitchen_tickets
-            WHERE sales_order_id = ? AND print_status = 'FAILED'
-              AND kitchen_print_ok IS NOT NULL
-              AND check_print_ok IS NOT NULL
-              AND (kitchen_print_ok = 1 OR check_print_ok = 1)
-            LIMIT 1
-            """, (order_id,),
-        ).fetchone()
+        retry = pending_kitchen_ticket(connection, order_id)
         return KitchenStatusOutput(
             sent_items=[
                 KitchenSentQuantity(
@@ -1274,19 +1287,16 @@ def send_order_to_kitchen(
                     detail="Chỉ gửi bếp với Order đang phục vụ.",
                 )
 
+            check_order_version(order, payload.expected_version if payload else None)
             # Retry only a partially printed batch. If neither printer succeeded,
             # make a fresh snapshot from the current order instead, so an edit
             # cannot accidentally send a stale failed ticket to the kitchen.
-            retry = connection.execute(
-                """
-                SELECT * FROM kitchen_tickets
-                WHERE sales_order_id = ? AND print_status = 'FAILED'
-                  AND kitchen_print_ok IS NOT NULL
-                  AND check_print_ok IS NOT NULL
-                  AND (kitchen_print_ok = 1 OR check_print_ok = 1)
-                ORDER BY id LIMIT 1
-                """, (order_id,),
-            ).fetchone()
+            retry = pending_kitchen_ticket(connection, order_id)
+            # On a cashier-only retry, the kitchen may have already printed
+            # this ticket. Exclude it so both slips keep the original number.
+            prior = printed_kitchen_snapshots(
+                connection, order_id, before_id=retry["id"] if retry is not None else None,
+            )
             if retry is not None:
                 ticket_id = int(retry["id"])
                 sent_at = retry["sent_at"]
@@ -1295,7 +1305,6 @@ def send_order_to_kitchen(
                 check_ok = bool(retry["check_print_ok"])
             else:
                 current = current_kitchen_items(connection, order_id)
-                prior = printed_kitchen_snapshots(connection, order_id)
                 ticket_items = unsent_items(current, prior)
                 if not ticket_items:
                     return KitchenSendOutput(
@@ -1321,14 +1330,6 @@ def send_order_to_kitchen(
                 kitchen_ok = False
                 check_ok = False
 
-            # Both slips are mandatory for Gửi bếp, regardless of the legacy
-            # send_kitchen_targets setting. They are different documents even
-            # when both configured printer names refer to one physical printer.
-            batch_number = int(connection.execute(
-                "SELECT COUNT(*) FROM kitchen_tickets "
-                "WHERE sales_order_id = ? AND id <= ?",
-                (order_id, ticket_id),
-            ).fetchone()[0])
             results: list[PrintDestinationResult] = []
             templates = get_templates(load_settings())
             # The checker receives ALL new servings; the kitchen receives only
@@ -1337,6 +1338,14 @@ def send_order_to_kitchen(
                 item for item in ticket_items
                 if item.get("print_to_kitchen", True)
             ]
+            # Check-only tickets are acknowledged for quantity tracking, but
+            # only successful slips containing kitchen items count as a batch.
+            batch_number = None
+            if kitchen_items:
+                batch_number = 1 + sum(
+                    any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
+                    for slip in prior
+                )
             for role, already_ok in (
                 ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
             ):
@@ -1374,6 +1383,9 @@ def send_order_to_kitchen(
                         role=role, printer_name=printer_name, ok=ok, error=error,
                     )
                 results.append(result)
+                if role == "KITCHEN" and not result.ok:
+                    # The checker must not claim a kitchen send that failed.
+                    batch_number = None
                 # Persist each destination immediately, so retry never
                 # knowingly reprints a successfully dispatched slip.
                 if result.ok and not already_ok:

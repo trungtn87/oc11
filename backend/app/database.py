@@ -897,6 +897,35 @@ def init_db() -> None:
                 "ALTER TABLE sales_orders ADD COLUMN kitchen_sent_at TEXT"
             )
 
+        if "version" not in sales_order_columns:
+            connection.execute(
+                "ALTER TABLE sales_orders ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
+            )
+
+        # Keep the names as printed at the time of the move, even after a rename.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sales_order_table_moves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL UNIQUE,
+                order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+                order_code TEXT NOT NULL,
+                order_version INTEGER NOT NULL,
+                from_table_id INTEGER NOT NULL,
+                from_table_name TEXT NOT NULL,
+                from_area_name TEXT NOT NULL,
+                to_table_id INTEGER NOT NULL,
+                to_table_name TEXT NOT NULL,
+                to_area_id INTEGER NOT NULL,
+                to_area_name TEXT NOT NULL,
+                moved_at TEXT NOT NULL,
+                undo_of INTEGER UNIQUE REFERENCES sales_order_table_moves(id),
+                CHECK (from_table_id <> to_table_id),
+                UNIQUE (order_id, order_version)
+            )
+            """
+        )
+
         connection.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_orders_open_table

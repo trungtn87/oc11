@@ -660,7 +660,7 @@ export function SalesPosPage({
     let created: SaleOrder | null = null;
     try {
       if (editingOrder) {
-        const updated = await updateSaleOrder(editingOrder.id, orderPayload);
+        const updated = await updateSaleOrder(editingOrder.id, { ...orderPayload, expected_version: editingOrder.version });
         if (updated.receipt_image_saved === false)
           messageApi.warning("Đã sửa đơn nhưng chưa cập nhật được ảnh trong thư mục hóa đơn.", 7);
         messageApi.success(
@@ -1373,6 +1373,7 @@ export function SalesOrdersPage({
     setPaying(true);
     try {
       const paid = await paySaleOrder(paymentOrder.id, {
+        expected_version: paymentOrder.version,
         fund_account_id: paymentFundAccountId,
         actual_received_amount: Math.round(paymentAmount)
       });

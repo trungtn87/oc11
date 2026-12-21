@@ -35,6 +35,7 @@ class SaleOrderItemInput(BaseModel):
 
 
 class SaleOrderInput(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0)
     order_time: str | None = None
     order_type: Literal["DINE_IN", "TAKEAWAY"] | None = None
     table_id: int | None = None
@@ -52,6 +53,7 @@ class SaleOrderInput(BaseModel):
 
 
 class SalePaymentInput(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0)
     fund_account_id: int | None = None
     actual_received_amount: int | None = Field(default=None, ge=0)
     payment_method: Literal["CASH", "BANK", "DEBT"] | None = None
@@ -86,6 +88,7 @@ class SaleOrderItemOutput(BaseModel):
 
 
 class SaleOrderOutput(BaseModel):
+    version: int
     receipt_image_saved: bool | None = None
     id: int
     order_code: str
@@ -162,6 +165,11 @@ def next_receipt_reference(connection: sqlite3.Connection, transaction_time: str
         (pattern,),
     ).fetchone()
     return f"PT-{day_key}-{int(row['total']) + 1:03d}"
+
+
+def check_order_version(order: sqlite3.Row, expected: int | None) -> None:
+    if expected is not None and order["version"] != expected:
+        raise HTTPException(409, "Đơn đã thay đổi. Vui lòng mở lại đơn để kiểm tra.")
 
 
 def ensure_table_for_order(
@@ -474,6 +482,7 @@ def insert_order_items(
 ORDER_HEADERS = """
 SELECT
     so.id,
+    so.version,
     so.order_code,
     so.order_time,
     so.status,
@@ -672,6 +681,7 @@ def assemble_order(row, lines, extras_by_line, order_extras) -> SaleOrderOutput:
     )
 
     return SaleOrderOutput(
+        version=row["version"],
         id=int(row["id"]),
         order_code=row["order_code"],
         order_time=row["order_time"],
@@ -1028,7 +1038,7 @@ def apply_payment(
     connection.execute(
         """
         UPDATE sales_orders
-        SET status = 'PAID',
+        SET version = version + 1, status = 'PAID',
             settlement_status = 'PAID',
             fund_account_id = ?,
             actual_received_amount = ?,
@@ -1257,6 +1267,16 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 detail="Đơn đã xóa nên không thể sửa.",
             )
 
+        check_order_version(existing, payload.expected_version)
+        # Older POS clients send the original table on every edit, without
+        # a version. Never let such a save silently undo an explicit move.
+        if (existing["status"] == "OPEN" and payload.table_id is not None
+                and payload.table_id != existing["table_id"]
+                and connection.execute(
+                    "SELECT 1 FROM sales_order_table_moves WHERE order_id = ? LIMIT 1",
+                    (order_id,),
+                ).fetchone()):
+            raise HTTPException(409, "Đơn đã chuyển bàn. Hãy mở lại từ sơ đồ.")
         ensure_not_invoiced(existing)
         ensure_customer(connection, payload.customer_id)
 
@@ -1369,7 +1389,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         connection.execute(
             """
             UPDATE sales_orders
-            SET order_time = ?,
+            SET version = version + 1, order_time = ?,
                 status = ?,
                 settlement_status = ?,
                 order_type = ?,
@@ -1458,6 +1478,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
+        check_order_version(order, payload.expected_version)
         if (payload.expected_total_amount is not None and
                 payload.expected_total_amount != int(order["total_amount"])):
             raise HTTPException(
@@ -1530,7 +1551,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
             connection.execute(
                 """
                 UPDATE sales_orders
-                SET status = 'PAID', settlement_status = 'DEBT',
+                SET version = version + 1, status = 'PAID', settlement_status = 'DEBT',
                     fund_account_id = NULL, actual_received_amount = NULL,
                     payment_reference_code = NULL, paid_at = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -1561,6 +1582,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
 def void_order(
     order_id: int,
     reason: str | None = Query(default=None),
+    expected_version: int | None = None,
 ) -> SaleOrderOutput:
     voided_at = datetime.now().isoformat(timespec="microseconds")
     reason_clean = clean_text(reason) or "Xóa đơn bán"
@@ -1579,6 +1601,7 @@ def void_order(
                 detail="Đơn bán đã được xóa.",
             )
 
+        check_order_version(order, expected_version)
         ensure_not_invoiced(order)
 
         if order["status"] == "PAID":
@@ -1602,7 +1625,7 @@ def void_order(
         connection.execute(
             """
             UPDATE sales_orders
-            SET status = 'VOID',
+            SET version = version + 1, status = 'VOID',
                 void_reason = ?,
                 voided_at = ?,
                 updated_at = CURRENT_TIMESTAMP
