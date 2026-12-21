@@ -1,11 +1,15 @@
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app import sync_service
 from backend.app.main import app
 from backend.app.sync_service import Hub, phone_app
 from backend.tests.test_purchase_receipts import (
@@ -65,6 +69,7 @@ def test_snapshot_and_history(services):
     pc, hub, mobile = services
     connect(hub, mobile)
     create_item(pc)
+    create_cash_account(pc)
     snapshot = mobile.get(BASE + "snapshot")
     assert snapshot.status_code == 200
     assert set(snapshot.json()) == {"items", "item_groups", "inventory", "suppliers",
@@ -76,7 +81,13 @@ def test_snapshot_and_history(services):
         r = mobile.get(BASE + "snapshot", headers={"If-None-Match": etag, "X-OC11-Run": f"{i:016x}"})
         assert r.status_code == 304 and not r.content
     create_supplier(pc)
-    assert mobile.get(BASE + "snapshot", headers={"If-None-Match": etag}).status_code == 200
+    changed = mobile.get(BASE + "snapshot", headers={"If-None-Match": etag})
+    assert changed.status_code == 200
+    account, = changed.json()["fund_accounts"]
+    assert set(account) == {"id", "name", "type", "is_active", "is_default"}
+    assert account["is_active"] is True and isinstance(account["is_default"], bool)
+    supplier, = changed.json()["suppliers"]
+    assert set(supplier) == {"id", "name", "phone"}
     assert len(hub.history) == 20
     assert TOKEN not in json.dumps(hub.history)
 
@@ -99,7 +110,10 @@ def test_lost_ack_and_concurrent_retry(services, tmp_path):
     assert len({r.json()["code"] for r in results}) == 1
     assert mobile.post(check, json=doc).json() == results[0].json()
     assert mobile.post(send, json=dict(doc, description="khác")).status_code == 409
-    assert pc.post("/api/purchase-receipts", json=dict(doc, description="khác")).status_code == 409
+    conflict = pc.post("/api/purchase-receipts", json=dict(doc, description="khác"))
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "SYNC_ID_REUSED"
+    assert conflict.json()["detail"]["server_code"] == results[0].json()["code"]
     assert hub.history[0]["received"] == 1
     assert doc["client_sync_id"] not in json.dumps(hub.history)
     with sqlite3.connect(tmp_path / "oc11.db") as db:
@@ -107,7 +121,10 @@ def test_lost_ack_and_concurrent_retry(services, tmp_path):
         assert db.execute("SELECT SUM(quantity_delta) FROM inventory_movements").fetchone()[0] == 3
         assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (fund["id"],)).fetchone()[0] == 970000
         db.execute("UPDATE purchase_receipts SET client_payload_hash=NULL")
-    assert mobile.post(check, json=doc).status_code == 409
+    for response in (mobile.post(check, json=doc), pc.post("/api/purchase-receipts", json=doc)):
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "SYNC_ID_REUSED"
+        assert response.json()["detail"]["server_code"] == results[0].json()["code"]
 
 
 def test_stale_stocktake_and_replay(services):
@@ -124,3 +141,59 @@ def test_stale_stocktake_and_replay(services):
     stale = mobile.post(path+"send", json=dict(body, client_sync_id="test-stock-002"))
     assert stale.status_code == 409
     assert stale.json()["detail"]["items"][0]["item_id"] == item["id"]
+
+
+@pytest.mark.parametrize("devices, history", [(b"{", b"["), (b"[]", b"{}"), (b"\xff", b"null")])
+def test_hub_quarantines_corrupt_state_and_recovers(tmp_path, caplog, devices, history):
+    files = {"devices.json": devices, "history.json": history}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    hub = Hub(tmp_path)
+    assert hub.devices == {} and hub.history == []
+    for name, data in files.items():
+        assert name in caplog.text
+        assert not (tmp_path / name).exists()
+        bad, = tmp_path.glob(name + ".*.bad")
+        assert bad.read_bytes() == data
+    hub.save("devices", {"id": "Phone"})
+    hub.record("run", "id", "snapshot", 1, 200, None)
+    restarted = Hub(tmp_path)
+    assert restarted.devices == {"id": "Phone"}
+    assert restarted.history == hub.history
+
+
+def test_identity_publishes_complete_private_key_atomically(tmp_path, monkeypatch):
+    key = tmp_path / "key.pem"
+    replace = os.replace
+    attempts = []
+
+    def publish(src, dst):
+        assert Path(dst) == key and not key.exists()
+        tmp = Path(src)
+        assert tmp.parent == tmp_path
+        if os.name == "posix":
+            assert stat.S_IMODE(tmp.stat().st_mode) == 0o600
+        assert tmp.read_bytes().endswith(b"-----END PRIVATE KEY-----\n")
+        attempts.append(tmp)
+        if len(attempts) == 1:
+            raise OSError("interrupted")
+        replace(src, dst)
+
+    monkeypatch.setattr(sync_service.os, "replace", publish)
+    with pytest.raises(OSError, match="interrupted"):
+        sync_service.identity(tmp_path)
+    assert not key.exists() and not attempts[0].exists()
+    pin = sync_service.identity(tmp_path)
+    assert key.exists() and sync_service.identity(tmp_path) == pin
+    assert len(attempts) == 2
+
+
+def test_failed_hub_start_is_logged(monkeypatch, caplog):
+    def fail(folder):
+        raise OSError("cannot load identity")
+
+    monkeypatch.setenv("OC11_ANDROID_SYNC", "1")
+    monkeypatch.setattr(sync_service, "Hub", fail)
+    sync_service.start()
+    assert sync_service.active is None
+    assert any(record.exc_info and "Android sync" in record.message for record in caplog.records)

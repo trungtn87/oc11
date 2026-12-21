@@ -2,10 +2,12 @@
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
 import socket
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,6 +24,8 @@ from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
 from .settings import get_data_dir
 from .sync_data import router as data_router
+
+logger = logging.getLogger(__name__)
 
 PORT = 8443
 SERVICE = "_oc11._tcp.local."
@@ -47,9 +51,18 @@ def identity(folder):
     path = folder / "key.pem"
     if not path.exists():
         key = ec.generate_private_key(ec.SECP256R1())
-        with open(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
-            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                      serialization.NoEncryption()))
+        # mkstemp creates a private (0600) file on the destination filesystem.
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix="key.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     key = serialization.load_pem_private_key(path.read_bytes(), password=None)
     pin = hashlib.sha256(key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
@@ -88,7 +101,18 @@ class Hub:
 
     def read(self, name, default):
         path = self.folder / (name + ".json")
-        return json.loads(path.read_text("utf8")) if path.exists() else default
+        try:
+            value = json.loads(path.read_text("utf8"))
+            if not isinstance(value, type(default)):
+                raise ValueError("unexpected JSON root type")
+            return value
+        except FileNotFoundError:
+            return default
+        except ValueError as exc:  # Invalid JSON, UTF-8 or root type.
+            bad = path.with_name(f"{path.name}.{time.time_ns()}.bad")
+            path.rename(bad)
+            logger.warning("Quarantined %s as %s: %s", path.name, bad.name, exc)
+            return default
 
     def save(self, name, obj):
         tmp = self.folder / (name + ".tmp")
@@ -266,6 +290,7 @@ def start():
             active = Hub(get_data_dir() / "android-sync")
             active.serve()
         except Exception:
+            logger.exception("Failed to start Android sync")
             active = None  # Leave POS available. Manager reports service unavailable.
 
 

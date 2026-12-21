@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import app
 from backend.tests.test_purchase_receipts import (
-    create_cash_account, create_item, create_supplier, receipt_payload,
+    close_purchase_days, create_cash_account, create_item, create_supplier, receipt_payload,
 )
 
 
@@ -369,3 +369,70 @@ def test_concurrent_void_refunds_bank_once_without_reversing_other_entries(batch
         requests = [pool.submit(cancel) for _ in range(2)]
         assert sorted(request.result() for request in requests) == [200, 409]
     assert balances(client) == {bank: 510_000, cash: 690_000}
+
+
+def paid_edit(payload, bank, cash):
+    return dict(payload, payment_status="PAID",
+                payment={"account_type": "BANK", "fund_account_id": bank},
+                shipping_payment={"account_type": "CASH", "fund_account_id": cash})
+
+
+def test_debt_paid_metadata_edit_keeps_vouchers_then_removes_shipping(purchase):
+    client, db, payload, payment, bank, cash = purchase
+    url = "/api/purchase-receipts/" + payment["source_id"]
+    assert client.post("/api/fund-transactions", json=payment).status_code == 201
+    query = "SELECT * FROM fund_transactions WHERE direction='OUT' ORDER BY id"
+    with sqlite3.connect(db) as connection:
+        original = connection.execute(query).fetchall()
+    assert len(original) == 2
+    edit = paid_edit(payload, bank, cash)
+    edit["description"] = "Ghi chú mới"
+    assert client.put(url, json=edit).status_code == 200
+    edit["items"][0]["note"] = "Đã kiểm"
+    assert client.put(url, json=edit).json()["items"][0]["note"] == "Đã kiểm"
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(query).fetchall() == original
+    edit.update(shipping_fee=0, shipping_payment=None)
+    result = client.put(url, json=edit)
+    assert result.status_code == 200
+    for row in (result.json(), client.get(url).json(), client.get("/api/purchase-receipts").json()[0]):
+        assert row["shipping_payment_reference_code"] is None
+        assert row["shipping_payment_fund_account_id"] is None
+        assert row["shipping_payment_account_type"] is None
+    assert balances(client) == {bank: 0, cash: 1_000_000}
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(query).fetchall()[0] == original[0]
+        assert connection.execute(
+            "SELECT transaction_time FROM fund_transactions WHERE direction='OUT' AND is_void=0"
+        ).fetchall() == [(payment["transaction_time"],)]
+
+
+def test_paid_edit_preserves_distinct_payment_dates_and_checks_closed_days(purchase):
+    client, db, payload, payment, bank, cash = purchase
+    url = "/api/purchase-receipts/" + payment["source_id"]
+    assert client.post("/api/fund-transactions", json=payment).status_code == 201
+    shipping_time = "2026-10-09T13:30"
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE fund_transactions SET transaction_time=? WHERE source_component='SHIPPING'",
+                           (shipping_time,))
+    edit = paid_edit(payload, bank, cash)
+    edit.update(receipt_time="2026-10-06T07:00", goods_paid_amount=190_000, shipping_fee=25_000)
+    close_purchase_days("2026-10-09")
+    for response in (client.put(url, json=edit), client.post(url + "/void-for-reentry")):
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "DAY_CLOSED"
+        assert response.json()["detail"]["day"] == "2026-10-09"
+    edit.update(allow_closed_day=True, closed_day_reason="Điều chỉnh phí")
+    assert client.put(url, json=edit).status_code == 200
+    assert balances(client) == {bank: 10_000, cash: 975_000}
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("""
+            SELECT source_component, transaction_time, amount FROM fund_transactions
+            WHERE direction='OUT' AND is_void=0 ORDER BY source_component
+        """).fetchall() == [
+            ("GOODS", payment["transaction_time"], 190_000),
+            ("SHIPPING", shipping_time, 25_000),
+        ]
+        assert connection.execute("SELECT business_day FROM closed_day_overrides").fetchall() == [
+            ("2026-10-09",)
+        ]
