@@ -2,11 +2,13 @@ import json
 import sqlite3
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .backup import backup_database
+from .daily_close import ensure_business_day_open, vietnam_time
 from .database import connect
 
 router = APIRouter(prefix="/api/fund-transactions", tags=["fund-transactions"])
@@ -67,8 +69,8 @@ class FundTransactionListOutput(BaseModel):
 
 class DebtReceipt(BaseModel):
     id: int = Field(gt=0, le=2**63 - 1)
-    total_amount: int = Field(gt=0)
-    shipping_fee: int = Field(ge=0)
+    total_amount: int = Field(gt=0, le=2**63 - 1)
+    shipping_fee: int = Field(ge=0, le=2**63 - 1)
 
 
 class PurchaseBatch(BaseModel):
@@ -76,23 +78,41 @@ class PurchaseBatch(BaseModel):
     receipts: list[DebtReceipt] = Field(min_length=2)
 
 
-class FundTransactionCreateInput(BaseModel):
+class VoucherInput(BaseModel):
+    transaction_time: str
+    allow_closed_day: bool = False
+    closed_day_reason: str | None = None
+
+    @field_validator("transaction_time")
+    @classmethod
+    def local_transaction_time(cls, value: str) -> str:
+        try:
+            stamp = vietnam_time(value)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("Ngày chứng từ không hợp lệ.") from exc
+        # Preserve minute precision for existing local forms.
+        if value == stamp.isoformat(timespec="minutes"):
+            return value
+        return stamp.isoformat()
+
+
+class FundTransactionCreateInput(VoucherInput):
     purchase_batch: PurchaseBatch | None = None
     account_type: str
     fund_account_id: int
     direction: str
     transaction_type: str
-    transaction_time: str
     category_id: int | None = None
-    amount: int | None = Field(default=None, ge=1)
-    actual_balance: int | None = Field(default=None, ge=0)
+    amount: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    actual_balance: int | None = Field(default=None, ge=0, le=2**63 - 1)
     related_fund_account_id: int | None = None
     description: str | None = Field(default=None, max_length=500)
     note: str | None = Field(default=None, max_length=1000)
-    source_type: str | None = Field(default=None, max_length=60)
+    source_type: Literal["PURCHASE_RECEIPT", "PURCHASE_RECEIPT_BATCH"] | None = None
+    expected_supplier_id: int | None = None
     source_id: str | None = Field(default=None, max_length=80)
     shipping_fund_account_id: int | None = Field(default=None, gt=0)
-    expected_shipping_fee: int | None = Field(default=None, ge=0)
+    expected_shipping_fee: int | None = Field(default=None, ge=0, le=2**63 - 1)
 
 
 class FundTransactionCreateOutput(BaseModel):
@@ -100,11 +120,10 @@ class FundTransactionCreateOutput(BaseModel):
     reference_codes: list[str]
 
 
-class FundTransactionUpdateInput(BaseModel):
+class FundTransactionUpdateInput(VoucherInput):
     fund_account_id: int
-    transaction_time: str
     category_id: int
-    amount: int = Field(gt=0)
+    amount: int = Field(gt=0, le=2**63 - 1)
     description: str | None = Field(default=None, max_length=500)
     note: str | None = Field(default=None, max_length=1000)
 
@@ -209,18 +228,19 @@ def next_reference_code(
 
     prefix = "PT" if direction == "IN" else "PC"
     day_key = dt.strftime("%Y%m%d")
-    pattern = f"{prefix}-{day_key}-%"
-
-    row = connection.execute(
+    stem = f"{prefix}-{day_key}-"
+    last = connection.execute(
         """
-        SELECT COUNT(*) AS total
-        FROM fund_transactions
-        WHERE reference_code LIKE ?
+        SELECT COALESCE(MAX(CAST(suffix AS INTEGER)), 0)
+        FROM (
+            SELECT substr(reference_code, ?) AS suffix
+            FROM fund_transactions WHERE reference_code LIKE ?
+        )
+        WHERE suffix NOT GLOB '*[^0-9]*'
         """,
-        (pattern,),
-    ).fetchone()
-    sequence = int(row["total"]) + 1
-    return f"{prefix}-{day_key}-{sequence:03d}"
+        (len(stem) + 1, stem + "%"),
+    ).fetchone()[0]
+    return f"{stem}{last + 1:03d}"
 
 
 def insert_transaction(
@@ -278,15 +298,19 @@ def insert_transaction(
         ),
     )
 
-    delta = amount if direction == "IN" else -amount
-    connection.execute(
-        """
-        UPDATE fund_accounts
-        SET current_balance = current_balance + ?
-        WHERE id = ?
-        """,
-        (delta, fund_account_id),
-    )
+    if direction == "OUT":
+        debit = connection.execute(
+            """UPDATE fund_accounts SET current_balance = current_balance - ?
+               WHERE id = ? AND current_balance >= ?""",
+            (amount, fund_account_id, amount),
+        )
+        if debit.rowcount != 1:
+            raise HTTPException(409, "Số dư quỹ/tài khoản không đủ.")
+    else:
+        connection.execute(
+            "UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?",
+            (amount, fund_account_id),
+        )
 
     return int(cursor.lastrowid)
 
@@ -332,7 +356,7 @@ def purchase_debt_parts(
         raise HTTPException(422, "Thiếu phiếu nhập cần thanh toán.")
     receipt = connection.execute(
         """
-        SELECT id, goods_total, shipping_fee, total_amount, payment_status, is_void
+        SELECT id, supplier_id, goods_total, shipping_fee, total_amount, payment_status, is_void
         FROM purchase_receipts WHERE id = ?
         """,
         (source_id,),
@@ -343,6 +367,11 @@ def purchase_debt_parts(
         raise HTTPException(409, "Phiếu nhập đã hủy.")
     if receipt["payment_status"] != "DEBT":
         raise HTTPException(409, "Phiếu nhập này đã được thanh toán.")
+    if (
+        payload.expected_supplier_id is not None
+        and payload.expected_supplier_id != receipt["supplier_id"]
+    ):
+        raise HTTPException(409, "Nhà cung cấp đã thay đổi. Vui lòng mở lại phiếu nhập.")
     if payload.amount != receipt["total_amount"]:
         raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền phiếu nhập.")
 
@@ -381,11 +410,13 @@ def create_fund_transaction(
     created_ids: list[int] = []
     reference_codes: list[str] = []
 
-    source_type = clean_text(payload.source_type)
+    source_type = payload.source_type
     source_id = clean_text(payload.source_id)
     purchase = source_type == "PURCHASE_RECEIPT"
     batch = payload.purchase_batch
-    if (source_type == "PURCHASE_RECEIPT_BATCH") != (batch is not None) or (batch and source_id):
+    if not purchase and payload.source_id is not None:
+        raise HTTPException(422, "Chỉ liên kết mã nguồn khi trả nợ từng phiếu nhập.")
+    if (source_type == "PURCHASE_RECEIPT_BATCH") != (batch is not None):
         raise HTTPException(422, "Thông tin phiếu nhập thanh toán gộp không hợp lệ.")
     if (purchase or batch) and (direction != "OUT" or transaction_type != "NORMAL"):
         raise HTTPException(422, "Trả nợ phiếu nhập phải dùng phiếu chi thông thường.")
@@ -393,8 +424,13 @@ def create_fund_transaction(
         raise HTTPException(422, "Chỉ tách phí vận chuyển khi trả nợ từng phiếu nhập.")
 
     with connect() as connection:
-        if purchase or batch:
-            connection.execute("BEGIN IMMEDIATE")
+        connection.execute("BEGIN IMMEDIATE")
+        override_id = ensure_business_day_open(
+            connection, payload.transaction_time,
+            allow_closed_day=payload.allow_closed_day,
+            override_reason=payload.closed_day_reason,
+            entity_type="FUND_TRANSACTION_CREATE",
+        )
         account = get_account(connection, payload.fund_account_id)
 
         if account["type"] != account_type:
@@ -674,6 +710,11 @@ def create_fund_transaction(
                 if updated.rowcount != 1:
                     raise HTTPException(409, "Phiếu nhập đã thay đổi. Vui lòng mở lại phiếu.")
 
+        if override_id is not None:
+            connection.execute(
+                "UPDATE closed_day_overrides SET entity_id = ? WHERE id = ?",
+                (str(created_ids[0]), override_id),
+            )
         connection.commit()
 
     backup_database(reason="fund-transaction-created")
@@ -726,15 +767,20 @@ def ensure_nonnegative_balance(account: sqlite3.Row, next_balance: int) -> None:
 def update_fund_voucher(
     transaction_id: int, payload: FundTransactionUpdateInput
 ) -> dict[str, bool]:
-    try:
-        datetime.fromisoformat(payload.transaction_time)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Ngày chứng từ không hợp lệ.")
-
     with connect() as connection:
         # Lock before reading balances so edit and other writes cannot interleave.
         connection.execute("BEGIN IMMEDIATE")
         voucher = editable_voucher(connection, transaction_id)
+        old_day = vietnam_time(voucher["transaction_time"]).date()
+        new_day = vietnam_time(payload.transaction_time).date()
+        for day in dict.fromkeys((old_day, new_day)):
+            ensure_business_day_open(
+                connection, day,
+                allow_closed_day=payload.allow_closed_day,
+                override_reason=payload.closed_day_reason,
+                entity_type="FUND_TRANSACTION_UPDATE",
+                entity_id=str(transaction_id),
+            )
         get_category(connection, payload.category_id, voucher["direction"])
         old_account = get_account(connection, voucher["fund_account_id"])
         new_account = get_account(connection, payload.fund_account_id)
@@ -886,11 +932,22 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
 
 
 @router.delete("/{transaction_id}")
-def void_fund_voucher(transaction_id: int) -> dict[str, bool]:
+def void_fund_voucher(
+    transaction_id: int,
+    allow_closed_day: bool = False,
+    closed_day_reason: str | None = None,
+) -> dict[str, bool]:
     # Never physically remove a financial record: void it and reverse its effect.
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         voucher = editable_voucher(connection, transaction_id)
+        ensure_business_day_open(
+            connection, voucher["transaction_time"],
+            allow_closed_day=allow_closed_day,
+            override_reason=closed_day_reason,
+            entity_type="FUND_TRANSACTION_VOID",
+            entity_id=str(transaction_id),
+        )
         account = get_account(connection, voucher["fund_account_id"])
         delta = voucher["amount"] if voucher["direction"] == "IN" else -voucher["amount"]
         new_balance = int(account["current_balance"]) - delta

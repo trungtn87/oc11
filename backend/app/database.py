@@ -1516,5 +1516,15 @@ def init_db() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_reconciliation_day ON daily_reconciliations(business_day,id)"
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS closed_day_overrides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_day TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
         connection.commit()

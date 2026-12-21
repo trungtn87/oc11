@@ -1,9 +1,12 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
 from fastapi.testclient import TestClient
 
+from backend.app.database import connect
 from backend.app.main import app
 
 
@@ -120,10 +123,12 @@ def test_linked_and_special_transactions_reject_mutations(tmp_path, monkeypatch)
         cash, opening_id = add_account(client, "Quỹ thu", "CASH", 1_000_000)
         other, _ = add_account(client, "Quỹ chi", "CASH", 100_000)
         category_id = add_category(client, "IN")
-        linked_id = add_voucher(
-            client, cash, "IN", category_id, 50_000,
-            source_type="SALE", source_id="999",
-        )
+        linked_id = add_voucher(client, cash, "IN", category_id, 50_000)
+        with connect() as db:
+            db.execute(
+                "UPDATE fund_transactions SET source_type='SALE', source_id='999' WHERE id=?",
+                (linked_id,),
+            )
         transfer = client.post(
             "/api/fund-transactions",
             json={
@@ -210,3 +215,85 @@ def test_rejected_move_rolls_back_both_balances(tmp_path, monkeypatch):
         ledger = client.get("/api/fund-transactions?account_type=CASH").json()
         assert ledger["closing_balance"] == 900_000
         assert ledger["items"][-1]["fund_account_id"] == cash["id"]
+
+
+@pytest.fixture
+def expense():
+    with TestClient(app) as client:
+        cash, _ = add_account(client, "Quỹ", "CASH", 100_000)
+        yield client, {
+            "fund_account_id": cash["id"],
+            "account_type": "CASH",
+            "direction": "OUT",
+            "category_id": add_category(client, "OUT"),
+            "amount": 80_000,
+            "transaction_type": "NORMAL",
+            "transaction_time": "2026-10-12T09:00",
+        }
+
+
+def test_concurrent_debits_only_one_can_spend_balance(expense):
+    client, payload = expense
+    start = Barrier(2, timeout=10)
+
+    def spend():
+        start.wait()
+        return client.post("/api/fund-transactions", json=payload).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(spend) for _ in range(2)]
+        assert sorted(r.result() for r in requests) == [201, 409]
+    assert balance(client, "CASH", payload["fund_account_id"]) == 20_000
+    ledger = client.get("/api/fund-transactions?account_type=CASH").json()
+    assert [r["running_balance"] for r in ledger["items"]] == [100_000, 20_000]
+    assert [r["reference_code"] for r in ledger["items"] if r["direction"] == "OUT"] == [
+        "PC-20261012-001"
+    ]
+
+
+def test_debit_rechecks_balance_at_write_and_rolls_back(expense):
+    client, payload = expense
+    # Simulate a balance change between the initial check and the actual debit.
+    with connect() as db:
+        db.execute("""
+            CREATE TRIGGER reduce_balance AFTER INSERT ON fund_transactions
+            WHEN NEW.direction = 'OUT'
+            BEGIN
+                UPDATE fund_accounts SET current_balance = 0 WHERE id = NEW.fund_account_id;
+            END
+        """)
+    assert client.post("/api/fund-transactions", json=payload).status_code == 409
+    assert balance(client, "CASH", payload["fund_account_id"]) == 100_000
+    with connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE direction='OUT'").fetchone()[0] == 0
+
+
+def test_concurrent_references_after_gap(expense):
+    client, payload = expense
+    url = "/api/fund-transactions"
+    payload["amount"] = 10_000
+    first = client.post(url, json=payload).json()["created_ids"][0]
+    with connect() as db:
+        db.execute("UPDATE fund_transactions SET reference_code='PC-20261012-002' WHERE id=?", (first,))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: client.post(url, json=payload), range(2)))
+    assert sorted(r.json()["reference_codes"][0] for r in responses) == [
+        "PC-20261012-003", "PC-20261012-004"
+    ]
+
+
+def test_reject_forged_sources_and_oversized_money(expense):
+    client, payload = expense
+    url = "/api/fund-transactions"
+    for invalid in [
+        {"source_type": "SALE"},
+        {"source_type": "OTHER"},
+        {"source_id": "1"},
+        {"transaction_type": "BALANCE_ADJUSTMENT", "actual_balance": 1, "source_id": "1"},
+        {"transaction_type": "BALANCE_ADJUSTMENT", "actual_balance": 2**63, "direction": "IN"},
+        {"amount": 2**63},
+    ]:
+        assert client.post(url, json={**payload, **invalid}).status_code == 422
+    voucher = client.post(url, json=payload).json()["created_ids"][0]
+    assert client.put(f"{url}/{voucher}", json={**payload, "amount": 2**63}).status_code == 422
+    assert balance(client, "CASH", payload["fund_account_id"]) == 20_000

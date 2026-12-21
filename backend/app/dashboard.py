@@ -7,9 +7,26 @@ from .inventory import STOCK_SNAPSHOT
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
+# Resolve a receipt r to at most one legacy payment. Use the same rule when
+# classifying expenses so a reused code cannot hide other operating vouchers.
+LEGACY_PURCHASE_PAYMENT_ID = """
+    SELECT t.id FROM fund_transactions t
+    WHERE t.reference_code = NULLIF(r.payment_reference_code, '')
+      AND t.source_type IS NULL
+      AND t.direction = 'OUT' AND t.is_void = 0 AND t.transaction_type = 'NORMAL'
+      AND r.batch_payment_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM fund_transactions linked
+          WHERE linked.source_type = 'PURCHASE_RECEIPT'
+            AND linked.source_id = CAST(r.id AS TEXT) AND linked.direction = 'OUT'
+            AND linked.is_void = 0
+            AND COALESCE(linked.source_component, 'GOODS') = 'GOODS')
+    ORDER BY t.id DESC LIMIT 1
+"""
+
 # A settled header already includes shipping. Older headers (including later
 # debt payments) may have only the outgoing money entries or a reference code.
-PURCHASE_CTE = """
+PURCHASE_CTE = f"""
 WITH receipts AS MATERIALIZED (
     SELECT r.*,
         CASE WHEN payment_status = 'PAID' AND actual_paid_amount IS NOT NULL
@@ -20,17 +37,8 @@ WITH receipts AS MATERIALIZED (
                      WHERE t.source_type = 'PURCHASE_RECEIPT'
                        AND t.source_id = CAST(r.id AS TEXT) AND t.direction = 'OUT' AND t.is_void = 0
                      UNION
-                     SELECT id, amount FROM (
-                         SELECT t.id, t.amount FROM fund_transactions t
-                         WHERE t.reference_code = NULLIF(r.payment_reference_code, '')
-                           AND t.direction = 'OUT' AND t.is_void = 0
-                           AND NOT EXISTS (
-                               SELECT 1 FROM fund_transactions linked
-                               WHERE linked.source_type = 'PURCHASE_RECEIPT'
-                                 AND linked.source_id = CAST(r.id AS TEXT) AND linked.direction = 'OUT'
-                                 AND linked.is_void = 0
-                                 AND COALESCE(linked.source_component, 'GOODS') = 'GOODS')
-                         ORDER BY t.id DESC LIMIT 1)
+                     SELECT id, amount FROM fund_transactions
+                     WHERE id = ({LEGACY_PURCHASE_PAYMENT_ID})
                  )
              ), CASE WHEN payment_status = 'PAID' THEN total_amount ELSE 0 END)
         END AS paid
