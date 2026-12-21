@@ -143,7 +143,11 @@ def test_stale_stocktake_and_replay(services):
     assert stale.json()["detail"]["items"][0]["item_id"] == item["id"]
 
 
-@pytest.mark.parametrize("devices, history", [(b"{", b"["), (b"[]", b"{}"), (b"\xff", b"null")])
+@pytest.mark.parametrize("devices, history", [
+    (b"{", b"["), (b"[]", b"{}"), (b"\xff", b"null"),
+    (b'{"id":null}', b'[{}]'),
+    (b'{"id":[]}', b'[{"device":"id","run":"run","ms":"bad"}]'),
+])
 def test_hub_quarantines_corrupt_state_and_recovers(tmp_path, caplog, devices, history):
     files = {"devices.json": devices, "history.json": history}
     for name, data in files.items():

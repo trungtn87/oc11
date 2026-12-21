@@ -3,9 +3,10 @@ import json
 import math
 import sqlite3
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field
 
 from .backup import backup_database
 from .business_time import vietnam_now
@@ -20,20 +21,22 @@ MAX_MONEY = 2**63 - 1
 router = APIRouter(prefix="/api/purchase-receipts", tags=["purchase-receipts"])
 
 
+def serializable_number(value: object) -> object:
+    # Keep rejected NaN/Infinity values serializable in FastAPI's 422 response.
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
+
+
+Money = Annotated[int, Field(ge=0, le=MAX_MONEY), BeforeValidator(serializable_number)]
+
+
 class PurchaseReceiptItemInput(BaseModel):
     item_id: int
     unit_id: int
-    quantity: float = Field(gt=0, allow_inf_nan=False)
-    unit_price: int = Field(ge=0, le=MAX_MONEY)
+    quantity: Annotated[float, Field(gt=0, allow_inf_nan=False), BeforeValidator(serializable_number)]
+    unit_price: Money
     note: str | None = Field(default=None, max_length=300)
-
-    @field_validator("quantity", mode="before")
-    @classmethod
-    def serializable_quantity(cls, value: object) -> object:
-        # Keep the validation error itself JSON serializable.
-        if isinstance(value, float) and not math.isfinite(value):
-            return str(value)
-        return value
 
 
 class PurchasePaymentInput(BaseModel):
@@ -48,9 +51,9 @@ class PurchaseReceiptInput(BaseModel):
     supplier_id: int
     receipt_time: str
     description: str | None = Field(default=None, max_length=500)
-    shipping_fee: int = Field(default=0, ge=0, le=MAX_MONEY)
-    actual_paid_amount: int | None = Field(default=None, ge=0, le=MAX_MONEY)
-    goods_paid_amount: int | None = Field(default=None, ge=0, le=MAX_MONEY)
+    shipping_fee: Money = 0
+    actual_paid_amount: Money | None = None
+    goods_paid_amount: Money | None = None
     payment_status: str
     payment: PurchasePaymentInput | None = None
     shipping_payment: PurchasePaymentInput | None = None
@@ -196,16 +199,46 @@ def resolve_actual_paid_amount(
     return actual_paid
 
 
+def same_fund(voucher: sqlite3.Row, account: PurchasePaymentInput) -> bool:
+    return (
+        voucher["fund_account_id"] == account.fund_account_id
+        and voucher["account_type"] == account.account_type.strip().upper()
+    )
+
+
 def payment_parts(
     payload: PurchaseReceiptInput,
     goods_total: int,
     actual_paid_amount: int | None,
+    previous: dict[str, sqlite3.Row],
 ) -> dict[str, tuple[PurchasePaymentInput, int]]:
     if not actual_paid_amount:
         return {}
     if payload.payment is None:
         raise HTTPException(422, "Phiếu đã thanh toán cần chọn quỹ/tài khoản tiền hàng.")
-    if not payload.shipping_fee or payload.shipping_payment is None:
+    shipping = payload.shipping_payment
+    old_shipping = previous.get("SHIPPING")
+    old_goods = previous.get("GOODS")
+    # A one-fund debt payment has separate ledger rows even for legacy clients.
+    # Conversely, the manager pre-fills both funds for a combined voucher.
+    if (
+        shipping is None
+        and old_shipping is not None
+        and old_shipping["amount"] == payload.shipping_fee
+        and same_fund(old_shipping, payload.payment)
+    ):
+        shipping = payload.payment
+    elif (
+        shipping is not None
+        and old_goods is not None
+        and old_goods["source_component"] is None
+        and old_goods["amount"] == actual_paid_amount
+        and same_fund(old_goods, payload.payment)
+        and same_fund(old_goods, shipping)
+    ):
+        shipping = None
+
+    if not payload.shipping_fee or shipping is None:
         return {"GOODS": (payload.payment, actual_paid_amount)}
 
     goods_paid = actual_paid_amount - payload.shipping_fee
@@ -214,7 +247,7 @@ def payment_parts(
     parts = {}
     if goods_paid:
         parts["GOODS"] = (payload.payment, goods_paid)
-    parts["SHIPPING"] = (payload.shipping_payment, payload.shipping_fee)
+    parts["SHIPPING"] = (shipping, payload.shipping_fee)
     return parts
 
 
@@ -466,15 +499,18 @@ def active_payments(
         query + " AND ft.source_type = 'PURCHASE_RECEIPT' AND ft.source_id = ?",
         (source_id,),
     ).fetchall()
-    if not rows and receipt["payment_reference_code"]:
-        rows = connection.execute(
+    # A later edit can add linked shipping while the unchanged goods voucher
+    # still belongs to the receipt only by its legacy reference.
+    if receipt["payment_reference_code"] and all(row["source_component"] == "SHIPPING" for row in rows):
+        rows.extend(connection.execute(
             query + """
                 AND ft.reference_code = ?
+                AND (ft.source_component IS NULL OR ft.source_component = 'GOODS')
                 AND (ft.source_type = 'PURCHASE_RECEIPT' OR ft.source_type IS NULL)
                 AND (NULLIF(ft.source_id, '') IS NULL OR ft.source_id = ?)
             """,
             (receipt["payment_reference_code"], source_id),
-        ).fetchall()
+        ))
 
     # A combined voucher occupies the goods slot. Never guess between duplicates.
     payments = {row["source_component"] or "GOODS": row for row in rows}
@@ -505,30 +541,17 @@ def apply_payments(
     goods_total: int,
     actual_paid_amount: int | None,
     previous: dict[str, sqlite3.Row],
+    previous_shipping_fee: int = 0,
 ) -> str | None:
-    parts = payment_parts(payload, goods_total, actual_paid_amount)
-    # The manager fills both selectors with the same fund for a combined voucher.
-    # Sending that form back unchanged must not split a historical payment.
-    goods = previous.get("GOODS")
-    if (
-        goods is not None and goods["source_component"] is None
-        and goods["amount"] == actual_paid_amount
-        and payload.payment is not None and payload.payment == payload.shipping_payment
-        and payload.payment.fund_account_id == goods["fund_account_id"]
-        and payload.payment.account_type.strip().upper() == goods["account_type"]
-    ):
-        return goods["reference_code"]
+    parts = payment_parts(payload, goods_total, actual_paid_amount, previous)
+    combined = payload.shipping_fee > 0 and "SHIPPING" not in parts
 
     # Refund all changed components before debiting any replacement accounts.
     goods_reference = None
     for component, old in previous.items():
         if component in parts:
             account, amount = parts[component]
-            if (
-                old["amount"] == amount
-                and old["fund_account_id"] == account.fund_account_id
-                and old["account_type"] == account.account_type.strip().upper()
-            ):
+            if old["amount"] == amount and same_fund(old, account):
                 if component == "GOODS":
                     goods_reference = old["reference_code"]
                 del parts[component]
@@ -537,14 +560,20 @@ def apply_payments(
 
     for component, (account, amount) in parts.items():
         old = previous.get(component)
-        combined = payload.shipping_fee > 0 and payload.shipping_payment is None
+        # Splitting a previously paid combined voucher carries its payment
+        # date to shipping, but the new component needs its own reference.
+        prior_payment = old
+        if old is None and component == "SHIPPING" and previous_shipping_fee:
+            prior_payment = previous.get("GOODS")
+        elif old is None and combined:
+            prior_payment = previous.get("SHIPPING")
         reference = create_payment_transaction(
             connection,
             receipt_id=receipt_id,
             receipt_code=receipt_code,
             supplier_name=supplier_name,
             amount=amount,
-            transaction_time=old["transaction_time"] if old else receipt_time,
+            transaction_time=prior_payment["transaction_time"] if prior_payment else receipt_time,
             account_type=account.account_type,
             fund_account_id=account.fund_account_id,
             component=None if combined else component,
@@ -627,6 +656,7 @@ def payment_lookup(component: str) -> str:
         matches.extend([
             f"{source} AND ft.source_component IS NULL",
             "ft.reference_code = NULLIF(r.payment_reference_code, '') "
+            "AND (ft.source_component IS NULL OR ft.source_component = 'GOODS') "
             "AND (ft.source_type = 'PURCHASE_RECEIPT' OR ft.source_type IS NULL) "
             "AND (NULLIF(ft.source_id, '') IS NULL OR ft.source_id = CAST(r.id AS TEXT))",
         ])
@@ -1007,7 +1037,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 "UPDATE purchase_receipts SET payment_reference_code = ? WHERE id = ?",
                 (payment_reference, receipt_id),
             )
-        connection.commit()
+        # The connection context commits only after the response is built.
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)
@@ -1089,17 +1119,23 @@ def update_purchase_receipt(
 
             goods_total = int(existing["goods_total"])
             new_total_amount = goods_total + payload.shipping_fee
+            requested_amount = payload.actual_paid_amount
+            if requested_amount is None and payload.goods_paid_amount is None:
+                # Keep any rounding of the goods payment when only metadata or shipping changes.
+                if existing["actual_paid_amount"] is not None:
+                    paid_goods = existing["actual_paid_amount"] - existing["shipping_fee"]
+                    requested_amount = paid_goods + payload.shipping_fee
             new_actual_paid_amount = resolve_actual_paid_amount(
                 existing_status,
                 new_total_amount,
-                payload.actual_paid_amount,
+                requested_amount,
                 goods_paid_amount=payload.goods_paid_amount,
                 shipping_fee=payload.shipping_fee,
             )
             payment_reference = apply_payments(
                 connection, receipt_id, existing["receipt_code"], supplier["name"], receipt_time,
                 payload, goods_total=goods_total, actual_paid_amount=new_actual_paid_amount,
-                previous=payments,
+                previous=payments, previous_shipping_fee=existing["shipping_fee"],
             )
 
             connection.execute(
@@ -1135,11 +1171,6 @@ def update_purchase_receipt(
                 """,
                 (receipt_time, str(receipt_id)),
             )
-            connection.commit()
-
-            row = select_receipt(connection, receipt_id)
-            assert row is not None
-            output = row_to_output(connection, row)
             backup_reason = "purchase-receipt-paid-metadata-updated"
             affected_item_ids: list[int] = []
         else:
@@ -1207,15 +1238,14 @@ def update_purchase_receipt(
                 receipt_time=receipt_time,
                 prepared_items=prepared_items,
             )
-            connection.commit()
-
-            row = select_receipt(connection, receipt_id)
-            assert row is not None
-            output = row_to_output(connection, row)
             backup_reason = "purchase-receipt-updated"
             affected_item_ids = list(
                 set(old_item_ids + [line.item_id for line in payload.items])
             )
+
+        row = select_receipt(connection, receipt_id)
+        assert row is not None
+        output = row_to_output(connection, row)
 
     if affected_item_ids:
         refresh_cost_alerts_for_items(affected_item_ids)
@@ -1302,7 +1332,6 @@ def void_purchase_receipt_for_reentry(
             """,
             (void_time, receipt_id),
         )
-        connection.commit()
 
         row = select_receipt(connection, receipt_id)
         assert row is not None

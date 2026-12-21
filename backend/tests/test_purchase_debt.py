@@ -436,3 +436,28 @@ def test_paid_edit_preserves_distinct_payment_dates_and_checks_closed_days(purch
         assert connection.execute("SELECT business_day FROM closed_day_overrides").fetchall() == [
             ("2026-10-09",)
         ]
+
+
+@pytest.mark.parametrize("goods", [0, 200_000])
+def test_single_fund_edit_preserves_split_debt_vouchers(purchase, goods):
+    client, db, payload, payment, _, cash = purchase
+    url = "/api/purchase-receipts/" + payment["source_id"]
+    if not goods:
+        payload["items"][0]["unit_price"] = 0
+        assert client.put(url, json=payload).status_code == 200
+
+    payment.pop("shipping_fund_account_id")
+    payment.update(account_type="CASH", fund_account_id=cash, amount=goods + 30_000)
+    assert client.post("/api/fund-transactions", json=payment).status_code == 201
+    query = "SELECT * FROM fund_transactions WHERE direction='OUT' ORDER BY id"
+    with sqlite3.connect(db) as connection:
+        before = connection.execute(query).fetchall()
+
+    # Older clients send one account even when the ledger has a shipping voucher.
+    edit = dict(payload, payment_status="PAID", description="Đối chiếu",
+                payment={"account_type": "CASH", "fund_account_id": cash})
+    response = client.put(url, json=edit)
+    assert response.status_code == 200, response.text
+    assert response.json()["shipping_payment_fund_account_id"] == cash
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(query).fetchall() == before

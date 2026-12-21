@@ -105,6 +105,17 @@ class Hub:
             value = json.loads(path.read_text("utf8"))
             if not isinstance(value, type(default)):
                 raise ValueError("unexpected JSON root type")
+            if name == "devices" and any(not isinstance(model, str) for model in value.values()):
+                raise ValueError("invalid device model")
+            # record() indexes these fields on every authenticated request.
+            if name == "history" and any(
+                not isinstance(row, dict)
+                or not isinstance(row.get("device"), str)
+                or not isinstance(row.get("run"), str)
+                or not isinstance(row.get("ms"), int)
+                for row in value
+            ):
+                raise ValueError("invalid sync history entry")
             return value
         except FileNotFoundError:
             return default
