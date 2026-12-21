@@ -2,7 +2,6 @@ import argparse
 import csv
 import json
 import os
-import secrets
 import subprocess
 import sys
 import threading
@@ -13,8 +12,8 @@ import webbrowser
 from pathlib import Path
 
 
-APP_BIND_HOST = "0.0.0.0"
 APP_LOCAL_HOST = "127.0.0.1"
+APP_BIND_HOST = os.getenv("OC11_BIND_HOST", "").strip() or APP_LOCAL_HOST
 APP_PORT = 8000
 APP_URL = f"http://{APP_LOCAL_HOST}:{APP_PORT}"
 STARTUP_VALUE_NAME = "OC11"
@@ -115,7 +114,7 @@ def probe_runtime(timeout: float = 0.6) -> dict | None:
             timeout=timeout,
         ) as response:
             payload = json.loads(response.read().decode("utf-8"))
-        if payload.get("app") == "OC11":
+        if isinstance(payload, dict) and payload.get("app") == "OC11":
             return payload
     except (OSError, ValueError, urllib.error.URLError):
         return None
@@ -130,20 +129,6 @@ def server_is_healthy(timeout: float = 0.6) -> bool:
         ) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return payload.get("status") == "ok"
-    except (OSError, ValueError, urllib.error.URLError):
-        return False
-
-
-def probe_legacy_oc11(timeout: float = 0.8) -> bool:
-    """Recognize OC11 builds that predate /api/runtime."""
-    try:
-        with urllib.request.urlopen(
-            f"{APP_URL}/openapi.json",
-            timeout=timeout,
-        ) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        info = payload.get("info") or {}
-        return info.get("title") == "OC11 API"
     except (OSError, ValueError, urllib.error.URLError):
         return False
 
@@ -167,7 +152,7 @@ def listener_pid(port: int) -> int | None:
     except OSError:
         return None
 
-    suffix = f":{port}"
+    local_listeners = {f"{APP_LOCAL_HOST}:{port}", f"0.0.0.0:{port}"}
     for raw_line in result.stdout.splitlines():
         parts = raw_line.split()
         if len(parts) < 5 or parts[0].upper() != "TCP":
@@ -177,7 +162,7 @@ def listener_pid(port: int) -> int | None:
         pid_text = parts[-1]
         if (
             state == "LISTENING"
-            and local_address.endswith(suffix)
+            and local_address in local_listeners
             and pid_text.isdigit()
         ):
             pid = int(pid_text)
@@ -263,7 +248,6 @@ def handle_existing_instance(started_from_windows: bool) -> bool:
     current_executable = normalize_path(executable_path())
 
     if runtime is not None:
-        old_pid = int(runtime.get("pid") or 0)
         old_executable = str(runtime.get("executable") or "")
         old_build = str(runtime.get("build_version") or "")
         current_build = build_version()
@@ -282,49 +266,35 @@ def handle_existing_instance(started_from_windows: bool) -> bool:
                 open_manager()
             return True
 
-        if old_pid > 0 and terminate_process(old_pid):
-            if wait_for_port_release():
-                return False
-
-        notify_error(
-            "Ốc 11 đang chạy nhưng không thể chuyển sang bản mới. "
-            "Hãy thử chạy lại OC11.exe."
-        )
-        return True
-
+    # Trust the OS for both modern and legacy builds. Neither a PID in JSON
+    # nor an OpenAPI title alone identifies the process that can be stopped.
     pid = listener_pid(APP_PORT)
-    if pid is None:
+    if pid is None and runtime is None:
         return False
 
-    # Old portable builds did not expose /api/runtime, and Windows may report
-    # their process under a different image name. Verify the FastAPI identity
-    # before taking over the listening PID so updates do not get stuck on port 8000.
-    if probe_legacy_oc11():
-        if terminate_process(pid) and wait_for_port_release():
-            return False
+    if runtime is not None:
+        try:
+            old_pid = int(runtime.get("pid") or 0)
+        except (TypeError, ValueError, OverflowError):
+            old_pid = 0
+        if old_pid != pid:
+            notify_error("Không xác minh được tiến trình OC11 trên cổng 8000.")
+            return True
 
+    if (
+        pid is None or pid <= 0 or pid == os.getpid()
+        or (process_image_name(pid) or "").casefold() != "oc11.exe"
+    ):
         notify_error(
-            "Đã nhận ra bản OC11 cũ nhưng không thể đóng nó để cập nhật. "
-            "Hãy thử chạy lại OC11.exe."
+            "Cổng 8000 đang được một ứng dụng khác sử dụng. "
+            "Ốc 11 không tự đóng ứng dụng đó."
         )
         return True
 
-    image_name = process_image_name(pid)
-    if image_name and image_name.casefold() == "oc11.exe":
-        # Last-resort compatibility for very old OC11 builds.
-        if terminate_process(pid) and wait_for_port_release():
-            return False
+    if terminate_process(pid) and wait_for_port_release():
+        return False
 
-        notify_error(
-            "Không thể đóng bản OC11 cũ đang chạy. "
-            "Hãy thử chạy lại OC11.exe."
-        )
-        return True
-
-    notify_error(
-        "Cổng 8000 đang được một ứng dụng khác sử dụng. "
-        "Ốc 11 không tự đóng ứng dụng đó."
-    )
+    notify_error("Không thể đóng bản OC11 cũ đang chạy. Hãy thử chạy lại OC11.exe.")
     return True
 
 
@@ -339,7 +309,6 @@ os.environ.setdefault("OC11_PORTABLE_ROOT", str(root))
 os.environ.setdefault("OC11_STATIC_DIR", str(static_dir))
 os.environ["OC11_EXECUTABLE"] = str(executable_path())
 os.environ["OC11_BUILD_VERSION"] = build_version()
-os.environ["OC11_RUNTIME_TOKEN"] = secrets.token_urlsafe(24)
 os.environ.setdefault("OC11_ANDROID_SYNC", "1")
 
 from backend.app.main import app  # noqa: E402

@@ -1,8 +1,9 @@
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
@@ -44,10 +45,16 @@ async def lifespan(_: FastAPI):
         sync_service.stop()
 
 
+portable = getattr(sys, "frozen", False) or bool(os.getenv("OC11_PORTABLE_ROOT"))
+enable_docs = os.getenv("OC11_ENABLE_DOCS", "0" if portable else "1") == "1"
+
 app = FastAPI(
     title="OC11 API",
     version="0.1.0",
     lifespan=lifespan,
+    openapi_url="/openapi.json" if enable_docs else None,
+    docs_url="/docs" if enable_docs else None,
+    redoc_url="/redoc" if enable_docs else None,
 )
 
 
@@ -79,7 +86,16 @@ app.include_router(pos_router)
 app.include_router(sales_router)
 app.include_router(table_moves_router)
 app.include_router(einvoice_router)
-app.include_router(employees_router)
+# The employee router also contains attendance routes with separate access rules.
+staff = APIRouter()
+attendance = APIRouter()
+for route in employees_router.routes:
+    if route.path.startswith(("/api/employees", "/api/payroll")):
+        staff.routes.append(route)
+    else:
+        attendance.routes.append(route)
+app.include_router(staff, dependencies=[Depends(sync_service.local_only)])
+app.include_router(attendance)
 app.include_router(suppliers_router)
 app.include_router(surcharge_presets_router)
 app.include_router(units_router)
@@ -96,7 +112,6 @@ def runtime_info() -> dict[str, str | int]:
     return {
         "app": "OC11",
         "pid": os.getpid(),
-        "runtime_token": os.getenv("OC11_RUNTIME_TOKEN", ""),
         "executable": os.getenv("OC11_EXECUTABLE", ""),
         "build_version": os.getenv("OC11_BUILD_VERSION", ""),
     }
