@@ -1,18 +1,21 @@
 import json
+import math
 import sqlite3
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import receipt_image
 from .backup import backup_database
 from .consumption import record_sale_consumption
+from .daily_close import VIETNAM, ensure_business_day_open, vietnam_time
 from .database import connect
 from .einvoice_policy import ensure_einvoice_enabled
+from .fund_transactions import next_reference_code
 from .menu import (
     calculate_menu_ingredients,
     calculate_menu_option,
@@ -23,19 +26,31 @@ router = APIRouter(prefix="/api/sales", tags=["sales"])
 
 class SaleSurchargeInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    amount: int = Field(gt=0)
+    amount: int = Field(gt=0, le=2**63 - 1)
 
 
 class SaleOrderItemInput(BaseModel):
+    id: int | None = None
     menu_item_id: int
     menu_item_option_id: int | None = None
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=300)
     surcharges: list[SaleSurchargeInput] = Field(default_factory=list)
 
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def serializable_quantity(cls, value: object) -> object:
+        # Let allow_inf_nan reject these without putting raw NaN/Infinity in the 422 JSON.
+        if isinstance(value, float) and not math.isfinite(value):
+            return str(value)
+        return value
+
 
 class SaleOrderInput(BaseModel):
+    allow_reopen_paid: bool = False
     expected_version: int | None = Field(default=None, ge=0)
+    allow_closed_day: bool = False
+    closed_day_reason: str | None = None
     order_time: str | None = None
     order_type: Literal["DINE_IN", "TAKEAWAY"] | None = None
     table_id: int | None = None
@@ -49,15 +64,17 @@ class SaleOrderInput(BaseModel):
     # for old installed clients; do not silently close their active tables.
     settlement_target: Literal["OPEN", "DEBT", "PAID"] | None = None
     fund_account_id: int | None = None
-    actual_received_amount: int | None = Field(default=None, ge=0)
+    actual_received_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
 
 
 class SalePaymentInput(BaseModel):
     expected_version: int | None = Field(default=None, ge=0)
+    allow_closed_day: bool = False
+    closed_day_reason: str | None = None
     fund_account_id: int | None = None
-    actual_received_amount: int | None = Field(default=None, ge=0)
+    actual_received_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
     payment_method: Literal["CASH", "BANK", "DEBT"] | None = None
-    expected_total_amount: int | None = Field(default=None, ge=0)
+    expected_total_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
     customer_id: int | None = None
     request_einvoice: bool = False
 
@@ -136,10 +153,10 @@ def clean_text(value: str | None) -> str | None:
 
 def normalize_datetime(value: str | None) -> str:
     if value is None or not value.strip():
-        return datetime.now().isoformat(timespec="microseconds")
+        return datetime.now(VIETNAM).replace(tzinfo=None).isoformat(timespec="microseconds")
     try:
-        return datetime.fromisoformat(value.strip()).isoformat(timespec="microseconds")
-    except ValueError as exc:
+        return vietnam_time(value.strip()).isoformat(timespec="microseconds")
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Thời gian bán không hợp lệ.",
@@ -154,17 +171,27 @@ def next_order_code(connection: sqlite3.Connection) -> str:
 
 
 def next_receipt_reference(connection: sqlite3.Connection, transaction_time: str) -> str:
-    day_key = datetime.fromisoformat(transaction_time).strftime("%Y%m%d")
-    pattern = f"PT-{day_key}-%"
-    row = connection.execute(
-        """
-        SELECT COUNT(*) AS total
-        FROM fund_transactions
-        WHERE reference_code LIKE ?
-        """,
-        (pattern,),
-    ).fetchone()
-    return f"PT-{day_key}-{int(row['total']) + 1:03d}"
+    return next_reference_code(connection, "IN", transaction_time)
+
+
+def ensure_sale_days_open(
+    connection: sqlite3.Connection,
+    order_id: int,
+    action: str,
+    *timestamps: str | None,
+    allow_closed_day: bool,
+    closed_day_reason: str | None,
+) -> None:
+    # A sale and its payment can affect the same day. Audit each day once.
+    days = dict.fromkeys(vietnam_time(t).date() for t in timestamps if t)
+    for day in days:
+        ensure_business_day_open(
+            connection, day,
+            allow_closed_day=allow_closed_day,
+            override_reason=closed_day_reason,
+            entity_type=f"SALE_ORDER_{action}",
+            entity_id=str(order_id),
+        )
 
 
 def check_order_version(order: sqlite3.Row, expected: int | None) -> None:
@@ -194,10 +221,9 @@ def ensure_table_for_order(
         FROM restaurant_tables AS rt
         JOIN restaurant_areas AS ra ON ra.id = rt.area_id
         WHERE rt.id = ?
-          AND rt.is_active = 1
-          AND ra.is_active = 1
+          AND (? = 0 OR (rt.is_active = 1 AND ra.is_active = 1))
         """,
-        (table_id,),
+        (table_id, require_available),
     ).fetchone()
     if table is None:
         raise HTTPException(
@@ -346,10 +372,6 @@ def build_line_snapshot(
         if ingredients and complete:
             unit_cost = float(current_cost)
 
-    quantity = float(line.quantity)
-    line_total = int(round(quantity * unit_price))
-    cost_total = unit_cost * quantity if unit_cost is not None else None
-
     return {
         "menu_item_id": line.menu_item_id,
         "menu_item_option_id": line.menu_item_option_id,
@@ -357,12 +379,8 @@ def build_line_snapshot(
         "option_name_snapshot": option_name,
         "unit_name_snapshot": item["sale_unit_name"],
         "print_to_kitchen": bool(item["print_to_kitchen"]),
-        "quantity": quantity,
         "unit_price": unit_price,
-        "line_total": line_total,
         "unit_cost_snapshot": unit_cost,
-        "cost_total_snapshot": cost_total,
-        "note": clean_text(line.note),
     }
 
 
@@ -426,16 +444,25 @@ def insert_order_items(
     connection: sqlite3.Connection,
     order_id: int,
     items: list[SaleOrderItemInput],
-    previous_print_flags: dict[tuple[int, int | None], deque[bool]] | None = None,
+    previous_items: list[sqlite3.Row] | None = None,
 ) -> int:
+    # Reserve explicit IDs first so a preceding legacy line cannot consume them.
+    requested_ids = {line.id for line in items if line.id is not None}
+    previous = defaultdict(deque)
+    for old in previous_items or ():
+        line_id = old["id"] if old["id"] in requested_ids else None
+        key = (line_id, old["menu_item_id"], old["menu_item_option_id"])
+        previous[key].append(old)
+
     total = 0
     for line in items:
-        snapshot = build_line_snapshot(connection, line)
-        key = (line.menu_item_id, line.menu_item_option_id)
-        existing_flags = previous_print_flags.get(key) if previous_print_flags else None
-        if existing_flags:
-            # Re-saving an open order must not pick up a later menu config edit.
-            snapshot["print_to_kitchen"] = existing_flags.popleft()
+        # A changed dish or preparation always gets a fresh snapshot.
+        matches = previous.get((line.id, line.menu_item_id, line.menu_item_option_id))
+        snapshot = matches.popleft() if matches else build_line_snapshot(connection, line)
+
+        line_total = int(round(line.quantity * snapshot["unit_price"]))
+        unit_cost = snapshot["unit_cost_snapshot"]
+        cost_total = unit_cost * line.quantity if unit_cost is not None else None
         cursor = connection.execute(
             """
             INSERT INTO sales_order_items (
@@ -462,13 +489,13 @@ def insert_order_items(
                 snapshot["item_name_snapshot"],
                 snapshot["option_name_snapshot"],
                 snapshot["unit_name_snapshot"],
-                snapshot["quantity"],
+                line.quantity,
                 snapshot["unit_price"],
-                snapshot["line_total"],
-                snapshot["unit_cost_snapshot"],
-                snapshot["cost_total_snapshot"],
+                line_total,
+                unit_cost,
+                cost_total,
                 int(snapshot["print_to_kitchen"]),
-                snapshot["note"],
+                clean_text(line.note),
             ),
         )
         line_id = int(cursor.lastrowid)
@@ -477,8 +504,10 @@ def insert_order_items(
             line_id,
             line.surcharges,
         )
-        total += int(snapshot["line_total"]) + surcharge_total
+        total += line_total + surcharge_total
     return total
+
+
 ORDER_HEADERS = """
 SELECT
     so.id,
@@ -903,22 +932,6 @@ def reverse_stock_effects(
         )
 
 
-def reverse_paid_effects(
-    connection: sqlite3.Connection,
-    order: sqlite3.Row,
-    reversed_at: str,
-    *,
-    note_prefix: str,
-) -> None:
-    reverse_payment_effects(connection, order)
-    reverse_stock_effects(
-        connection,
-        order,
-        reversed_at,
-        note_prefix=note_prefix,
-    )
-
-
 def record_order_stock(
     connection: sqlite3.Connection,
     order_id: int,
@@ -952,12 +965,33 @@ def record_order_stock(
         )
 
 
+def resolve_received_amount(
+    total: int,
+    amount: int | None,
+    previous_payment: sqlite3.Row | None = None,
+) -> int:
+    if amount is None and previous_payment is not None:
+        old_total = previous_payment["total_amount"]
+        old_received = previous_payment["actual_received_amount"]
+        if total == old_total:
+            amount = old_received
+        elif old_received not in (None, old_total):
+            raise HTTPException(
+                422, "Tổng tiền đã thay đổi. Hãy nhập lại số tiền thực thu (actual_received_amount)."
+            )
+    if amount is None:
+        return total
+    if total > 0 and amount <= 0:
+        raise HTTPException(422, "Tiền thực thu phải lớn hơn 0.")
+    return amount
+
+
 def apply_payment(
     connection: sqlite3.Connection,
     order_id: int,
     *,
     fund_account_id: int,
-    actual_received_amount: int | None,
+    actual_received_amount: int,
     paid_at: str,
 ) -> None:
     order = select_order(connection, order_id)
@@ -982,20 +1016,8 @@ def apply_payment(
             detail="Quỹ/tài khoản nhận tiền đang ngừng sử dụng.",
         )
 
-    total_amount = int(order["total_amount"])
-    actual_received = (
-        total_amount
-        if actual_received_amount is None
-        else int(actual_received_amount)
-    )
-    if total_amount > 0 and actual_received <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Tiền thực thu phải lớn hơn 0.",
-        )
-
     payment_reference: str | None = None
-    if actual_received > 0:
+    if actual_received_amount > 0:
         category_id = get_sale_category_id(connection)
         payment_reference = next_receipt_reference(connection, paid_at)
         connection.execute(
@@ -1020,7 +1042,7 @@ def apply_payment(
                 fund_account_id,
                 paid_at,
                 category_id,
-                actual_received,
+                actual_received_amount,
                 str(order_id),
                 payment_reference,
                 f"Bán hàng {order['order_code']}",
@@ -1032,7 +1054,7 @@ def apply_payment(
             SET current_balance = current_balance + ?
             WHERE id = ?
             """,
-            (actual_received, fund_account_id),
+            (actual_received_amount, fund_account_id),
         )
 
     connection.execute(
@@ -1051,7 +1073,7 @@ def apply_payment(
         """,
         (
             fund_account_id,
-            actual_received,
+            actual_received_amount,
             payment_reference,
             paid_at,
             order_id,
@@ -1097,12 +1119,15 @@ def list_orders(
         value = f"%{search.strip()}%"
         params.extend([value, value, value, value])
 
-    if from_date:
-        conditions.append("date(so.order_time) >= date(?)")
-        params.append(from_date)
-    if to_date:
-        conditions.append("date(so.order_time) <= date(?)")
-        params.append(to_date)
+    try:
+        if from_date is not None:
+            conditions.append("date(so.order_time) >= ?")
+            params.append(date.fromisoformat(from_date).isoformat())
+        if to_date is not None:
+            conditions.append("date(so.order_time) <= ?")
+            params.append(date.fromisoformat(to_date).isoformat())
+    except ValueError as exc:
+        raise HTTPException(422, "Ngày lọc đơn bán không hợp lệ.") from exc
     if fund_account_id is not None:
         conditions.append("so.fund_account_id = ?")
         params.append(fund_account_id)
@@ -1177,6 +1202,7 @@ def download_receipt(order_id: int) -> Response:
 def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
     order_time = normalize_datetime(payload.order_time)
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         ensure_customer(connection, payload.customer_id)
         order_type = payload.order_type or (
             "DINE_IN" if payload.table_id is not None else "TAKEAWAY"
@@ -1217,13 +1243,20 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            if table_id is not None:
+            if table_id is not None and (
+                "ux_sales_orders_open_table" in str(exc) or "sales_orders.table_id" in str(exc)
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Bàn vừa được mở bởi một đơn khác.",
                 ) from exc
             raise
         order_id = int(cursor.lastrowid)
+        ensure_sale_days_open(
+            connection, order_id, "CREATE", order_time,
+            allow_closed_day=payload.allow_closed_day,
+            closed_day_reason=payload.closed_day_reason,
+        )
         total = insert_order_items(connection, order_id, payload.items)
         total += insert_order_surcharges(
             connection,
@@ -1251,7 +1284,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
 
 @router.put("/orders/{order_id}", response_model=SaleOrderOutput)
 def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
-    changed_at = datetime.now().isoformat(timespec="microseconds")
+    changed_at = normalize_datetime(None)
 
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -1267,19 +1300,6 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 detail="Đơn đã xóa nên không thể sửa.",
             )
 
-        check_order_version(existing, payload.expected_version)
-        # Older POS clients send the original table on every edit, without
-        # a version. Never let such a save silently undo an explicit move.
-        if (existing["status"] == "OPEN" and payload.table_id is not None
-                and payload.table_id != existing["table_id"]
-                and connection.execute(
-                    "SELECT 1 FROM sales_order_table_moves WHERE order_id = ? LIMIT 1",
-                    (order_id,),
-                ).fetchone()):
-            raise HTTPException(409, "Đơn đã chuyển bàn. Hãy mở lại từ sơ đồ.")
-        ensure_not_invoiced(existing)
-        ensure_customer(connection, payload.customer_id)
-
         was_closed = existing["status"] == "PAID"
         was_debt = was_closed and existing["settlement_status"] == "DEBT"
         # Explicit new contract wins; preserve the deployed Web/POS legacy
@@ -1292,6 +1312,28 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             target = "DEBT" if was_debt else "OPEN"
         else:
             target = "DEBT" if was_debt else ("PAID" if was_closed else "OPEN")
+
+        if was_closed and target == "OPEN" and (
+            not payload.allow_reopen_paid
+            or payload.expected_version is None
+            or payload.expected_version != existing["version"]
+        ):
+            raise HTTPException(
+                409, "Đơn đã thanh toán không thể tự mở lại. Hãy xác nhận thao tác mở lại đơn."
+            )
+
+        check_order_version(existing, payload.expected_version)
+        # Older POS clients send the original table on every edit, without
+        # a version. Never let such a save silently undo an explicit move.
+        if (existing["status"] == "OPEN" and payload.table_id is not None
+                and payload.table_id != existing["table_id"]
+                and connection.execute(
+                    "SELECT 1 FROM sales_order_table_moves WHERE order_id = ? LIMIT 1",
+                    (order_id,),
+                ).fetchone()):
+            raise HTTPException(409, "Đơn đã chuyển bàn. Hãy mở lại từ sơ đồ.")
+        ensure_not_invoiced(existing)
+        ensure_customer(connection, payload.customer_id)
 
         if target == "DEBT" and payload.customer_id is None:
             raise HTTPException(
@@ -1314,7 +1356,9 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             order_type=order_type,
             table_id=candidate_table_id,
             excluding_order_id=order_id,
-            require_available=target == "OPEN",
+            require_available=(
+                target == "OPEN" or not was_closed or candidate_table_id != existing["table_id"]
+            ),
         )
         guest_count = (
             int(existing["guest_count"] or 0)
@@ -1322,20 +1366,21 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             else int(payload.guest_count)
         )
 
-        should_be_paid = target == "PAID"
-        old_fund_account_id = (
-            int(existing["fund_account_id"])
-            if existing["fund_account_id"] is not None
-            else None
+        order_time = (
+            normalize_datetime(payload.order_time)
+            if payload.order_time is not None
+            else existing["order_time"]
         )
-        old_actual_received = (
-            int(existing["actual_received_amount"])
-            if existing["actual_received_amount"] is not None
-            else None
+        was_paid = was_closed and existing["settlement_status"] == "PAID"
+        original_paid_at = (existing["paid_at"] or existing["order_time"]) if was_paid else None
+        paid_at = (original_paid_at or changed_at) if target == "PAID" else None
+        ensure_sale_days_open(
+            connection, order_id, "UPDATE",
+            existing["order_time"], order_time, original_paid_at, paid_at,
+            allow_closed_day=payload.allow_closed_day,
+            closed_day_reason=payload.closed_day_reason,
         )
 
-        if was_closed:
-            reverse_payment_effects(connection, existing)
         if bool(existing["stock_deducted"]):
             reverse_stock_effects(
                 connection,
@@ -1344,17 +1389,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 note_prefix="Sửa bán hàng",
             )
 
-        # Match old line variants by menu item/option even though the update
-        # recreates sales_order_items IDs. Remaining new variants use the current
-        # menu print setting.
-        previous_print_flags: dict[tuple[int, int | None], deque[bool]] = defaultdict(deque)
-        for old_line in select_order_items(connection, order_id):
-            if old_line["menu_item_id"] is not None:
-                previous_print_flags[
-                    (int(old_line["menu_item_id"]),
-                     int(old_line["menu_item_option_id"])
-                     if old_line["menu_item_option_id"] is not None else None)
-                ].append(bool(old_line["print_to_kitchen"]))
+        previous_items = select_order_items(connection, order_id)
         connection.execute(
             "DELETE FROM sales_order_items WHERE sales_order_id = ?",
             (order_id,),
@@ -1365,7 +1400,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         )
 
         total = insert_order_items(
-            connection, order_id, payload.items, previous_print_flags
+            connection, order_id, payload.items, previous_items
         )
         total += insert_order_surcharges(
             connection,
@@ -1373,17 +1408,38 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             payload.surcharges,
         )
 
+        old_fund_account_id = existing["fund_account_id"]
+        old_actual_received = existing["actual_received_amount"]
+        if was_paid and old_actual_received is None:
+            old_actual_received = existing["total_amount"]
+        fund_account_id = actual_received = None
+        keep_payment = False
+        if target == "PAID":
+            fund_account_id = (
+                payload.fund_account_id
+                if payload.fund_account_id is not None
+                else old_fund_account_id
+            )
+            if fund_account_id is None:
+                raise HTTPException(422, "Đơn thanh toán cần quỹ/tài khoản nhận tiền.")
+
+            actual_received = resolve_received_amount(
+                total, payload.actual_received_amount, existing if was_paid else None,
+            )
+            keep_payment = (
+                was_paid
+                and fund_account_id == old_fund_account_id
+                and actual_received == old_actual_received
+            )
+
+        if was_paid and not keep_payment:
+            reverse_payment_effects(connection, existing)
+
         record_order_revision(
             connection,
             existing,
             action="UPDATE",
             new_total_amount=total,
-        )
-
-        order_time = (
-            normalize_datetime(payload.order_time)
-            if payload.order_time is not None
-            else existing["order_time"]
         )
 
         connection.execute(
@@ -1396,11 +1452,11 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 table_id = ?,
                 guest_count = ?,
                 customer_id = ?,
-                fund_account_id = NULL,
+                fund_account_id = ?,
                 total_amount = ?,
-                actual_received_amount = NULL,
-                payment_reference_code = NULL,
-                paid_at = NULL,
+                actual_received_amount = ?,
+                payment_reference_code = ?,
+                paid_at = ?,
                 note = ?,
                 void_reason = NULL,
                 voided_at = NULL,
@@ -1415,7 +1471,11 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 table_id,
                 guest_count,
                 payload.customer_id,
+                fund_account_id,
                 total,
+                actual_received,
+                existing["payment_reference_code"] if keep_payment else None,
+                paid_at,
                 clean_text(payload.note),
                 order_id,
             ),
@@ -1424,34 +1484,16 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         record_order_stock(
             connection,
             order_id,
-            movement_time=changed_at,
+            movement_time=order_time,
         )
 
-        # The order stage was written atomically above. No transient OPEN state
-        # is ever written when an old table has already been reused.
-
-        if should_be_paid:
-            fund_account_id = (
-                payload.fund_account_id
-                if payload.fund_account_id is not None
-                else old_fund_account_id
-            )
-            if fund_account_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="Đơn thanh toán cần quỹ/tài khoản nhận tiền.",
-                )
-            actual_received = (
-                payload.actual_received_amount
-                if payload.actual_received_amount is not None
-                else old_actual_received
-            )
+        if target == "PAID" and not keep_payment:
             apply_payment(
                 connection,
                 order_id,
                 fund_account_id=fund_account_id,
                 actual_received_amount=actual_received,
-                paid_at=changed_at,
+                paid_at=paid_at,
             )
 
         connection.commit()
@@ -1471,7 +1513,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
     """Close a table with cash, bank, or debt; invoice request remains a draft."""
     if payload.request_einvoice:
         ensure_einvoice_enabled()
-    paid_at = datetime.now().isoformat(timespec="microseconds")
+    paid_at = normalize_datetime(None)
 
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -1531,9 +1573,14 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         elif payload.fund_account_id is not None or payload.actual_received_amount is not None:
             raise HTTPException(status_code=422, detail="Ghi nợ không được ghi tiền vào quỹ.")
 
+        ensure_sale_days_open(
+            connection, order_id, "PAY", order["order_time"], paid_at,
+            allow_closed_day=payload.allow_closed_day,
+            closed_day_reason=payload.closed_day_reason,
+        )
         if not existing_debt:
             if not bool(order["stock_deducted"]):
-                record_order_stock(connection, order_id, movement_time=paid_at)
+                record_order_stock(connection, order_id, movement_time=order["order_time"])
             if customer_id is not None:
                 connection.execute(
                     "UPDATE sales_orders SET customer_id = ? WHERE id = ?",
@@ -1564,7 +1611,9 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                 connection,
                 order_id,
                 fund_account_id=payload.fund_account_id,
-                actual_received_amount=payload.actual_received_amount,
+                actual_received_amount=resolve_received_amount(
+                    order["total_amount"], payload.actual_received_amount,
+                ),
                 paid_at=paid_at,
             )
         connection.commit()
@@ -1581,10 +1630,13 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
 @router.post("/orders/{order_id}/void", response_model=SaleOrderOutput)
 def void_order(
     order_id: int,
-    reason: str | None = Query(default=None),
+    reason: str | None = Query(default=None, max_length=300),
     expected_version: int | None = None,
+    allow_closed_day: bool = False,
+    closed_day_reason: str | None = None,
 ) -> SaleOrderOutput:
-    voided_at = datetime.now().isoformat(timespec="microseconds")
+    voided_at = normalize_datetime(None)
+    reason = (reason or "").translate(str.maketrans("", "", "\r\n\t"))
     reason_clean = clean_text(reason) or "Xóa đơn bán"
 
     with connect() as connection:
@@ -1603,6 +1655,18 @@ def void_order(
 
         check_order_version(order, expected_version)
         ensure_not_invoiced(order)
+        ensure_sale_days_open(
+            connection, order_id, "VOID", order["order_time"], order["paid_at"],
+            allow_closed_day=allow_closed_day,
+            closed_day_reason=closed_day_reason,
+        )
+
+        if order["einvoice_requested"]:
+            connection.execute(
+                """UPDATE electronic_invoices SET status = 'CANCELLED', updated_at = ?
+                   WHERE sales_order_id = ? AND status = 'DRAFT' AND issued_at IS NULL""",
+                (voided_at, order_id),
+            )
 
         if order["status"] == "PAID":
             reverse_payment_effects(connection, order)
@@ -1648,7 +1712,13 @@ def void_order(
 @router.delete("/orders/{order_id}", response_model=SaleOrderOutput)
 def delete_order(
     order_id: int,
-    reason: str | None = Query(default=None),
+    reason: str | None = Query(default=None, max_length=300),
+    allow_closed_day: bool = False,
+    closed_day_reason: str | None = None,
 ) -> SaleOrderOutput:
-    return void_order(order_id, reason)
+    return void_order(
+        order_id, reason,
+        allow_closed_day=allow_closed_day,
+        closed_day_reason=closed_day_reason,
+    )
 
