@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException
 
+from .business_time import VIETNAM
 from .database import connect
 from .inventory import STOCK_SNAPSHOT
 
@@ -82,7 +83,7 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
     period = (from_date.isoformat(), to_date.isoformat())
     with connect() as db:
         db.execute("BEGIN")
-        now = datetime.now().astimezone()
+        now = datetime.now(VIETNAM)
         sales = db.execute("""
             SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS revenue,
                 COUNT(*) FILTER (WHERE settlement_status = 'DEBT') AS debt_count,

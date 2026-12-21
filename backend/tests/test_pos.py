@@ -691,6 +691,15 @@ def test_pos_invoice_request_is_draft_after_cash_payment(tmp_path, monkeypatch):
                 (order["id"],),
             ).fetchone() == ("DRAFT", None)
 
+        voided = client.post(f"/api/sales/orders/{order['id']}/void")
+        assert voided.status_code == 200
+        assert voided.json()["einvoice_requested"] is False
+        with sqlite3.connect(db_path) as connection:
+            assert connection.execute(
+                "SELECT status, issued_at FROM electronic_invoices WHERE sales_order_id = ?",
+                (order["id"],),
+            ).fetchone() == ("CANCELLED", None)
+
 
 def test_pos_estimate_and_kitchen_cancel_are_not_payments(tmp_path, monkeypatch):
     from backend.app import pos

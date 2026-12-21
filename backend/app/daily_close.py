@@ -3,18 +3,18 @@
 import hashlib
 import json
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictInt
 
 from .backup import backup_database
+from .business_time import VIETNAM, vietnam_time
 from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
 
 router = APIRouter()
-VIETNAM = timezone(timedelta(hours=7))
 
 BALANCES = """
 WITH ledger AS (
@@ -33,13 +33,6 @@ FROM fund_accounts f LEFT JOIN ledger l ON l.fund_account_id=f.id
 GROUP BY f.id HAVING f.is_active OR COUNT(l.day)>0
 ORDER BY f.type DESC,f.id
 """
-
-
-def vietnam_time(value: str | datetime) -> datetime:
-    stamp = datetime.fromisoformat(value) if isinstance(value, str) else value
-    if stamp.tzinfo is not None:
-        stamp = stamp.astimezone(VIETNAM).replace(tzinfo=None)
-    return stamp
 
 
 def ensure_business_day_open(
