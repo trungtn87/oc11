@@ -24,6 +24,15 @@ Mặc định xem bảy ngày đến hôm nay. Chọn nhanh hoặc kéo khoảng
 
 Trong **Lợi nhuận → Loại chi vận hành**, kiểm tra các loại chi được tính. Mặc định lấy chi thông thường có phân loại, loại trừ giao dịch gắn với nhập hàng, bán hàng và thanh toán nhà cung cấp. Chọn các loại phù hợp và lưu trên trình duyệt đang dùng. Chi không có loại được cảnh báo. Không tự trừ lại tiền mua hàng, không tự phân bổ chi phí tháng, khấu hao hay thuế. Vận chuyển ghi riêng trên phiếu nhập được trừ một lần, tránh tạo thêm phiếu chi thủ công trùng khoản này.
 
+## Sổ kế toán đầu ra (S1a-HKD)
+
+Vào **Báo cáo → Sổ S1a-HKD** để lập **Sổ doanh thu bán hàng hóa, dịch vụ (Mẫu số S1a-HKD)** theo Thông tư **152/2025/TT-BTC**, phù hợp với hộ kinh doanh dưới ngưỡng 1 tỷ đồng/năm.
+
+- Chỉ đọc các đơn `PAID` từ POS; **không sửa** `sales_orders`, không làm lệch **Chốt ngày**, **Sổ quỹ**, **Tồn kho** hay báo cáo doanh thu nội bộ.
+- Tab **Chọn lọc đơn**: Mặc định mọi đơn `PAID` vào sổ (`INCLUDE`). Dùng ô tìm kiếm (hỗ trợ tìm không dấu theo mã đơn, khách hàng, ghi chú hoặc **tên món bán kèm**) để lọc và bật/tắt hoặc chọn nhiều đơn bấm **Loại khỏi sổ** kèm lý do.
+- Tab **Sổ S1a-HKD**: Hỗ trợ **Gộp theo ngày** hoặc **Chi tiết theo đơn**, nhấn vào một ngày để chuyển nhanh sang danh sách đơn ngày đó. Nút **In S1a-HKD** in sạch khổ A4 dọc; **Xuất CSV** có cả bản S1a-HKD (`A, B, 1`) và bảng đối chiếu từng đơn.
+- Tab **Cài đặt & Lịch sử chốt**: Nhập tên hộ kinh doanh, mã số thuế, địa điểm kinh doanh, người đại diện và ngưỡng doanh thu năm theo dõi (mặc định 1.000.000.000 đ). Bấm **Chốt sổ** để lưu bản chụp cố định phục vụ lưu trữ tối thiểu 5 năm.
+
 ## Kiểm thử
 
 Chạy `python -m pytest backend/tests/test_reports.py` từ thư mục dự án. Bộ kiểm thử dùng SQLite tạm, đối chiếu Dashboard, nợ khác ngày, chi gộp và chi tách, tồn lịch sử, thiếu giá vốn, lọc bảng, lưu đồng thời và lịch sử chốt. Chạy `npm run build` trong `manager-web` trước khi đóng gói.
