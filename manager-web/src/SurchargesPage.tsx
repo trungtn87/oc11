@@ -171,6 +171,7 @@ export default function SurchargesPage() {
       </Card>
 
       <Modal
+        forceRender
         open={open}
         title={editing ? "Sửa phụ thu" : "Thêm phụ thu"}
         okText="Lưu"

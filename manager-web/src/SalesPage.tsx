@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLatestRequest } from "./useLatestRequest";
 import {
   Button,
   Card,
@@ -200,9 +201,11 @@ export function SalesPosPage({
   });
   const [messageApi, messageContext] = message.useMessage();
   const [modal, modalContext] = Modal.useModal();
+  const beginCustomers = useLatestRequest();
 
   useEffect(() => {
     let cancelled = false;
+    const customersCurrent = beginCustomers();
     async function load() {
       setLoading(true);
       try {
@@ -216,7 +219,7 @@ export function SalesPosPage({
         setMenuItems(menu.filter((item) => item.is_active));
         setAccounts(funds);
         setSurchargePresets(presets);
-        setCustomers(customersList);
+        if (customersCurrent()) setCustomers(customersList);
         const preferred =
           funds.find(
             (account) =>
@@ -233,6 +236,7 @@ export function SalesPosPage({
           setFundAccountId(preferred.id);
         }
       } catch (error) {
+        if (cancelled) return;
         messageApi.error(
           error instanceof Error ? error.message : "Không tải được dữ liệu bán hàng."
         );
@@ -395,7 +399,7 @@ export function SalesPosPage({
       cart.reduce(
         (sum, line) =>
           sum +
-          line.quantity * line.unit_price +
+          Math.round(line.quantity * line.unit_price) +
           surchargeTotal(line.surcharges),
         0
       ) + surchargeTotal(orderSurcharges),
@@ -580,9 +584,12 @@ export function SalesPosPage({
   };
 
   const searchCustomers = async (term: string) => {
+    const isCurrent = beginCustomers();
     try {
-      setCustomers(await getPosCustomers(term));
+      const result = await getPosCustomers(term);
+      if (isCurrent()) setCustomers(result);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(error instanceof Error ? error.message : "Không tìm được khách hàng.");
     }
   };
@@ -599,6 +606,7 @@ export function SalesPosPage({
     setCustomerSaving(true);
     try {
       const added = await createPosCustomer(customerDraft);
+      beginCustomers(); // Ignore any search started before the customer was added.
       setCustomers((current) => [added, ...current.filter((row) => row.id !== added.id)]);
       setCustomerId(added.id);
       setCreatingCustomer(false);
@@ -631,6 +639,11 @@ export function SalesPosPage({
       return;
     }
 
+    if (target === "PAID" && total > 0 && actualReceived <= 0) {
+      messageApi.warning("Tiền thực thu phải lớn hơn 0.");
+      return;
+    }
+
     const parsedOrderTime = new Date(orderTimeLocal);
     if (!orderTimeLocal || Number.isNaN(parsedOrderTime.getTime())) {
       messageApi.warning("Chọn thời gian hóa đơn hợp lệ.");
@@ -640,7 +653,8 @@ export function SalesPosPage({
     const orderPayload = {
       // Preserve the exact timestamp when the minute-precision input was untouched.
       order_time: editingOrder && orderTimeLocal === toLocalDateTimeInput(editingOrder.order_time)
-        ? undefined : parsedOrderTime.toISOString(),
+        ? undefined
+        : orderTimeLocal.length === 16 ? `${orderTimeLocal}:00` : orderTimeLocal,
       customer_id: customerId ?? null,
       note: editingOrder?.note ?? null,
       items: cart.map((line) => ({
@@ -910,7 +924,7 @@ export function SalesPosPage({
                   )}
                   <strong>
                     {money(
-                      line.quantity * line.unit_price +
+                      Math.round(line.quantity * line.unit_price) +
                         surchargeTotal(line.surcharges)
                     )}{" "}
                     đ
@@ -1281,9 +1295,14 @@ export function SalesOrdersPage({
   const [paying, setPaying] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [messageApi, messageContext] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
+
+  const beginOrders = useLatestRequest();
+  const beginOrderDetail = useLatestRequest();
 
   const load = async () => {
     setLoading(true);
+    const isCurrent = beginOrders();
     try {
       const range = periodRange(period, customFrom, customTo);
       const [nextOrders, nextAccounts] = await Promise.all([
@@ -1300,19 +1319,25 @@ export function SalesOrdersPage({
         }),
         getFundAccounts()
       ]);
+      if (!isCurrent()) return;
       setOrders(nextOrders);
       setAccounts(nextAccounts);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được đơn bán."
       );
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (period === "CUSTOM" && (!customFrom || !customTo)) return;
+    if (period === "CUSTOM" && (!customFrom || !customTo)) {
+      beginOrders();
+      setLoading(false);
+      return;
+    }
     void load();
   }, [statusFilter, fundAccountFilter, period, customFrom, customTo]);
 
@@ -1320,14 +1345,15 @@ export function SalesOrdersPage({
   // khoảng thời gian hoặc bộ lọc hiện tại của danh sách đơn bán.
   useEffect(() => {
     if (!initialOrderId) return;
+    const isCurrent = beginOrderDetail();
 
     let cancelled = false;
     void (async () => {
       try {
         const order = await getSaleOrder(initialOrderId);
-        if (!cancelled) setSelected(order);
+        if (!cancelled && isCurrent()) setSelected(order);
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && isCurrent()) {
           messageApi.error(
             error instanceof Error ? error.message : "Không mở được đơn bán liên quan."
           );
@@ -1408,14 +1434,14 @@ export function SalesOrdersPage({
     try {
       const paid = await paySaleOrder(paymentOrder.id, {
         expected_version: paymentOrder.version,
+        expected_total_amount: paymentOrder.total_amount,
+        payment_method: paymentAccountType,
         fund_account_id: paymentFundAccountId,
         actual_received_amount: Math.round(paymentAmount)
       });
       if (paid.receipt_image_saved === false)
         messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Mở đơn để tải ảnh hóa đơn.", 7);
-      if (selected?.id === paid.id) {
-        setSelected(paid);
-      }
+      setSelected((current) => (current?.id === paid.id ? paid : current));
       setPaymentOrder(null);
       await load();
       messageApi.success(
@@ -1431,7 +1457,7 @@ export function SalesOrdersPage({
   };
 
   const confirmDelete = (order: SaleOrder) => {
-    Modal.confirm({
+    modal.confirm({
       title: `Xóa ${order.order_code}?`,
       content:
         order.status === "PAID"
@@ -1446,7 +1472,7 @@ export function SalesOrdersPage({
         setVoiding(true);
         try {
           const updated = await voidSaleOrder(order.id);
-          setSelected(updated);
+          setSelected((current) => (current?.id === updated.id ? updated : current));
           if (updated.receipt_image_saved === false)
             messageApi.warning("Đơn đã hủy. Kiểm tra và bỏ ảnh cũ trong thư mục hóa đơn.", 7);
           await load();
@@ -1490,7 +1516,10 @@ export function SalesOrdersPage({
       width: 100,
       render: (value: string, row) => (
         <Button type="link" className="sales-order-code" title={value}
-          onClick={() => setSelected(row)}>
+          onClick={() => {
+            beginOrderDetail();
+            setSelected(row);
+          }}>
           {value}
         </Button>
       )
@@ -1603,6 +1632,7 @@ export function SalesOrdersPage({
   return (
     <>
       {messageContext}
+      {modalContext}
       <div className="page-heading">
         <div>
           <Title level={2}>Đơn bán hàng</Title>

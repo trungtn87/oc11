@@ -133,6 +133,11 @@ function Report({
     select({ view: cfg.views[0] });
   }
   const prior = data.previous;
+  const firstDay = prior.days[0]?.day;
+  const lastDay = prior.days.at(-1)?.day;
+  const priorRange = firstDay && lastDay
+    ? `${dateText(String(firstDay))} – ${dateText(String(lastDay))}`
+    : "Chưa có dữ liệu";
   const views = cfg.views.includes(selection.view) ? cfg.views : [...cfg.views, selection.view];
   const detailRange = {
     start: selection.params?.start || range.start,
@@ -186,10 +191,7 @@ function Report({
               : ""}
           {report === "profit" || report === "cash"
             ? `Chi vận hành ${money(Number(t.operating))} · ngoài lựa chọn ${money(Number(t.excluded))}`
-            : "Kỳ trước " +
-              dateText(String(prior.days[0].day)) +
-              " – " +
-              dateText(String(prior.days.at(-1)!.day))}
+            : "Kỳ trước · " + priorRange}
         </span>
         <div>
           {(report === "profit" || report === "cash") && (
@@ -263,12 +265,12 @@ function Report({
         ) : (
           <p>Chưa có loại chi vận hành. Thêm tại Thu chi → Loại thu/chi.</p>
         )}
-        <p>Không trừ lại tiền hàng. Vận chuyển tính riêng một lần theo ngày nhập.</p>
+        <p>Phí vận chuyển khi nhập hàng đã được phân bổ vào giá vốn món ăn. Khoản này chỉ hiển thị để tham khảo, không trừ lại vào lãi gộp.</p>
       </Modal>
       <Modal title="Cách tính và đối chiếu" footer={null} open={explain} onCancel={() => show(false)}>
         <p>{cfg.hint}</p>
         <p>
-          Kỳ trước · {dateText(String(prior.days[0].day))} – {dateText(String(prior.days.at(-1)!.day))}. Phần
+          Kỳ trước · {priorRange}. Phần
           trăm thay đổi tính trên trị tuyệt đối của kỳ trước.
         </p>
         {cfg.kpis.map((k) => (

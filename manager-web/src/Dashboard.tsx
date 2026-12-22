@@ -1,7 +1,8 @@
 import type { PageKey } from "./navigation";
 import { lazy, Suspense, useState } from "react";
 import { Button, Card, Col, Input, Progress, Row, Select, Space, Statistic, Tag, Typography } from "antd";
-import { localDay, useDashboard, useToday } from "./dashboardData";
+import dayjs from "dayjs";
+import { useDashboard, useToday } from "./dashboardData";
 import type { DashboardSummary } from "./types";
 
 const { Title, Text } = Typography;
@@ -49,7 +50,7 @@ function dashboardPeriodRange(
     from = new Date(today.getFullYear(), 0, 1);
   }
 
-  return { from: localDay(from), to: localDay(to) };
+  return { from: dayjs(from).format("YYYY-MM-DD"), to: dayjs(to).format("YYYY-MM-DD") };
 }
 
 function dashboardPeriodLabel(period: DashboardPeriod) {

@@ -252,6 +252,7 @@ export default function SuppliersPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         width={650}
         title={modalTitle}

@@ -572,6 +572,7 @@ export function RestaurantTablesSettings() {
         </Space>
       </Modal>
       <Modal
+        forceRender
         open={areaOpen}
         title={editingArea ? "Sửa khu vực" : "Thêm khu vực"}
         okText="Lưu"

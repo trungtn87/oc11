@@ -612,7 +612,9 @@ export default function MenuItemsPage() {
         const complete = row.options
           .filter((option) => option.current_cost !== null)
           .map((option) => option.current_cost as number);
+        const missing = complete.length < row.options.length;
         if (complete.length === 0) {
+          if (missing) return <Tag color="warning">Chưa đủ giá</Tag>;
           if (row.ingredients.length === 0) return <Text type="secondary">—</Text>;
           if (row.ingredients.some((ingredient) => !ingredient.cost_complete)) {
             return <Tag color="warning">Chưa đủ giá</Tag>;
@@ -626,7 +628,8 @@ export default function MenuItemsPage() {
         }
         const min = Math.min(...complete);
         const max = Math.max(...complete);
-        return min === max ? formatMoney(min) : formatMoney(min) + " – " + formatMoney(max);
+        const range = min === max ? formatMoney(min) : formatMoney(min) + " – " + formatMoney(max);
+        return missing ? <>{range} <Tag color="warning">Chưa đủ giá</Tag></> : range;
       }
     },
     {
@@ -1139,6 +1142,7 @@ export default function MenuItemsPage() {
       />
 
       <Modal
+        forceRender
         open={modalOpen}
         width={1120}
         title={editingItem ? "Sửa món thực đơn" : "Thêm món thực đơn"}

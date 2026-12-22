@@ -188,6 +188,7 @@ export default function UnitsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         title={editingUnit ? "Sửa đơn vị tính" : "Thêm đơn vị tính"}
         okText="Lưu"

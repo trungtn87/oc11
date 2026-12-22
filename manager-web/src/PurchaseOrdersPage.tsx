@@ -15,6 +15,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { purchaseSyncId } from "./purchaseSyncId";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
 import {
@@ -126,6 +127,7 @@ export default function PurchaseOrdersPage({
   initialReceiptId,
   onInitialReceiptConsumed
 }: PurchaseOrdersPageProps) {
+  const createSyncId = useRef<string | null>(null);
   const receiptRequest = useRef(0);
   const appliedFilters = useRef<Parameters<typeof getPurchaseReceiptPage>[0]>({});
   const [receiptPage, setReceiptPage] = useState(1);
@@ -170,9 +172,12 @@ export default function PurchaseOrdersPage({
   const shippingAccountType = Form.useWatch("shipping_account_type", form);
   const paidEdit = editingReceipt?.payment_status === "PAID";
   const [messageApi, messageContext] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
 
   const activeSuppliers = suppliers;
-  const activeItems = items.filter((item) => item.is_active);
+  const itemOptions = items.filter((item) => item.is_active).map((item) => ({
+    value: item.id, label: item.name
+  }));
   const activeUnits = units.filter((unit) => unit.is_active);
   const paymentAccounts = accounts.filter(
     (account) => account.is_active && account.type === accountType
@@ -266,7 +271,7 @@ export default function PurchaseOrdersPage({
   const goodsTotal = useMemo(
     () =>
       lines.reduce(
-        (sum, line) => sum + (line.quantity ?? 0) * (line.unit_price ?? 0),
+        (sum, line) => sum + Math.round((line.quantity ?? 0) * (line.unit_price ?? 0)),
         0
       ),
     [lines]
@@ -323,6 +328,7 @@ export default function PurchaseOrdersPage({
   };
 
   const openCreate = () => {
+    createSyncId.current = purchaseSyncId();
     setEditingReceipt(null);
     setReplacingReceiptId(null);
     setGoodsPaidTouched(false);
@@ -376,6 +382,7 @@ export default function PurchaseOrdersPage({
     receipt: PurchaseReceipt,
     mode: "edit" | "replace"
   ) => {
+    createSyncId.current = mode === "replace" ? purchaseSyncId() : null;
     setEditingReceipt(mode === "edit" ? receipt : null);
     setReplacingReceiptId(mode === "replace" ? receipt.id : null);
     setGoodsPaidTouched(mode === "edit");
@@ -455,7 +462,7 @@ export default function PurchaseOrdersPage({
   };
 
   const voidAndReenter = (receipt: PurchaseReceipt) => {
-    Modal.confirm({
+    modal.confirm({
       title: `Hủy ${receipt.receipt_code} để nhập lại?`,
       content:
         "Hệ thống sẽ đảo toàn bộ hàng đã nhập, hoàn tác phiếu chi và hoàn lại số dư quỹ/tài khoản. Phiếu cũ vẫn được giữ với trạng thái Đã hủy.",
@@ -547,7 +554,9 @@ export default function PurchaseOrdersPage({
             : "Đã cập nhật phiếu chưa thanh toán và đồng bộ lại tồn kho."
         );
       } else {
+        payload.client_sync_id = createSyncId.current;
         const created = await createPurchaseReceipt(payload);
+        createSyncId.current = null;
         messageApi.success(
           replacingReceiptId
             ? `Đã tạo ${created.receipt_code} thay thế phiếu đã hủy.`
@@ -764,6 +773,7 @@ export default function PurchaseOrdersPage({
       description: `Thanh toán phiếu nhập ${receipt.receipt_code} - ${receipt.supplier_name}`,
       note: `Phiếu nhập ${receipt.receipt_code}`,
       source_type: "PURCHASE_RECEIPT",
+      expected_supplier_id: receipt.supplier_id,
       source_id: String(receipt.id)
     });
   };
@@ -926,6 +936,7 @@ export default function PurchaseOrdersPage({
   return (
     <>
       {messageContext}
+      {modalContext}
       <div className="page-heading">
         <div>
           <Title level={2}>Nhập hàng</Title>
@@ -990,6 +1001,7 @@ export default function PurchaseOrdersPage({
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         width="min(1180px, 96vw)"
         title={
@@ -1002,7 +1014,7 @@ export default function PurchaseOrdersPage({
         okText={editingReceipt ? "Lưu thay đổi" : "Lưu"}
         cancelText="Đóng"
         confirmLoading={saving}
-        onCancel={closeCreate}
+        onCancel={() => { if (!saving) closeCreate(); }}
         onOk={() => void saveReceipt()}
         className="purchase-modal"
         footer={(buttons) => (
@@ -1134,6 +1146,7 @@ export default function PurchaseOrdersPage({
             <div className="purchase-lines">
               {lines.map((line) => {
                 const item = items.find((candidate) => candidate.id === line.item_id);
+                const inactiveItem = !item?.is_active && editingReceipt?.items.find((row) => row.item_id === line.item_id);
                 const conversions = item?.conversions.filter((row) => row.is_active) ?? [];
                 return (
                   <div className="purchase-line" key={line.key}>
@@ -1145,10 +1158,10 @@ export default function PurchaseOrdersPage({
                         value={line.item_id}
                         disabled={paidEdit}
                         onChange={(value) => chooseItem(line.key, value)}
-                        options={activeItems.map((candidate) => ({
-                          value: candidate.id,
-                          label: candidate.name
-                        }))}
+                        options={inactiveItem ? [
+                          { value: inactiveItem.item_id, label: inactiveItem.item_name, disabled: true },
+                          ...itemOptions
+                        ] : itemOptions}
                       />
                       <Button
                         className="quick-add-button"
@@ -1204,7 +1217,7 @@ export default function PurchaseOrdersPage({
                       parser={(value) => Number((value ?? "").replace(/[^0-9]/g, ""))}
                     />
                     <div className="purchase-line-total">
-                      {money((line.quantity ?? 0) * (line.unit_price ?? 0))}
+                      {money(Math.round((line.quantity ?? 0) * (line.unit_price ?? 0)))}
                     </div>
                     <Input
                       value={line.note}
@@ -1362,6 +1375,7 @@ export default function PurchaseOrdersPage({
       </Modal>
 
       <Modal
+        forceRender
         open={quickItemOpen}
         title="Thêm nhanh hàng hóa"
         width={500}

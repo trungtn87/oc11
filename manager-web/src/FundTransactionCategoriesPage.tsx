@@ -193,6 +193,7 @@ export default function FundTransactionCategoriesPage() {
       </div>
 
       <Modal
+        forceRender
         open={open}
         width={520}
         title={editing ? "Sửa loại thu/chi" : "Thêm loại thu/chi"}

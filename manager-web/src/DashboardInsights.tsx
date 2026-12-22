@@ -5,7 +5,7 @@ import type { PageKey } from "./navigation";
 import type { DashboardSummary, FundTransaction, InventoryStock, PurchaseReceipt, SaleOrder } from "./types";
 
 const { Text } = Typography;
-const money = (value: number) => new Intl.NumberFormat("vi-VN").format(value) + " đ";
+const money = (value: number) => new Intl.NumberFormat("vi-VN").format(Math.round(value)) + " đ";
 
 function dateKey(value: string) {
   // Match SQLite date() for legacy sales timestamps that include an offset.

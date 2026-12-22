@@ -36,7 +36,11 @@ export default function BackupSettingsPage() {
       setWorking(true);
       const next = await action();
       setStatus(next);
-      messageApi.success(successMessage);
+      if (next.last_error?.trim()) {
+        messageApi.error(next.last_error);
+      } else if (action !== selectBackupFolder || next.reason?.trim()) {
+        messageApi.success(successMessage);
+      }
     } catch (error) {
       messageApi.error(
         error instanceof Error ? error.message : "Không thực hiện được sao lưu."

@@ -200,6 +200,7 @@ export default function ItemGroupsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         title={editingGroup ? "Sửa nhóm hàng hóa" : "Thêm nhóm hàng hóa"}
         okText="Lưu"

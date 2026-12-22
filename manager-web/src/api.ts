@@ -69,43 +69,62 @@ import type {
 } from "./types";
 
 type ApiErrorPayload = {
-  detail?: string | {
+  detail?: string | Array<{ loc?: (string | number)[]; msg?: string }> | {
     code?: string;
     message?: string;
     items?: Array<{ item_name?: string }>;
   };
 };
 
-export async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-OC11-Local": "1",
-      ...(options?.headers ?? {})
-    }
-  });
-
-  if (!response.ok) {
-    let detail = "Có lỗi xảy ra.";
-
-    try {
-      const payload = (await response.json()) as ApiErrorPayload;
-      if (typeof payload.detail === "string") {
-        detail = payload.detail;
-      } else if (payload.detail) {
-        const names = payload.detail.items?.map((item) => item.item_name).filter(Boolean);
-        detail = payload.detail.message ?? "Dữ liệu kho đã thay đổi.";
-        if (names?.length) detail += ` Mặt hàng: ${names.join(", ")}.`;
-      }
-    } catch {
-      // Keep the generic message when the response has no JSON body.
-    }
-
-    throw new Error(detail);
+function errorMessage(payload: ApiErrorPayload | null): string {
+  const fallback = "Có lỗi xảy ra.";
+  const detail = payload?.detail;
+  if (typeof detail === "string") return detail || fallback;
+  if (Array.isArray(detail)) {
+    return detail.map((issue) => {
+      if (typeof issue?.msg !== "string") return "";
+      const loc = Array.isArray(issue.loc) ? issue.loc : [];
+      const field = (loc[0] === "body" ? loc.slice(1) : loc).join(".");
+      return field ? `${field}: ${issue.msg}` : issue.msg;
+    }).filter(Boolean).join("; ") || "Dữ liệu không hợp lệ.";
   }
+  if (detail?.code === "STOCK_CHANGED") {
+    const names = detail.items?.map((item) => item.item_name).filter(Boolean);
+    const message = detail.message || "Dữ liệu kho đã thay đổi.";
+    return names?.length ? `${message} Mặt hàng: ${names.join(", ")}.` : message;
+  }
+  return detail?.message || fallback;
+}
 
-  return (await response.json()) as T;
+type RequestOptions = RequestInit & { timeoutMs?: number | null };
+
+export async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
+  const { timeoutMs = 30_000, signal, ...init } = options;
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+  const timer = timeoutMs === null ? undefined : setTimeout(() => {
+    controller.abort(new Error("Yêu cầu quá thời gian chờ. Vui lòng thử lại."));
+  }, timeoutMs);
+
+  try {
+    const headers = new Headers(init.headers);
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (!headers.has("X-OC11-Local")) headers.set("X-OC11-Local", "1");
+    const response = await fetch(url, { ...init, headers, signal: controller.signal });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(errorMessage(payload));
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export type EinvoiceSettings = {
@@ -220,7 +239,7 @@ export function runBackup(): Promise<BackupStatus> {
 
 export function selectBackupFolder(): Promise<BackupStatus> {
   return request<BackupStatus>("/api/backup/select-folder", {
-    method: "POST"
+    timeoutMs: null, method: "POST"
   });
 }
 
@@ -943,7 +962,7 @@ export function previewPosPrintTemplate(kind: PosPrintTemplateKind, payload: Pos
   return request("/api/pos/print-templates/preview", { method: "POST", body: JSON.stringify({kind, template: payload}) });
 }
 export function testPosPrintTemplate(kind: PosPrintTemplateKind, payload: PosPrintTemplate): Promise<{ok: boolean; printer_name: string | null; error: string | null}> {
-  return request("/api/pos/print-templates/" + kind + "/test", { method: "POST", body: JSON.stringify(payload) });
+  return request("/api/pos/print-templates/" + kind + "/test", { timeoutMs: null, method: "POST", body: JSON.stringify(payload) });
 }
 export function getInstalledPrinters(): Promise<string[]> {
   return request<string[]>("/api/pos/printers");
@@ -954,7 +973,7 @@ export function testPosPrinter(role: PrinterRole): Promise<{
   printer_name: string | null;
   error: string | null;
 }> {
-  return request(`/api/pos/printer/test?role=${role}`, { method: "POST" });
+  return request(`/api/pos/printer/test?role=${role}`, { timeoutMs: null, method: "POST" });
 }
 
 export type PosKitchenStatus = {
@@ -973,14 +992,14 @@ export function sendSaleOrderToKitchen(
 ): Promise<KitchenSendResult> {
   return request<KitchenSendResult>(
     `/api/pos/orders/${orderId}/send-kitchen`,
-    { method: "POST", body: JSON.stringify({ temporary_note: temporaryNote, expected_version: expectedVersion }) }
+    { timeoutMs: null, method: "POST", body: JSON.stringify({ temporary_note: temporaryNote, expected_version: expectedVersion }) }
   );
 }
 
 export function printSaleOrderReceipt(orderId: number): Promise<PosPrintResult> {
   return request<PosPrintResult>(
     `/api/pos/orders/${orderId}/print-receipt`,
-    { method: "POST" }
+    { timeoutMs: null, method: "POST" }
   );
 }
 
@@ -992,7 +1011,7 @@ export function getSaleOrderPaymentQr(orderId: number, payload: PaymentQrInput):
 
 export function printSaleOrderPaymentQr(orderId: number, payload: PaymentQrPrintInput): Promise<PosPrintResult> {
   return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-payment-qr`, {
-    method: "POST", body: JSON.stringify(payload)
+    timeoutMs: null, method: "POST", body: JSON.stringify(payload)
   });
 }
 
@@ -1010,13 +1029,13 @@ export function createPosCustomer(payload: PosCustomerInput): Promise<PosCustome
 
 export function printSaleOrderEstimate(orderId: number): Promise<PosPrintResult> {
   return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-estimate`, {
-    method: "POST"
+    timeoutMs: null, method: "POST"
   });
 }
 
 export function printSaleOrderCancellation(orderId: number): Promise<PosPrintResult> {
   return request<PosPrintResult>(`/api/pos/orders/${orderId}/print-cancel`, {
-    method: "POST"
+    timeoutMs: null, method: "POST"
   });
 }
 

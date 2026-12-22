@@ -16,6 +16,7 @@ import type {
   ItemPurchaseDefault,
   Supplier
 } from "./types";
+import { purchaseSyncId } from "./purchaseSyncId";
 import "./PosQuickActions.css";
 
 export type PosQuickAction = "TRANSFER" | "PURCHASE" | null;
@@ -38,10 +39,6 @@ const MARKET_CASH_ID = 3; // Giữ cùng cấu hình với app Android.
 const MARKET_BANK_ID = 1; // BIDV trên app Android.
 const formatMoney = (amount: number) => new Intl.NumberFormat("vi-VN").format(Math.round(amount));
 const formatStock = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 3 });
-const makeRequestId = () =>
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : "POS-" + Date.now() + "-" + Math.random().toString(36).slice(2);
 const roundLineTotal = (value: number) => {
   const floor = Math.floor(value);
   const fraction = value - floor;
@@ -91,7 +88,7 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const submitLock = useRef(false);
   const nextLineId = useRef(0);
-  const requestId = useRef("");
+  const purchaseIntent = useRef<{ client_sync_id: string; receipt_time: string } | null>(null);
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -111,7 +108,11 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
     setSupplierId(undefined);
     setPaymentFundAccountId(undefined);
     setLines([{ key: ++nextLineId.current }]);
-    requestId.current = makeRequestId();
+    purchaseIntent.current = null;
+    setAccounts([]);
+    setSuppliers([]);
+    setItems([]);
+    setDefaults([]);
     void (async () => {
       try {
         if (action === "TRANSFER") {
@@ -262,10 +263,11 @@ export default function PosQuickActions({ action, onClose, onSaved }: Props) {
     submitLock.current = true;
     setSaving(true);
     try {
+      // The backend compares the full payload, including the timestamp, on retry.
+      purchaseIntent.current ??= { client_sync_id: purchaseSyncId(), receipt_time: localTimestamp() };
       const receipt = await createPurchaseReceipt({
-        client_sync_id: requestId.current,
+        ...purchaseIntent.current,
         supplier_id: supplierId,
-        receipt_time: localTimestamp(),
         description: null,
         shipping_fee: 0,
         actual_paid_amount: null,

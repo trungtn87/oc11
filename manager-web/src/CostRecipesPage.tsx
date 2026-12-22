@@ -708,6 +708,7 @@ export default function CostRecipesPage() {
       />
 
       <Modal
+        forceRender
         open={modalOpen}
         width={980}
         title={editing ? "Sửa kiểu chế biến / Cost" : "Thêm kiểu chế biến"}
