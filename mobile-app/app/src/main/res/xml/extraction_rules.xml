@@ -1,4 +1,16 @@
 <data-extraction-rules>
-    <cloud-backup><exclude domain="sharedpref" path="oc11_pair.xml" /></cloud-backup>
-    <device-transfer><exclude domain="sharedpref" path="oc11_pair.xml" /></device-transfer>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="oc11_pair.xml" />
+        <exclude domain="sharedpref" path="oc11_mobile_prefs.xml" />
+        <exclude domain="database" path="oc11_mobile.db" />
+        <exclude domain="database" path="oc11_mobile.db-wal" />
+        <exclude domain="database" path="oc11_mobile.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="oc11_pair.xml" />
+        <exclude domain="sharedpref" path="oc11_mobile_prefs.xml" />
+        <exclude domain="database" path="oc11_mobile.db" />
+        <exclude domain="database" path="oc11_mobile.db-wal" />
+        <exclude domain="database" path="oc11_mobile.db-shm" />
+    </device-transfer>
 </data-extraction-rules>

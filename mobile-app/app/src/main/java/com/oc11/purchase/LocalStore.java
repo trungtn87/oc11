@@ -256,10 +256,11 @@ public final class LocalStore extends SQLiteOpenHelper {
         v.put("synced", REVIEWED);
         v.putNull("error");
         getWritableDatabase().update(purchase ? "receipts" : "stocktakes", v,
-                "id=? AND synced=3 AND server_code=?", new String[]{String.valueOf(id), code});
+                "id=? AND synced=3 AND COALESCE(server_code, '')=?",
+                new String[]{String.valueOf(id), code == null ? "" : code});
     }
 
-    void saveSnapshot(JSONObject data, String tag, String stamp) throws Exception {
+    void saveSnapshot(JSONObject data, String tag, String stamp, String pin) throws Exception {
         java.util.Set<Integer> items = new java.util.HashSet<>();
         for (String name : GROUPS) {
             JSONArray rows = data.getJSONArray(name);
@@ -286,6 +287,7 @@ public final class LocalStore extends SQLiteOpenHelper {
         try {
             for (String name : GROUPS) putCache(name, data.getJSONArray(name).toString(), stamp);
             putCache("etag", tag, stamp);
+            putCache("snapshot_pin", pin, stamp);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }

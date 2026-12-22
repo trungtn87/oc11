@@ -40,15 +40,16 @@ import java.util.HashSet;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "oc11_mobile_prefs";
     private static final String KEY_OPEN_LATEST_RECEIPT_DAY = "open_latest_receipt_day";
     private static final DecimalFormat MONEY = new DecimalFormat("#,###");
-    private static final int MARKET_BANK_FUND_ID = 1; // BIDV
-    private static final int MARKET_CASH_FUND_ID = 3; // Đi chợ
     private static final int RECEIPT_DAYS_PER_PAGE = 20;
     private static final int RECEIPTS_PER_PAGE = 40;
 
@@ -63,8 +64,11 @@ public class MainActivity extends Activity {
     private LinearLayout stocktakeList;
     private Button syncButton, retryScan;
     private final Set<String> expandedReceiptDays = new HashSet<>();
+    private Map<Integer, String> receiptSuppliers;
     private String latestReceiptDay;
     private int visibleReceiptDays = RECEIPT_DAYS_PER_PAGE;
+    private AlertDialog receiptDialog, lineDialog;
+    private Consumer<Bundle> saveReceiptDraft, saveLineDraft;
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
@@ -98,6 +102,36 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         buildHome();
         refreshHome();
+        Bundle draft = savedInstanceState == null ? null : savedInstanceState.getBundle("receipt");
+        if (draft != null && canStartForm()) {
+            long id = draft.getLong("editingId");
+            if (id == 0) {
+                showReceiptForm(null, draft);
+            } else {
+                for (LocalStore.PendingReceipt row : store.listUnsynced()) {
+                    if (row.id == id && row.synced == LocalStore.READY) {
+                        showReceiptForm(row, draft);
+                        return;
+                    }
+                }
+                Toast.makeText(this, "Phiếu nhập không còn có thể sửa.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (receiptDialog != null && receiptDialog.isShowing()) {
+            Bundle draft = new Bundle();
+            saveReceiptDraft.accept(draft);
+            if (lineDialog != null && lineDialog.isShowing()) {
+                Bundle line = new Bundle();
+                saveLineDraft.accept(line);
+                draft.putBundle("line", line);
+            }
+            state.putBundle("receipt", draft);
+        }
     }
 
     @Override
@@ -218,6 +252,7 @@ public class MainActivity extends Activity {
             latestReceiptDay = newest;
         }
         JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
+        receiptSuppliers = PurchaseCatalog.suppliers(LocalStore.asArray(store.getCache("suppliers")));
         appendReceiptDays(days, funds, 0);
     }
 
@@ -305,7 +340,8 @@ public class MainActivity extends Activity {
     private LinearLayout receiptView(ReceiptHistory.Entry entry, JSONArray funds) {
         LocalStore.PendingReceipt row = entry.receipt;
         LinearLayout c = card();
-        addReceiptAmount(c, supplierName(entry.supplierId), entry.amount, true);
+        addReceiptAmount(c, receiptSuppliers.getOrDefault(
+                entry.supplierId, "Nhà cung cấp #" + entry.supplierId), entry.amount, true);
 
         String time = formatReceiptTime(entry.time, "HH:mm");
         if (!time.isEmpty() || row.serverCode != null) {
@@ -362,8 +398,8 @@ public class MainActivity extends Activity {
         if (id == 0) return "Chưa rõ quỹ";
 
         String name = "Quỹ #" + id;
-        if (id == MARKET_CASH_FUND_ID) name = "Đi chợ";
-        else if (id == MARKET_BANK_FUND_ID) name = "BIDV";
+        if (id == PurchaseCatalog.MARKET_CASH_FUND_ID) name = "Đi chợ";
+        else if (id == PurchaseCatalog.MARKET_BANK_FUND_ID) name = "BIDV";
         for (int i = 0; i < funds.length(); i++) {
             JSONObject fund = funds.optJSONObject(i);
             if (fund == null || fund.optInt("id") != id) continue;
@@ -378,21 +414,28 @@ public class MainActivity extends Activity {
     }
 
     private void review(LinearLayout card, boolean purchase, long id, String code) {
-        if (code == null || code.isEmpty()) return;
+        boolean missingCode = code == null || code.trim().isEmpty();
+        if (missingCode) {
+            TextView warning = text("PC không trả mã chứng từ. Hãy kiểm tra thủ công trên PC trước khi xác nhận.", 14, true);
+            warning.setTextColor(AppUi.ERROR);
+            card.addView(warning);
+        }
         Button confirm = button("Đối chiếu phiếu");
         confirm.setOnClickListener(v -> {
             EditText input = new EditText(this);
             input.setHint("Nhập mã chứng từ trên PC");
             input.setSingleLine(true);
-            ui.show(ui.dialog("Đã kiểm tra chứng từ trên PC?")
+            AlertDialog.Builder dialog = ui.dialog("Đã kiểm tra chứng từ trên PC?")
                     .setMessage("Chỉ xác nhận nếu đã kiểm tra và xử lý chênh lệch. Phiếu sẽ được giữ trong lịch sử, không gửi lại.")
-                    .setView(input).setNegativeButton("Hủy", null)
+                    .setNegativeButton("Hủy", null)
                     .setPositiveButton("Đã đối chiếu", (d,w) -> {
-                        if (code.equalsIgnoreCase(input.getText().toString().trim())) {
+                        if (missingCode || code.equalsIgnoreCase(input.getText().toString().trim())) {
                             store.reviewed(purchase, id, code);
                             refreshHome();
                         } else Toast.makeText(this, "Mã chứng từ không khớp.", Toast.LENGTH_LONG).show();
-                    }));
+                    });
+            if (!missingCode) dialog.setView(input);
+            ui.show(dialog);
         });
         card.addView(confirm);
     }
@@ -539,14 +582,22 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         syncButton.removeCallbacks(watchSync);
+        if (lineDialog != null) lineDialog.dismiss();
+        if (receiptDialog != null) receiptDialog.dismiss();
         store.close();
         super.onDestroy();
     }
 
     private boolean canStartForm() {
-        if (!SyncRun.busy.get()) return true;
-        Toast.makeText(this, "Đang đồng bộ. Vui lòng chờ.", Toast.LENGTH_SHORT).show();
-        return false;
+        if (SyncRun.busy.get()) {
+            Toast.makeText(this, "Đang đồng bộ. Vui lòng chờ.", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        if (SyncRun.needsSnapshot(SyncRun.prefs(this), store)) {
+            Toast.makeText(this, "Hãy đồng bộ để tải danh mục của PC vừa ghép.", Toast.LENGTH_LONG).show();
+            return false;
+        }
+        return true;
     }
 
     private void syncManually() {
@@ -653,11 +704,15 @@ public class MainActivity extends Activity {
     }
 
     private void showReceiptForm(LocalStore.PendingReceipt editing) {
-        JSONArray suppliers = LocalStore.asArray(store.getCache("suppliers"));
+        showReceiptForm(editing, null);
+    }
+
+    private void showReceiptForm(LocalStore.PendingReceipt editing, Bundle draft) {
+        Map<Integer, String> suppliers = PurchaseCatalog.suppliers(LocalStore.asArray(store.getCache("suppliers")));
         JSONArray items = LocalStore.asArray(store.getCache("items"));
         JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
 
-        if (suppliers.length() == 0 || items.length() == 0 || funds.length() == 0) {
+        if ((suppliers.isEmpty() && editing == null) || items.length() == 0 || funds.length() == 0) {
             ui.show(ui.dialog("Chưa có dữ liệu nền")
                     .setMessage("Lần đầu dùng app cần bấm Đồng bộ một lần để tải nhà cung cấp, hàng hóa và quỹ/tài khoản. Sau đó có thể nhập hàng hoàn toàn offline.")
                     .setPositiveButton("Đã hiểu", null));
@@ -674,13 +729,13 @@ public class MainActivity extends Activity {
         form.addView(spacer(16));
         LinearLayout purchaseInfo = card();
         Spinner supplierSpinner = new Spinner(this);
-        List<String> supplierNames = new ArrayList<>();
-        List<Integer> supplierIds = new ArrayList<>();
-        for (int i = 0; i < suppliers.length(); i++) {
-            JSONObject s = suppliers.optJSONObject(i);
-            if (s == null) continue;
-            supplierNames.add(s.optString("name"));
-            supplierIds.add(s.optInt("id"));
+        List<String> supplierNames = new ArrayList<>(suppliers.values());
+        List<Integer> supplierIds = new ArrayList<>(suppliers.keySet());
+        int supplierId = draft != null ? draft.getInt("supplierId")
+                : existing == null ? 0 : existing.optInt("supplier_id");
+        if ((existing != null || draft != null) && PurchaseCatalog.missingSupplier(suppliers, supplierId)) {
+            supplierIds.add(0, -1);
+            supplierNames.add(0, "-- Chọn lại nhà cung cấp --");
         }
         supplierSpinner.setAdapter(ui.choices(supplierNames));
         ui.field(purchaseInfo, "Nhà cung cấp", supplierSpinner);
@@ -689,8 +744,12 @@ public class MainActivity extends Activity {
 
         LinearLayout paymentRow = new LinearLayout(this);
         paymentRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button cashButton = button("Tiền mặt\nĐi chợ");
-        Button bankButton = button("Chuyển khoản\nBIDV");
+        JSONObject cashFund = PurchaseCatalog.selectFund(funds, "CASH");
+        JSONObject bankFund = PurchaseCatalog.selectFund(funds, "BANK");
+        String cashName = cashFund == null ? "Chưa có quỹ" : cashFund.optString("name");
+        String bankName = bankFund == null ? "Chưa có tài khoản" : bankFund.optString("name");
+        Button cashButton = button("");
+        Button bankButton = button("");
         cashButton.setTextSize(14);
         bankButton.setTextSize(14);
         paymentRow.addView(cashButton, new LinearLayout.LayoutParams(
@@ -709,8 +768,8 @@ public class MainActivity extends Activity {
             bankButton.setEnabled(cash);
             cashButton.setSelected(cash);
             bankButton.setSelected(!cash);
-            cashButton.setText(cash ? "Tiền mặt\n✓ Đi chợ" : "Tiền mặt\nĐi chợ");
-            bankButton.setText(!cash ? "Chuyển khoản\n✓ BIDV" : "Chuyển khoản\nBIDV");
+            cashButton.setText("Tiền mặt\n" + (cash ? "✓ " : "") + cashName);
+            bankButton.setText("Chuyển khoản\n" + (cash ? "" : "✓ ") + bankName);
         };
         cashButton.setOnClickListener(v -> {
             paymentType[0] = "CASH";
@@ -723,20 +782,18 @@ public class MainActivity extends Activity {
 
         form.addView(spacer(12));
 
-        final JSONArray lines = new JSONArray();
-        if (existing != null) {
-            JSONArray src = existing.optJSONArray("items");
-            if (src != null) {
-                for (int i = 0; i < src.length(); i++) {
-                    JSONObject line = src.optJSONObject(i);
-                    if (line != null) lines.put(copyJson(line));
-                }
-            }
+        final JSONArray lines;
+        if (draft != null) {
+            lines = LocalStore.asArray(draft.getString("lines"));
+            paymentType[0] = draft.getString("paymentType", "CASH");
+        } else if (existing != null) {
+            JSONArray savedLines = existing.optJSONArray("items");
+            lines = savedLines == null ? new JSONArray() : savedLines;
             JSONObject oldPayment = existing.optJSONObject("payment");
             if (oldPayment != null && "BANK".equals(oldPayment.optString("account_type"))) {
                 paymentType[0] = "BANK";
             }
-        }
+        } else lines = new JSONArray();
         refreshPaymentButtons.run();
 
         LinearLayout goodsHeader = new LinearLayout(this);
@@ -774,23 +831,11 @@ public class MainActivity extends Activity {
         refreshLines[0] = () -> {
             renderLines(linesBox, lines, items, refreshLines[0]);
             goodsCount.setText(lines.length() + " mặt hàng");
-            long total = 0;
-            for (int i = 0; i < lines.length(); i++) {
-                JSONObject line = lines.optJSONObject(i);
-                if (line != null) {
-                    total += Math.round(
-                            line.optDouble("quantity", 0) *
-                            line.optLong("unit_price", 0)
-                    );
-                }
-            }
-            totalText.setText(MONEY.format(total) + " đ");
+            totalText.setText(MONEY.format(ReceiptHistory.totalOf(lines)) + " đ");
         };
-        addLine.setOnClickListener(v -> showLineDialog(items, lines, refreshLines[0]));
+        addLine.setOnClickListener(v -> showLineDialog(items, lines, refreshLines[0], null));
 
-        if (existing != null) {
-            selectId(supplierSpinner, supplierIds, existing.optInt("supplier_id"));
-        }
+        selectId(supplierSpinner, supplierIds, supplierId);
         refreshLines[0].run();
 
         ScrollView sc = ui.scroll(form);
@@ -805,16 +850,14 @@ public class MainActivity extends Activity {
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 if (lines.length() == 0) throw new Exception("Chưa có hàng hóa.");
-                if (supplierSpinner.getSelectedItemPosition() < 0) {
-                    throw new Exception("Chưa chọn nhà cung cấp.");
+                int position = supplierSpinner.getSelectedItemPosition();
+                if (position < 0 || PurchaseCatalog.missingSupplier(suppliers, supplierIds.get(position))) {
+                    throw new Exception("Hãy chọn lại nhà cung cấp hợp lệ trước khi lưu.");
                 }
 
-                JSONObject fund = findFixedMarketFund(funds, paymentType[0]);
+                JSONObject fund = "CASH".equals(paymentType[0]) ? cashFund : bankFund;
                 if (fund == null) {
-                    if ("CASH".equals(paymentType[0])) {
-                        throw new Exception("Không tìm thấy quỹ Đi chợ (ID 3). Hãy bấm Đồng bộ lại dữ liệu.");
-                    }
-                    throw new Exception("Không tìm thấy tài khoản BIDV (ID 1). Hãy bấm Đồng bộ lại dữ liệu.");
+                    throw new Exception("Không có quỹ đang hoạt động cho hình thức thanh toán này. Hãy đồng bộ lại.");
                 }
 
                 JSONObject payload = finalExisting == null
@@ -823,10 +866,7 @@ public class MainActivity extends Activity {
                 if (!payload.has("client_sync_id")) {
                     payload.put("client_sync_id", UUID.randomUUID().toString());
                 }
-                payload.put(
-                        "supplier_id",
-                        supplierIds.get(supplierSpinner.getSelectedItemPosition())
-                );
+                payload.put("supplier_id", supplierIds.get(position));
                 if (!payload.has("receipt_time") || editing == null) {
                     payload.put("receipt_time", nowIso());
                 }
@@ -855,8 +895,22 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, ex.getMessage(), Toast.LENGTH_LONG).show();
             }
         }));
+        receiptDialog = dialog;
+        saveReceiptDraft = saved -> {
+            saved.putLong("editingId", editing == null ? 0 : editing.id);
+            int position = supplierSpinner.getSelectedItemPosition();
+            saved.putInt("supplierId", position < 0 ? -1 : supplierIds.get(position));
+            saved.putString("paymentType", paymentType[0]);
+            saved.putString("lines", lines.toString());
+        };
+        dialog.setOnDismissListener(d -> {
+            receiptDialog = null;
+            saveReceiptDraft = null;
+        });
         dialog.show();
         ui.styleDialog(dialog);
+        if (draft != null && draft.containsKey("line"))
+            showLineDialog(items, lines, refreshLines[0], draft.getBundle("line"));
     }
 
     private void renderLines(LinearLayout box, JSONArray lines, JSONArray items, Runnable afterChange) {
@@ -876,7 +930,7 @@ public class MainActivity extends Activity {
             String unitName = unitName(items, line.optInt("item_id"), line.optInt("unit_id"));
             double qty = line.optDouble("quantity", 0);
             long price = line.optLong("unit_price", 0);
-            long lineTotal = Math.round(qty * price);
+            long lineTotal = PurchaseMath.lineTotal(qty, price);
 
             lineHeader.addView(text(itemName, 16, true), new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -904,7 +958,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showLineDialog(JSONArray items, JSONArray lines, Runnable afterAdd) {
+    private void showLineDialog(JSONArray items, JSONArray lines, Runnable afterAdd, Bundle draft) {
         JSONArray inventory = LocalStore.asArray(store.getCache("inventory"));
         JSONArray purchaseDefaults = LocalStore.asArray(store.getCache("purchase_defaults"));
 
@@ -935,12 +989,13 @@ public class MainActivity extends Activity {
 
         EditText qty = new EditText(this);
         qty.setHint("Ví dụ: 2,5");
-        qty.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        qty.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         ui.field(form, "Số lượng", qty);
 
         EditText price = new EditText(this);
         price.setHint("Nhập đơn giá");
-        price.setInputType(InputType.TYPE_CLASS_NUMBER);
+        // Keep the numeric keyboard without stripping signs or punctuation from pasted prices.
+        price.setRawInputType(InputType.TYPE_CLASS_NUMBER);
         ui.field(form, "Đơn giá (đ)", price);
 
         final List<Integer> unitIds = new ArrayList<>();
@@ -950,7 +1005,7 @@ public class MainActivity extends Activity {
         final int[] appliedItemId = new int[]{-1};
         final int[] appliedUnitId = new int[]{-1};
 
-        Runnable refreshItem = () -> {
+        IntConsumer refreshItem = restoredUnitId -> {
             JSONObject item = selectedItem[0];
             unitIds.clear();
             if (item == null) {
@@ -975,7 +1030,8 @@ public class MainActivity extends Activity {
             unitSpinner.setAdapter(ui.choices(unitNames));
 
             int preferredUnitId = item.optInt("default_unit_id", -1);
-            int idx = unitIds.indexOf(preferredUnitId);
+            int idx = unitIds.indexOf(restoredUnitId);
+            if (idx < 0) idx = unitIds.indexOf(preferredUnitId);
             if (idx < 0) idx = unitIds.indexOf(item.optInt("smallest_unit_id", -1));
             if (idx < 0 && !unitIds.isEmpty()) idx = 0;
             if (idx >= 0) unitSpinner.setSelection(idx);
@@ -1029,8 +1085,20 @@ public class MainActivity extends Activity {
         itemInput.setOnItemClickListener((parent, view, position, id) -> {
             String chosenName = String.valueOf(parent.getItemAtPosition(position));
             selectedItem[0] = findItemByName(activeItems, chosenName);
-            refreshItem.run();
+            refreshItem.accept(-1);
         });
+
+        if (draft == null) {
+            refreshItem.accept(-1);
+        } else {
+            String name = draft.getString("item", "");
+            itemInput.setText(name, false);
+            selectedItem[0] = findItemByName(activeItems, name);
+            int unitId = draft.getInt("unitId", -1);
+            refreshItem.accept(unitId);
+            qty.setText(draft.getString("quantity"));
+            if (appliedUnitId[0] == unitId) price.setText(draft.getString("price"));
+        }
 
         itemInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1039,18 +1107,16 @@ public class MainActivity extends Activity {
                 JSONObject chosen = selectedItem[0];
                 if (exact == null && chosen != null) {
                     selectedItem[0] = null;
-                    refreshItem.run();
+                    refreshItem.accept(-1);
                 } else if (exact != null
                         && (chosen == null || chosen.optInt("id") != exact.optInt("id"))) {
                     // Typing the complete item name also triggers default unit/price.
                     selectedItem[0] = exact;
-                    refreshItem.run();
+                    refreshItem.accept(-1);
                 }
             }
             @Override public void afterTextChanged(Editable s) {}
         });
-
-        refreshItem.run();
 
         AlertDialog dialog = ui.dialog("Thêm hàng hóa")
                 .setView(ui.scroll(form))
@@ -1065,16 +1131,24 @@ public class MainActivity extends Activity {
                 if (item == null) {
                     item = findItemByName(activeItems, itemInput.getText().toString());
                     selectedItem[0] = item;
-                    if (item != null) refreshItem.run();
+                    if (item != null) refreshItem.accept(-1);
                 }
                 if (item == null) throw new Exception("Hãy chọn hàng hóa trong danh sách gợi ý.");
                 if (unitIds.isEmpty() || unitSpinner.getSelectedItemPosition() < 0) throw new Exception("Hàng hóa chưa có đơn vị nhập.");
-                double q = Double.parseDouble(qty.getText().toString().trim().replace(",", "."));
-                if (q <= 0) throw new Exception("Số lượng phải lớn hơn 0.");
+                String quantity = qty.getText().toString().trim().replace(',', '.');
+                if (!quantity.matches("[0-9]+(\\.[0-9]*)?|\\.[0-9]+"))
+                    throw new Exception("Số lượng không hợp lệ.");
+                double q = Double.parseDouble(quantity);
+                if (!Double.isFinite(q) || q <= 0) throw new Exception("Số lượng phải lớn hơn 0.");
                 if (price.getText().toString().trim().isEmpty()) {
                     throw new Exception("Hãy nhập giá cho mặt hàng chưa có lịch sử nhập.");
                 }
-                long p = parseLong(price.getText().toString());
+                long p = PurchaseMath.parsePrice(price.getText().toString());
+                try {
+                    Math.addExact(ReceiptHistory.totalOf(lines), PurchaseMath.lineTotal(q, p));
+                } catch (ArithmeticException ex) {
+                    throw new Exception("Tổng tiền phiếu nhập quá lớn.");
+                }
                 JSONObject line = new JSONObject();
                 line.put("item_id", item.optInt("id"));
                 line.put("unit_id", unitIds.get(unitSpinner.getSelectedItemPosition()));
@@ -1085,9 +1159,21 @@ public class MainActivity extends Activity {
                 dialog.dismiss();
                 afterAdd.run();
             } catch (Exception ex) {
-                Toast.makeText(this, "Kiểm tra lại số lượng / đơn giá.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, ex.getMessage(), Toast.LENGTH_LONG).show();
             }
         }));
+        lineDialog = dialog;
+        saveLineDraft = saved -> {
+            saved.putString("item", itemInput.getText().toString());
+            saved.putString("quantity", qty.getText().toString());
+            saved.putString("price", price.getText().toString());
+            int position = unitSpinner.getSelectedItemPosition();
+            saved.putInt("unitId", position < 0 ? -1 : unitIds.get(position));
+        };
+        dialog.setOnDismissListener(d -> {
+            lineDialog = null;
+            saveLineDraft = null;
+        });
         dialog.show();
         ui.styleDialog(dialog);
     }
@@ -1168,22 +1254,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private JSONObject findFixedMarketFund(JSONArray funds, String type) {
-        int targetId = "CASH".equals(type)
-                ? MARKET_CASH_FUND_ID
-                : MARKET_BANK_FUND_ID;
-
-        for (int i = 0; i < funds.length(); i++) {
-            JSONObject fund = funds.optJSONObject(i);
-            if (fund == null) continue;
-            if (fund.optInt("id") != targetId) continue;
-            if (!type.equals(fund.optString("type"))) return null;
-            if (!fund.optBoolean("is_active", true)) return null;
-            return fund;
-        }
-        return null;
-    }
-
     private JSONObject findItemByName(List<JSONObject> items, String name) {
         String wanted = name == null ? "" : name.trim();
         for (JSONObject item : items) {
@@ -1198,15 +1268,6 @@ public class MainActivity extends Activity {
             if (row != null && row.optInt("item_id") == itemId) return row;
         }
         return null;
-    }
-
-    private String supplierName(int id) {
-        JSONArray arr = LocalStore.asArray(store.getCache("suppliers"));
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject s = arr.optJSONObject(i);
-            if (s != null && s.optInt("id") == id) return s.optString("name");
-        }
-        return "Nhà cung cấp #" + id;
     }
 
     private String itemName(JSONArray items, int id) {
@@ -1234,12 +1295,6 @@ public class MainActivity extends Activity {
     private static JSONObject copyJson(JSONObject source) {
         try { return new JSONObject(source.toString()); }
         catch (Exception e) { return new JSONObject(); }
-    }
-
-    private static long parseLong(String value) {
-        String s = value == null ? "" : value.replace(".", "").replace(",", "").replace(" ", "").trim();
-        if (s.isEmpty()) return 0;
-        return Long.parseLong(s);
     }
 
     private static String nowIso() {
