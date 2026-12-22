@@ -35,6 +35,23 @@ export type AttendanceDay = {
   rows: AttendanceRow[];
 };
 
+export type AttendanceMonthDay = {
+  date: string;
+  total_staff: number;
+  present_count: number;
+  pending_count: number;
+  absent_count: number;
+  unrecorded_count: number;
+  total_minutes: number;
+};
+
+export type AttendanceMonth = {
+  today: string;
+  shift_start: string;
+  month: string;
+  days: AttendanceMonthDay[];
+};
+
 export type AttendanceEdit = {
   state: AttendanceState;
   clock_in: string | null;

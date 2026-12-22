@@ -1,5 +1,5 @@
 import type {
-  AttendanceDay, AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
+  AttendanceDay, AttendanceEdit, AttendanceMonth, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
   PosAttendanceDay, PosDayEntry
 } from "./employeeTypes";
 import type {
@@ -1073,6 +1073,10 @@ export function stopEmployee(id: string) {
 
 export function getAttendance(workDate: string) {
   return request<AttendanceDay>("/api/attendance?work_date=" + encodeURIComponent(workDate));
+}
+
+export function getAttendanceMonth(month: string) {
+  return request<AttendanceMonth>("/api/attendance/month?month=" + encodeURIComponent(month));
 }
 
 export function updateAttendanceShift(shift_start: string) {

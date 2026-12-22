@@ -83,6 +83,51 @@ def test_shift_caps_time_and_preserves_overnight_clocking(clock):
         assert client.get("/api/payroll?month=2026-11").json()["total_amount"] == 0
 
 
+def test_attendance_month_summary_counts_states_and_minutes(clock):
+    with TestClient(app) as client:
+        create_staff(client, code="NV01")
+        create_staff(client, code="NV02")
+        # Day 29: NV01 present (480m), NV02 absent.
+        assert client.put("/api/attendance/2026-10-29/NV01", json={
+            "state": "PRESENT", "expected_revision": 0,
+        }).status_code == 200
+        assert client.put("/api/attendance/2026-10-29/NV02", json={
+            "state": "ABSENT", "expected_revision": 0,
+        }).status_code == 200
+        # Day 31: NV01 clocked in only (pending).
+        clock[0] = datetime(2026, 10, 31, 8, 30)
+        clock_pos(client, "IN", work_date="2026-10-31")
+
+        bad = client.get("/api/attendance/month?month=2026-13")
+        assert bad.status_code == 422
+
+        res = client.get("/api/attendance/month?month=2026-10")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["month"] == "2026-10"
+        assert len(body["days"]) == 31
+        by_date = {d["date"]: d for d in body["days"]}
+
+        d29 = by_date["2026-10-29"]
+        assert d29["total_staff"] == 2
+        assert d29["present_count"] == 1
+        assert d29["pending_count"] == 0
+        assert d29["absent_count"] == 1
+        assert d29["unrecorded_count"] == 0
+        assert d29["total_minutes"] == 480
+
+        d30 = by_date["2026-10-30"]
+        assert d30["total_staff"] == 2
+        assert d30["present_count"] == 0
+        assert d30["unrecorded_count"] == 2
+
+        d31 = by_date["2026-10-31"]
+        assert d31["present_count"] == 1
+        assert d31["pending_count"] == 1
+        assert d31["unrecorded_count"] == 1
+        assert d31["total_minutes"] == 0
+
+
 def test_manager_edit_requires_current_revision_and_cannot_be_overwritten_by_pos(clock):
     with TestClient(app) as client:
         create_staff(client)
