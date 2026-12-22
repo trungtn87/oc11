@@ -45,6 +45,7 @@ type LedgerHeader = {
   owner_name: string;
   annual_threshold: number;
   default_grouping: GroupingMode;
+  show_order_selection: boolean;
 };
 
 type LedgerRow = {
@@ -308,8 +309,16 @@ export default function TaxLedgerPage({ today }: { today: string }) {
   const [msg, contextHolder] = message.useMessage();
 
   const reload = useCallback(() => setRevision((r) => r + 1), []);
+  const showOrderSelection = summary?.header.show_order_selection ?? true;
   const activeOrderRange = orderRange ?? range;
   const pageSize = 25;
+
+  // Redirect away from hidden orders tab when toggled off.
+  useEffect(() => {
+    if (!showOrderSelection && tab === "orders") {
+      setTab("book");
+    }
+  }, [showOrderSelection, tab]);
 
   // Debounce order search
   useEffect(() => {
@@ -706,17 +715,19 @@ export default function TaxLedgerPage({ today }: { today: string }) {
       )}
 
       {summary && (
-        <div className="tl-metrics">
+        <div className={showOrderSelection ? "tl-metrics" : "tl-metrics is-compact"}>
           <div className="tl-metric">
             <small>Doanh thu POS (gốc)</small>
             <strong>{money(summary.totals.pos_revenue)}</strong>
             <span>{n(summary.totals.total_orders)} đơn đã chốt</span>
           </div>
-          <div className="tl-metric">
-            <small>Đơn loại trừ (bán kèm)</small>
-            <strong>{money(summary.totals.excluded_revenue)}</strong>
-            <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
-          </div>
+          {showOrderSelection && (
+            <div className="tl-metric">
+              <small>Đơn loại trừ (bán kèm)</small>
+              <strong>{money(summary.totals.excluded_revenue)}</strong>
+              <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
+            </div>
+          )}
           <div className="tl-metric is-primary">
             <small>Doanh thu vào sổ S1a-HKD</small>
             <strong>{money(summary.totals.ledger_revenue)}</strong>
@@ -782,8 +793,10 @@ export default function TaxLedgerPage({ today }: { today: string }) {
                     />
                     <span style={{ fontSize: 13, color: "#6b7280" }}>
                       {mode === "DAILY"
-                        ? "Nhấn vào một ngày để xem và chọn lọc đơn của ngày đó."
-                        : "Hiển thị từng đơn đã chọn đưa vào sổ."}
+                        ? showOrderSelection
+                          ? "Nhấn vào một ngày để xem và chọn lọc đơn của ngày đó."
+                          : "Tổng hợp doanh thu theo từng ngày."
+                        : "Hiển thị từng đơn đã ghi vào sổ."}
                     </span>
                   </div>
                   <S1aSheet
@@ -794,22 +807,28 @@ export default function TaxLedgerPage({ today }: { today: string }) {
                     rows={summary.rows}
                     totalAmount={summary.totals.ledger_revenue}
                     mode={mode}
-                    onPickDay={(day) => {
-                      setOrderRange({ start: day, end: day });
-                      setOrderPage(1);
-                      setOrderFilter("all");
-                      setTab("orders");
-                    }}
+                    onPickDay={
+                      showOrderSelection
+                        ? (day) => {
+                            setOrderRange({ start: day, end: day });
+                            setOrderPage(1);
+                            setOrderFilter("all");
+                            setTab("orders");
+                          }
+                        : undefined
+                    }
                   />
                 </>
               ) : null,
             },
-            {
-              key: "orders",
-              label: summary
-                ? `Chọn lọc đơn (${summary.totals.excluded_orders} đã loại)`
-                : "Chọn lọc đơn",
-              children: (
+            ...(showOrderSelection
+              ? [
+                  {
+                    key: "orders",
+                    label: summary
+                      ? `Chọn lọc đơn (${summary.totals.excluded_orders} đã loại)`
+                      : "Chọn lọc đơn",
+                    children: (
                 <>
                   {orderRange && (
                     <Alert
@@ -909,7 +928,9 @@ export default function TaxLedgerPage({ today }: { today: string }) {
                   </div>
                 </>
               ),
-            },
+                  },
+                ]
+              : []),
             {
               key: "settings",
               label: "Cài đặt & Lịch sử chốt",
@@ -959,6 +980,14 @@ export default function TaxLedgerPage({ today }: { today: string }) {
                             { label: "Chi tiết theo đơn", value: "ORDER" },
                           ]}
                         />
+                      </Form.Item>
+                      <Form.Item
+                        label="Hiển thị phần Chọn lọc đơn (loại đơn bán kèm)"
+                        name="show_order_selection"
+                        valuePropName="checked"
+                        extra="Khi tắt, ẩn tab Chọn lọc đơn và thẻ Đơn loại trừ. Các đơn đã loại trước đó vẫn giữ nguyên hiệu lực."
+                      >
+                        <Switch checkedChildren="Hiện" unCheckedChildren="Ẩn" />
                       </Form.Item>
                       <Button type="primary" htmlType="submit" loading={savingSettings}>
                         Lưu thông tin đầu sổ
