@@ -97,7 +97,7 @@ function OrderDetails({ order }: { order: SaleOrder }) {
 export default function PosTableMap({
   areas, tables, areaId, setArea, moving, setMoving, openTable, loading, busy, setBusy, refresh
 }: Props) {
-  const [search, setSearch] = useState("");
+  const [targetSearch, setTargetSearch] = useState("");
   const [onlyFree, setOnlyFree] = useState(false);
   const [selected, select] = useState<number | null>(null);
   const [history, setHistory] = useState<TableMove[] | null>(null);
@@ -106,11 +106,12 @@ export default function PosTableMap({
   const [messageApi, messages] = message.useMessage();
   const [modal, dialogs] = Modal.useModal();
   const root = useRef<HTMLDivElement>(null);
+  const activeArea = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLElement>(null);
   const sending = useRef(false);
 
   function clearFilters() {
-    setSearch("");
+    setTargetSearch("");
     setOnlyFree(false);
     select(null);
   }
@@ -121,18 +122,23 @@ export default function PosTableMap({
     root.current?.scrollTo(0, 0);
   }, [moving?.id]);
 
+  useEffect(() => {
+    activeArea.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [areaId, moving?.id]);
+
   const rows = tables.filter(t => t.area_id === areaId)
     .sort((a, b) => a.display_order - b.display_order || a.id - b.id);
   const available = (t: RestaurantTable) => !t.open_order_id && t.id !== moving?.table_id;
-  const term = normalize(search);
-  const visible = rows.filter(t => {
+  const free = rows.filter(available);
+  const filtered = onlyFree ? free : rows;
+  const term = moving ? normalize(targetSearch) : "";
+  const visible = term ? filtered.filter(t => {
     const name = normalize(t.name);
-    return (!onlyFree || available(t)) &&
-      (name.includes(term) || name.replace(/^ban0+/, "ban").includes(term));
-  });
+    return name.includes(term) || name.replace(/^ban0+/, "ban").includes(term);
+  }) : filtered;
   const destination = visible.find(t => t.id === selected && available(t));
   const custom = rows.some((t, i) => position(t, i).custom);
-  const positioned = !moving && !term && !onlyFree && (physical ?? custom);
+  const positioned = !moving && !onlyFree && (physical ?? custom);
   const warning = destination?.seats && moving && destination.seats < moving.guest_count
     ? "Bàn mới có " + destination.seats + " chỗ cho " + moving.guest_count +
       " khách. Kiểm tra ghế bổ sung trước khi chuyển."
@@ -217,6 +223,16 @@ export default function PosTableMap({
     });
   }
 
+  const controls = <div className="checkline">
+    <span aria-live="polite">{term ? <><b>{visible.length}</b> kết quả</> :
+      <><b>{free.length}/{rows.length}</b> bàn trống</>}</span>
+    {!moving && !onlyFree && <button className="location" onClick={() => setPhysical(!positioned)}>
+      <EnvironmentOutlined aria-hidden="true" />{positioned ? "Dạng lưới" : "Theo vị trí"}
+    </button>}
+    <button className="switch" role="switch" disabled={busy} aria-checked={onlyFree}
+      onClick={() => setOnlyFree(!onlyFree)}><i />Chỉ bàn trống</button>
+  </div>;
+
   return <div ref={root} className={"pos-floor" + (moving ? "" : " map")}>
     {messages}{dialogs}
     <main>
@@ -228,6 +244,7 @@ export default function PosTableMap({
           </button>}
           <h1>{moving ? "Chuyển bàn" : "Sơ đồ bàn"}</h1>
         </div>
+        {!moving && controls}
         <div className="row">
           {!moving && <button className="btn refresh" aria-label="Làm mới" onClick={reload} disabled={busy}>
             <ReloadOutlined aria-hidden="true" spin={busy} /><span className="long">Làm mới</span>
@@ -250,76 +267,71 @@ export default function PosTableMap({
       </div>}
       <div className="layout">
         <section className="panel board" aria-label="Danh sách bàn">
-          <div className="tools"><h2>{moving ? "Chọn bàn mới" : "Khu vực"}</h2>
+          {moving && <div className="tools"><h2>Chọn bàn mới</h2>
             <label className="search">
               <SearchOutlined aria-hidden="true" />
               <input type="search" disabled={busy} aria-label="Tìm bàn trong khu vực" placeholder="Tìm bàn"
-                value={search} onChange={event => {
-                  setSearch(event.target.value);
+                value={targetSearch} onChange={event => {
+                  setTargetSearch(event.target.value);
                   select(null);
                 }} />
             </label>
-          </div>
+          </div>}
           <div className="area" role="group" aria-label="Khu vực và số bàn trống">
             {areas.map(a => {
               const all = tables.filter(t => t.area_id === a.id);
               const count = all.filter(available).length + "/" + all.length;
-              return <button key={a.id} aria-label={a.name + ", " + count + " bàn trống"}
+              return <button key={a.id} ref={areaId === a.id ? activeArea : null}
+                aria-label={a.name + ", " + count + " bàn trống"}
                 aria-pressed={areaId === a.id} disabled={busy} onClick={() => {
                   if (areaId === a.id) return;
                   setArea(a.id);
-                  setSearch("");
+                  setTargetSearch("");
                   select(null);
                   setPhysical(null);
                 }}>
-                {a.name}<span>{count}</span>
+                <span>{a.name}</span><span className="area-count">({count})</span>
               </button>;
             })}
           </div>
-          <div className="checkline">
-            <span aria-live="polite">{term ? <><b>{visible.length}</b> kết quả</> :
-              <><b>{rows.filter(available).length}/{rows.length}</b> bàn trống</>}</span>
-            {!moving && !onlyFree && !term && <button className="location" onClick={() => setPhysical(!positioned)}>
-              <EnvironmentOutlined aria-hidden="true" />{positioned ? "Dạng lưới" : "Theo vị trí"}
-            </button>}
-            <button className="switch" role="switch" disabled={busy} aria-checked={onlyFree}
-              onClick={() => setOnlyFree(!onlyFree)}><i />Chỉ bàn trống</button>
-          </div>
-          <div className={positioned && visible.length ? "floor-scroll" : "floor-grid"}>
-            <div className={positioned && visible.length ? "physical" : "grid"}>
-              {!loading && visible.map((t, index) => {
-                const source = t.id === moving?.table_id;
-                const chosen = t.id === destination?.id;
-                const state = source ? "from" : chosen ? "to" : t.open_order_id ? "busy" : "free";
-                const chairs = Array.from({ length: Math.min(3, Math.ceil(t.seats / 2)) || 2 },
-                  (_, i) => <i key={i} />);
-                const pos = position(t, index);
-                return <button key={t.id} className={"pos-table desk " + state}
-                  style={positioned ? { left: pos.x + "%", top: pos.y + "%" } : undefined}
-                  aria-pressed={moving && available(t) ? chosen : undefined}
-                  disabled={busy || (!!moving && !available(t))}
-                  onClick={() => moving ? select(chosen ? null : t.id) : openTable(t)}>
-                  <span className="chairs">{chairs}</span>
-                  {chosen && <span className="tick"><CheckOutlined aria-hidden="true" /></span>}
-                  <b>{t.name}</b>
-                  <small>{source ? <><EnvironmentOutlined aria-hidden="true" />Hiện tại</> :
-                    t.open_order_id ? (moving ? "Đang phục vụ" : price(t.open_order_total ?? 0)) :
-                    t.seats ? <><TeamOutlined aria-hidden="true" />{t.seats} chỗ</> : "Bàn trống"}</small>
-                  <span className="chairs low">{chairs}</span>
-                </button>;
-              })}
-              {loading && <div className="empty">Đang tải sơ đồ bàn…</div>}
-              {!loading && !visible.length && <div className="empty">
-                <p>{!areas.length ? "Thêm khu vực và bàn trong Web quản lý → Cài đặt." :
-                  !rows.length ? "Khu vực này chưa có bàn." :
-                  term ? "Không tìm thấy bàn trong khu vực này." : "Khu vực này đã hết bàn trống."}</p>
-                {(term || onlyFree) && <button className="btn" onClick={clearFilters}>Xóa bộ lọc</button>}
-              </div>}
+          <div className="floor-content">
+            {moving && controls}
+            <div key={areaId} className={positioned && visible.length ? "floor-scroll" : "floor-grid"}>
+              <div className={positioned && visible.length ? "physical" : "grid"}>
+                {!loading && visible.map((t, index) => {
+                  const source = t.id === moving?.table_id;
+                  const chosen = t.id === destination?.id;
+                  const state = source ? "from" : chosen ? "to" : t.open_order_id ? "busy" : "free";
+                  const chairs = Array.from({ length: Math.min(3, Math.ceil(t.seats / 2)) || 2 },
+                    (_, i) => <i key={i} />);
+                  const pos = position(t, index);
+                  return <button key={t.id} className={"pos-table desk " + state}
+                    style={positioned ? { left: pos.x + "%", top: pos.y + "%" } : undefined}
+                    aria-pressed={moving && available(t) ? chosen : undefined}
+                    disabled={busy || (!!moving && !available(t))}
+                    onClick={() => moving ? select(chosen ? null : t.id) : openTable(t)}>
+                    <span className="chairs">{chairs}</span>
+                    {chosen && <span className="tick"><CheckOutlined aria-hidden="true" /></span>}
+                    <b>{t.name}</b>
+                    <small>{source ? <><EnvironmentOutlined aria-hidden="true" />Hiện tại</> :
+                      t.open_order_id ? (moving ? "Đang phục vụ" : price(t.open_order_total ?? 0)) :
+                      t.seats ? <><TeamOutlined aria-hidden="true" />{t.seats} chỗ</> : "Bàn trống"}</small>
+                    <span className="chairs low">{chairs}</span>
+                  </button>;
+                })}
+                {loading && <div className="empty">Đang tải sơ đồ bàn…</div>}
+                {!loading && !visible.length && <div className="empty">
+                  <p>{!areas.length ? "Thêm khu vực và bàn trong Web quản lý → Cài đặt." :
+                    !rows.length ? "Khu vực này chưa có bàn." :
+                    term ? "Không tìm thấy bàn trong khu vực này." : "Khu vực này đã hết bàn trống."}</p>
+                  {(term || onlyFree) && <button className="btn" onClick={clearFilters}>Xóa bộ lọc</button>}
+                </div>}
+              </div>
             </div>
-          </div>
-          <div className="legend">
-            <span className="free">Bàn trống</span><span className="busy">Đang phục vụ</span>
-            {moving && <><span className="from">Bàn hiện tại</span><span className="to">Bàn đã chọn</span></>}
+            <div className="legend">
+              <span className="free">Bàn trống</span><span className="busy">Đang phục vụ</span>
+              {moving && <><span className="from">Bàn hiện tại</span><span className="to">Bàn đã chọn</span></>}
+            </div>
           </div>
         </section>
         {moving && <aside className="panel detail" ref={details}>
