@@ -1,24 +1,41 @@
 import hashlib
 import json
+import math
 import sqlite3
-from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from .backup import backup_database
+from .business_time import vietnam_now
 from .cost_recipes import refresh_cost_alerts_for_items
+from .daily_close import ensure_business_day_open, vietnam_time
 from .database import connect
+from .fund_transactions import next_reference_code
 from .menu import refresh_menu_cost_alerts_for_items
 
+MAX_MONEY = 2**63 - 1
+
 router = APIRouter(prefix="/api/purchase-receipts", tags=["purchase-receipts"])
+
+
+def serializable_number(value: object) -> object:
+    # Keep rejected NaN/Infinity values serializable in FastAPI's 422 response.
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
+
+
+Money = Annotated[int, Field(ge=0, le=MAX_MONEY), BeforeValidator(serializable_number)]
 
 
 class PurchaseReceiptItemInput(BaseModel):
     item_id: int
     unit_id: int
-    quantity: float = Field(gt=0)
-    unit_price: int = Field(ge=0)
+    quantity: Annotated[float, Field(gt=0, allow_inf_nan=False), BeforeValidator(serializable_number)]
+    unit_price: Money
     note: str | None = Field(default=None, max_length=300)
 
 
@@ -28,13 +45,15 @@ class PurchasePaymentInput(BaseModel):
 
 
 class PurchaseReceiptInput(BaseModel):
+    allow_closed_day: bool = False
+    closed_day_reason: str | None = None
     client_sync_id: str | None = Field(default=None, max_length=80)
     supplier_id: int
     receipt_time: str
     description: str | None = Field(default=None, max_length=500)
-    shipping_fee: int = Field(default=0, ge=0)
-    actual_paid_amount: int | None = Field(default=None, ge=0)
-    goods_paid_amount: int | None = Field(default=None, ge=0)
+    shipping_fee: Money = 0
+    actual_paid_amount: Money | None = None
+    goods_paid_amount: Money | None = None
     payment_status: str
     payment: PurchasePaymentInput | None = None
     shipping_payment: PurchasePaymentInput | None = None
@@ -105,13 +124,34 @@ def normalize_payment_status(value: str) -> str:
     return normalized
 
 
-def parse_datetime(value: str) -> datetime:
+def local_receipt_time(value: str) -> str:
     try:
-        return datetime.fromisoformat(value)
-    except ValueError:
+        stamp = vietnam_time(value)
+        if value == stamp.isoformat(timespec="minutes"):
+            return value
+        return stamp.isoformat()
+    except (ValueError, OverflowError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Ngày nhập không hợp lệ.",
+        )
+
+
+def ensure_receipt_days_open(
+    connection: sqlite3.Connection,
+    receipt_id: int,
+    action: str,
+    *timestamps: str,
+    allow_closed_day: bool,
+    closed_day_reason: str | None,
+) -> None:
+    for day in dict.fromkeys(vietnam_time(t).date() for t in timestamps):
+        ensure_business_day_open(
+            connection, day,
+            allow_closed_day=allow_closed_day,
+            override_reason=closed_day_reason,
+            entity_type=f"PURCHASE_RECEIPT_{action}",
+            entity_id=str(receipt_id),
         )
 
 
@@ -123,6 +163,8 @@ def resolve_actual_paid_amount(
     goods_paid_amount: int | None = None,
     shipping_fee: int = 0,
 ) -> int | None:
+    if total_amount > MAX_MONEY:
+        raise HTTPException(422, "Tổng tiền phiếu nhập vượt giới hạn.")
     # Legacy clients send actual_paid_amount = total amount including shipping.
     # New clients can send goods_paid_amount = amount withdrawn for goods;
     # shipping_fee is then added exactly once to the total payment.
@@ -145,6 +187,10 @@ def resolve_actual_paid_amount(
         if goods_paid_amount is not None
         else (total_amount if requested_amount is None else int(requested_amount))
     )
+    if actual_paid > MAX_MONEY:
+        raise HTTPException(422, "Tiền thực trả vượt giới hạn.")
+    if actual_paid < shipping_fee:
+        raise HTTPException(422, "Tiền thực trả không thể nhỏ hơn phí vận chuyển.")
     if total_amount > 0 and actual_paid <= 0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -153,28 +199,56 @@ def resolve_actual_paid_amount(
     return actual_paid
 
 
-def split_actual_payment_amounts(
-    *,
-    goods_total: int,
-    shipping_fee: int,
-    actual_paid_amount: int,
-    has_separate_shipping_payment: bool,
-) -> tuple[int, int]:
-    if not has_separate_shipping_payment:
-        return actual_paid_amount, 0
+def same_fund(voucher: sqlite3.Row, account: PurchasePaymentInput) -> bool:
+    return (
+        voucher["fund_account_id"] == account.fund_account_id
+        and voucher["account_type"] == account.account_type.strip().upper()
+    )
 
-    goods_paid = actual_paid_amount - shipping_fee
-    if goods_paid < 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Tiền thực trả không thể nhỏ hơn phí vận chuyển đã trả riêng.",
-        )
+
+def payment_parts(
+    payload: PurchaseReceiptInput,
+    goods_total: int,
+    actual_paid_amount: int | None,
+    previous: dict[str, sqlite3.Row],
+) -> dict[str, tuple[PurchasePaymentInput, int]]:
+    if not actual_paid_amount:
+        return {}
+    if payload.payment is None:
+        raise HTTPException(422, "Phiếu đã thanh toán cần chọn quỹ/tài khoản tiền hàng.")
+    shipping = payload.shipping_payment
+    old_shipping = previous.get("SHIPPING")
+    old_goods = previous.get("GOODS")
+    # A one-fund debt payment has separate ledger rows even for legacy clients.
+    # Conversely, the manager pre-fills both funds for a combined voucher.
+    if (
+        shipping is None
+        and old_shipping is not None
+        and old_shipping["amount"] == payload.shipping_fee
+        and same_fund(old_shipping, payload.payment)
+    ):
+        shipping = payload.payment
+    elif (
+        shipping is not None
+        and old_goods is not None
+        and old_goods["source_component"] is None
+        and old_goods["amount"] == actual_paid_amount
+        and same_fund(old_goods, payload.payment)
+        and same_fund(old_goods, shipping)
+    ):
+        shipping = None
+
+    if not payload.shipping_fee or shipping is None:
+        return {"GOODS": (payload.payment, actual_paid_amount)}
+
+    goods_paid = actual_paid_amount - payload.shipping_fee
     if goods_total > 0 and goods_paid <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Tiền thực trả cho phần tiền hàng phải lớn hơn 0.",
-        )
-    return goods_paid, shipping_fee
+        raise HTTPException(422, "Tiền thực trả cho phần tiền hàng phải lớn hơn 0.")
+    parts = {}
+    if goods_paid:
+        parts["GOODS"] = (payload.payment, goods_paid)
+    parts["SHIPPING"] = (shipping, payload.shipping_fee)
+    return parts
 
 
 def next_receipt_code(connection: sqlite3.Connection) -> str:
@@ -250,10 +324,15 @@ def prepare_items(
 
     for line in lines:
         item = get_item_and_conversion(connection, line.item_id, line.unit_id)
-        line_total = int(round(line.quantity * line.unit_price))
+        amount = Decimal(str(line.quantity)) * Decimal(line.unit_price)
+        if amount > MAX_MONEY:
+            raise HTTPException(422, "Thành tiền vượt giới hạn.")
+        line_total = int(amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         quantity_in_smallest = (
             line.quantity * float(item["quantity_in_smallest_unit"])
         )
+        if not math.isfinite(quantity_in_smallest):
+            raise HTTPException(422, "Số lượng quy đổi vượt giới hạn.")
         goods_total += line_total
         prepared.append((line, item, line_total, quantity_in_smallest))
 
@@ -288,14 +367,7 @@ def next_payment_reference(
     connection: sqlite3.Connection,
     transaction_time: str,
 ) -> str:
-    dt = parse_datetime(transaction_time)
-    day_key = dt.strftime("%Y%m%d")
-    pattern = f"PC-{day_key}-%"
-    row = connection.execute(
-        "SELECT COUNT(*) AS total FROM fund_transactions WHERE reference_code LIKE ?",
-        (pattern,),
-    ).fetchone()
-    return f"PC-{day_key}-{int(row['total']) + 1:03d}"
+    return next_reference_code(connection, "OUT", transaction_time)
 
 
 def create_payment_transaction(
@@ -413,6 +485,105 @@ def create_payment_transaction(
     return reference_code
 
 
+def active_payments(
+    connection: sqlite3.Connection, receipt: sqlite3.Row
+) -> dict[str, sqlite3.Row]:
+    query = """
+        SELECT ft.id, ft.fund_account_id, fa.type AS account_type, ft.amount,
+               ft.source_component, ft.transaction_time, ft.reference_code
+        FROM fund_transactions ft JOIN fund_accounts fa ON fa.id = ft.fund_account_id
+        WHERE ft.direction = 'OUT' AND ft.is_void = 0
+    """
+    source_id = str(receipt["id"])
+    rows = connection.execute(
+        query + " AND ft.source_type = 'PURCHASE_RECEIPT' AND ft.source_id = ?",
+        (source_id,),
+    ).fetchall()
+    # A later edit can add linked shipping while the unchanged goods voucher
+    # still belongs to the receipt only by its legacy reference.
+    if receipt["payment_reference_code"] and all(row["source_component"] == "SHIPPING" for row in rows):
+        rows.extend(connection.execute(
+            query + """
+                AND ft.reference_code = ?
+                AND (ft.source_component IS NULL OR ft.source_component = 'GOODS')
+                AND (ft.source_type = 'PURCHASE_RECEIPT' OR ft.source_type IS NULL)
+                AND (NULLIF(ft.source_id, '') IS NULL OR ft.source_id = ?)
+            """,
+            (receipt["payment_reference_code"], source_id),
+        ))
+
+    # A combined voucher occupies the goods slot. Never guess between duplicates.
+    payments = {row["source_component"] or "GOODS": row for row in rows}
+    expected = receipt["actual_paid_amount"]
+    if expected is None:
+        expected = receipt["total_amount"]
+    if len(payments) != len(rows) or sum(row["amount"] for row in rows) != expected:
+        raise HTTPException(409, "Các phiếu chi không khớp phiếu nhập. Cần kiểm tra lại.")
+    return payments
+
+
+def reverse_payment(connection: sqlite3.Connection, payment: sqlite3.Row) -> None:
+    connection.execute(
+        "UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?",
+        (payment["amount"], payment["fund_account_id"]),
+    )
+    connection.execute("UPDATE fund_transactions SET is_void = 1 WHERE id = ?", (payment["id"],))
+
+
+def apply_payments(
+    connection: sqlite3.Connection,
+    receipt_id: int,
+    receipt_code: str,
+    supplier_name: str,
+    receipt_time: str,
+    payload: PurchaseReceiptInput,
+    *,
+    goods_total: int,
+    actual_paid_amount: int | None,
+    previous: dict[str, sqlite3.Row],
+    previous_shipping_fee: int = 0,
+) -> str | None:
+    parts = payment_parts(payload, goods_total, actual_paid_amount, previous)
+    combined = payload.shipping_fee > 0 and "SHIPPING" not in parts
+
+    # Refund all changed components before debiting any replacement accounts.
+    goods_reference = None
+    for component, old in previous.items():
+        if component in parts:
+            account, amount = parts[component]
+            if old["amount"] == amount and same_fund(old, account):
+                if component == "GOODS":
+                    goods_reference = old["reference_code"]
+                del parts[component]
+                continue
+        reverse_payment(connection, old)
+
+    for component, (account, amount) in parts.items():
+        old = previous.get(component)
+        # Splitting a previously paid combined voucher carries its payment
+        # date to shipping, but the new component needs its own reference.
+        prior_payment = old
+        if old is None and component == "SHIPPING" and previous_shipping_fee:
+            prior_payment = previous.get("GOODS")
+        elif old is None and combined:
+            prior_payment = previous.get("SHIPPING")
+        reference = create_payment_transaction(
+            connection,
+            receipt_id=receipt_id,
+            receipt_code=receipt_code,
+            supplier_name=supplier_name,
+            amount=amount,
+            transaction_time=prior_payment["transaction_time"] if prior_payment else receipt_time,
+            account_type=account.account_type,
+            fund_account_id=account.fund_account_id,
+            component=None if combined else component,
+            reference_code_override=old["reference_code"] if old else None,
+        )
+        if component == "GOODS":
+            goods_reference = reference
+    return goods_reference
+
+
 def insert_receipt_lines(
     connection: sqlite3.Connection,
     *,
@@ -482,12 +653,17 @@ def payment_lookup(component: str) -> str:
     source = "ft.source_type = 'PURCHASE_RECEIPT' AND ft.source_id = CAST(r.id AS TEXT)"
     matches = [f"{source} AND ft.source_component = '{component}'"]
     if component == "GOODS":
-        matches.extend(["ft.reference_code = NULLIF(r.payment_reference_code, '')",
-                        f"{source} AND ft.source_component IS NULL"])
+        matches.extend([
+            f"{source} AND ft.source_component IS NULL",
+            "ft.reference_code = NULLIF(r.payment_reference_code, '') "
+            "AND (ft.source_component IS NULL OR ft.source_component = 'GOODS') "
+            "AND (ft.source_type = 'PURCHASE_RECEIPT' OR ft.source_type IS NULL) "
+            "AND (NULLIF(ft.source_id, '') IS NULL OR ft.source_id = CAST(r.id AS TEXT))",
+        ])
     lookups = [
         f"(SELECT ft.id FROM fund_transactions ft JOIN fund_accounts fa ON fa.id = ft.fund_account_id "
         f"WHERE ft.direction = 'OUT' AND {match} {active} ORDER BY ft.id DESC LIMIT 1)"
-        for active in ("AND ft.is_void = 0", "") for match in matches
+        for active in ("AND ft.is_void = 0", "AND r.is_void = 1") for match in matches
     ]
     single = "COALESCE(" + ", ".join(lookups) + ")"
     batch = "r.batch_payment_id" if component == "GOODS" else "CASE WHEN r.shipping_fee > 0 THEN r.batch_payment_id END"
@@ -741,7 +917,10 @@ def get_purchase_receipt(receipt_id: int) -> PurchaseReceiptOutput:
 
 
 def purchase_hash(payload: PurchaseReceiptInput) -> str:
-    data = payload.model_dump(mode="json", exclude={"client_sync_id"})
+    # Preserve the original Android fingerprint across upgrades and override retries.
+    data = payload.model_dump(
+        mode="json", exclude={"client_sync_id", "allow_closed_day", "closed_day_reason"}
+    )
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -752,7 +931,7 @@ def purchase_hash(payload: PurchaseReceiptInput) -> str:
 )
 def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOutput:
     payment_status = normalize_payment_status(payload.payment_status)
-    parse_datetime(payload.receipt_time)
+    receipt_time = local_receipt_time(payload.receipt_time)
 
     if payment_status == "DEBT" and (
         payload.payment is not None or payload.shipping_payment is not None
@@ -763,21 +942,25 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
         )
 
     with connect() as connection:
-        if payload.client_sync_id:
-            connection.execute("BEGIN IMMEDIATE")
+        connection.execute("BEGIN IMMEDIATE")
+        sync_id = (payload.client_sync_id or "").strip() or None
+        if sync_id:
             existing_sync = connection.execute(
                 """
-                SELECT id, client_payload_hash
+                SELECT id, receipt_code, client_payload_hash
                 FROM purchase_receipts
                 WHERE client_sync_id = ?
                 LIMIT 1
                 """,
-                (payload.client_sync_id.strip(),),
+                (sync_id,),
             ).fetchone()
             if existing_sync is not None:
-                if existing_sync["client_payload_hash"] not in (None, purchase_hash(payload)):
-                    raise HTTPException(409, detail={"code": "SYNC_ID_REUSED",
-                        "message": "Mã đồng bộ đã dùng cho phiếu nhập khác. Cần đối chiếu."})
+                if existing_sync["client_payload_hash"] != purchase_hash(payload):
+                    raise HTTPException(409, detail={
+                        "code": "SYNC_ID_REUSED",
+                        "server_code": existing_sync["receipt_code"],
+                        "message": "Mã đồng bộ đã dùng cho phiếu nhập khác. Cần đối chiếu.",
+                    })
                 existing_row = select_receipt(connection, int(existing_sync["id"]))
                 assert existing_row is not None
                 return row_to_output(connection, existing_row)
@@ -795,17 +978,12 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
         )
         receipt_code = next_receipt_code(connection)
 
-        if payment_status == "PAID" and total_amount > 0 and payload.payment is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Phiếu đã thanh toán cần chọn quỹ/tài khoản tiền hàng.",
-            )
-
         cursor = connection.execute(
             """
             INSERT INTO purchase_receipts (
                 receipt_code,
                 client_sync_id,
+                client_payload_hash,
                 supplier_id,
                 receipt_time,
                 description,
@@ -818,13 +996,14 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """,
             (
                 receipt_code,
-                payload.client_sync_id.strip() if payload.client_sync_id else None,
+                sync_id,
+                purchase_hash(payload) if sync_id else None,
                 payload.supplier_id,
-                payload.receipt_time,
+                receipt_time,
                 clean_text(payload.description),
                 goods_total,
                 payload.shipping_fee,
@@ -835,81 +1014,30 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
             ),
         )
         receipt_id = int(cursor.lastrowid)
+        ensure_receipt_days_open(
+            connection, receipt_id, "CREATE", receipt_time,
+            allow_closed_day=payload.allow_closed_day,
+            closed_day_reason=payload.closed_day_reason,
+        )
 
         insert_receipt_lines(
             connection,
             receipt_id=receipt_id,
             receipt_code=receipt_code,
-            receipt_time=payload.receipt_time,
+            receipt_time=receipt_time,
             prepared_items=prepared_items,
         )
 
-        payment_reference: str | None = None
-        if payment_status == "PAID" and actual_paid_amount is not None and actual_paid_amount > 0:
-            assert payload.payment is not None
-            goods_paid_amount, shipping_paid_amount = split_actual_payment_amounts(
-                goods_total=goods_total,
-                shipping_fee=payload.shipping_fee,
-                actual_paid_amount=actual_paid_amount,
-                has_separate_shipping_payment=(
-                    payload.shipping_fee > 0 and payload.shipping_payment is not None
-                ),
+        if actual_paid_amount:
+            payment_reference = apply_payments(
+                connection, receipt_id, receipt_code, supplier["name"], receipt_time,
+                payload, goods_total=goods_total, actual_paid_amount=actual_paid_amount, previous={},
             )
-            if payload.shipping_fee > 0 and payload.shipping_payment is None:
-                payment_reference = create_payment_transaction(
-                    connection,
-                    receipt_id=receipt_id,
-                    receipt_code=receipt_code,
-                    supplier_name=supplier["name"],
-                    amount=goods_paid_amount,
-                    transaction_time=payload.receipt_time,
-                    account_type=payload.payment.account_type,
-                    fund_account_id=payload.payment.fund_account_id,
-                    component=None,
-                )
-            else:
-                if goods_paid_amount > 0:
-                    payment_reference = create_payment_transaction(
-                        connection,
-                        receipt_id=receipt_id,
-                        receipt_code=receipt_code,
-                        supplier_name=supplier["name"],
-                        amount=goods_paid_amount,
-                        transaction_time=payload.receipt_time,
-                        account_type=payload.payment.account_type,
-                        fund_account_id=payload.payment.fund_account_id,
-                        component="GOODS",
-                    )
-                if shipping_paid_amount > 0:
-                    assert payload.shipping_payment is not None
-                    create_payment_transaction(
-                        connection,
-                        receipt_id=receipt_id,
-                        receipt_code=receipt_code,
-                        supplier_name=supplier["name"],
-                        amount=shipping_paid_amount,
-                        transaction_time=payload.receipt_time,
-                        account_type=payload.shipping_payment.account_type,
-                        fund_account_id=payload.shipping_payment.fund_account_id,
-                        component="SHIPPING",
-                    )
-
             connection.execute(
-                """
-                UPDATE purchase_receipts
-                SET payment_reference_code = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
+                "UPDATE purchase_receipts SET payment_reference_code = ? WHERE id = ?",
                 (payment_reference, receipt_id),
             )
-
-        if payload.client_sync_id:
-            connection.execute(
-                "UPDATE purchase_receipts SET client_payload_hash=? WHERE id=?",
-                (purchase_hash(payload), receipt_id),
-            )
-        connection.commit()
+        # The connection context commits only after the response is built.
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)
@@ -927,7 +1055,7 @@ def update_purchase_receipt(
     payload: PurchaseReceiptInput,
 ) -> PurchaseReceiptOutput:
     payment_status = normalize_payment_status(payload.payment_status)
-    parse_datetime(payload.receipt_time)
+    receipt_time = local_receipt_time(payload.receipt_time)
 
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -954,6 +1082,14 @@ def update_purchase_receipt(
 
         supplier = ensure_supplier(connection, payload.supplier_id)
 
+        payments = active_payments(connection, existing) if existing_status == "PAID" else {}
+        ensure_receipt_days_open(
+            connection, receipt_id, "UPDATE", existing["receipt_time"], receipt_time,
+            *(row["transaction_time"] for row in payments.values()),
+            allow_closed_day=payload.allow_closed_day,
+            closed_day_reason=payload.closed_day_reason,
+        )
+
         if existing_status == "PAID":
             existing_items = select_receipt_items(connection, receipt_id)
             if len(existing_items) != len(payload.items):
@@ -968,7 +1104,6 @@ def update_purchase_receipt(
                     and int(old_item["unit_id"]) == new_item.unit_id
                     and abs(float(old_item["quantity"]) - new_item.quantity) < 1e-9
                     and int(old_item["unit_price"]) == new_item.unit_price
-                    and clean_text(old_item["note"]) == clean_text(new_item.note)
                 )
                 if not same_line:
                     raise HTTPException(
@@ -976,132 +1111,32 @@ def update_purchase_receipt(
                         detail="Không thể sửa hàng hóa, số lượng hoặc đơn giá trên phiếu đã thanh toán. Hãy dùng Hủy để nhập lại.",
                     )
 
+                if clean_text(old_item["note"]) != clean_text(new_item.note):
+                    connection.execute(
+                        "UPDATE purchase_receipt_items SET note = ? WHERE id = ?",
+                        (clean_text(new_item.note), old_item["id"]),
+                    )
+
             goods_total = int(existing["goods_total"])
             new_total_amount = goods_total + payload.shipping_fee
+            requested_amount = payload.actual_paid_amount
+            if requested_amount is None and payload.goods_paid_amount is None:
+                # Keep any rounding of the goods payment when only metadata or shipping changes.
+                if existing["actual_paid_amount"] is not None:
+                    paid_goods = existing["actual_paid_amount"] - existing["shipping_fee"]
+                    requested_amount = paid_goods + payload.shipping_fee
             new_actual_paid_amount = resolve_actual_paid_amount(
                 existing_status,
                 new_total_amount,
-                payload.actual_paid_amount,
+                requested_amount,
                 goods_paid_amount=payload.goods_paid_amount,
                 shipping_fee=payload.shipping_fee,
             )
-            goods_reference_code = (
-                str(existing["payment_reference_code"])
-                if existing["payment_reference_code"]
-                else None
+            payment_reference = apply_payments(
+                connection, receipt_id, existing["receipt_code"], supplier["name"], receipt_time,
+                payload, goods_total=goods_total, actual_paid_amount=new_actual_paid_amount,
+                previous=payments, previous_shipping_fee=existing["shipping_fee"],
             )
-            shipping_reference_code = existing["shipping_payment_reference_code"]
-            if new_total_amount > 0 and payload.payment is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="Phiếu đã thanh toán cần chọn quỹ/tài khoản tiền hàng.",
-                )
-
-            payments = connection.execute(
-                """
-                SELECT id, fund_account_id, amount
-                FROM fund_transactions
-                WHERE source_type = 'PURCHASE_RECEIPT'
-                  AND source_id = ?
-                  AND direction = 'OUT'
-                  AND is_void = 0
-                ORDER BY id
-                """,
-                (str(receipt_id),),
-            ).fetchall()
-            if not payments and existing["payment_reference_code"]:
-                legacy = connection.execute(
-                    """
-                    SELECT id, fund_account_id, amount
-                    FROM fund_transactions
-                    WHERE reference_code = ?
-                      AND direction = 'OUT'
-                      AND is_void = 0
-                    LIMIT 1
-                    """,
-                    (existing["payment_reference_code"],),
-                ).fetchone()
-                if legacy is not None:
-                    payments = [legacy]
-
-            old_paid_total = sum(int(payment["amount"]) for payment in payments)
-            old_expected_paid = (
-                int(existing["actual_paid_amount"])
-                if existing["actual_paid_amount"] is not None
-                else int(existing["total_amount"])
-            )
-            if old_paid_total != old_expected_paid:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Số tiền các phiếu chi không khớp phiếu nhập. Cần kiểm tra trước khi sửa.",
-                )
-
-            for payment in payments:
-                connection.execute(
-                    """
-                    UPDATE fund_accounts
-                    SET current_balance = current_balance + ?
-                    WHERE id = ?
-                    """,
-                    (payment["amount"], payment["fund_account_id"]),
-                )
-                connection.execute(
-                    "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
-                    (payment["id"],),
-                )
-
-            payment_reference: str | None = None
-            if new_actual_paid_amount is not None and new_actual_paid_amount > 0:
-                assert payload.payment is not None
-                goods_paid_amount, shipping_paid_amount = split_actual_payment_amounts(
-                    goods_total=goods_total,
-                    shipping_fee=payload.shipping_fee,
-                    actual_paid_amount=new_actual_paid_amount,
-                    has_separate_shipping_payment=(
-                        payload.shipping_fee > 0 and payload.shipping_payment is not None
-                    ),
-                )
-                if payload.shipping_fee > 0 and payload.shipping_payment is None:
-                    payment_reference = create_payment_transaction(
-                        connection,
-                        receipt_id=receipt_id,
-                        receipt_code=existing["receipt_code"],
-                        supplier_name=supplier["name"],
-                        amount=goods_paid_amount,
-                        transaction_time=payload.receipt_time,
-                        account_type=payload.payment.account_type,
-                        fund_account_id=payload.payment.fund_account_id,
-                        component=None,
-                        reference_code_override=goods_reference_code,
-                    )
-                else:
-                    if goods_paid_amount > 0:
-                        payment_reference = create_payment_transaction(
-                            connection,
-                            receipt_id=receipt_id,
-                            receipt_code=existing["receipt_code"],
-                            supplier_name=supplier["name"],
-                            amount=goods_paid_amount,
-                            transaction_time=payload.receipt_time,
-                            account_type=payload.payment.account_type,
-                            fund_account_id=payload.payment.fund_account_id,
-                            component="GOODS",
-                            reference_code_override=goods_reference_code,
-                        )
-                    if shipping_paid_amount > 0:
-                        assert payload.shipping_payment is not None
-                        create_payment_transaction(
-                            connection,
-                            receipt_id=receipt_id,
-                            receipt_code=existing["receipt_code"],
-                            supplier_name=supplier["name"],
-                            amount=shipping_paid_amount,
-                            transaction_time=payload.receipt_time,
-                            account_type=payload.shipping_payment.account_type,
-                            fund_account_id=payload.shipping_payment.fund_account_id,
-                            component="SHIPPING",
-                            reference_code_override=shipping_reference_code,
-                        )
 
             connection.execute(
                 """
@@ -1118,7 +1153,7 @@ def update_purchase_receipt(
                 """,
                 (
                     payload.supplier_id,
-                    payload.receipt_time,
+                    receipt_time,
                     clean_text(payload.description),
                     payload.shipping_fee,
                     new_total_amount,
@@ -1134,13 +1169,8 @@ def update_purchase_receipt(
                 WHERE source_type = 'PURCHASE_RECEIPT'
                   AND source_id = ?
                 """,
-                (payload.receipt_time, str(receipt_id)),
+                (receipt_time, str(receipt_id)),
             )
-            connection.commit()
-
-            row = select_receipt(connection, receipt_id)
-            assert row is not None
-            output = row_to_output(connection, row)
             backup_reason = "purchase-receipt-paid-metadata-updated"
             affected_item_ids: list[int] = []
         else:
@@ -1192,7 +1222,7 @@ def update_purchase_receipt(
                 """,
                 (
                     payload.supplier_id,
-                    payload.receipt_time,
+                    receipt_time,
                     clean_text(payload.description),
                     goods_total,
                     payload.shipping_fee,
@@ -1205,18 +1235,17 @@ def update_purchase_receipt(
                 connection,
                 receipt_id=receipt_id,
                 receipt_code=existing["receipt_code"],
-                receipt_time=payload.receipt_time,
+                receipt_time=receipt_time,
                 prepared_items=prepared_items,
             )
-            connection.commit()
-
-            row = select_receipt(connection, receipt_id)
-            assert row is not None
-            output = row_to_output(connection, row)
             backup_reason = "purchase-receipt-updated"
             affected_item_ids = list(
                 set(old_item_ids + [line.item_id for line in payload.items])
             )
+
+        row = select_receipt(connection, receipt_id)
+        assert row is not None
+        output = row_to_output(connection, row)
 
     if affected_item_ids:
         refresh_cost_alerts_for_items(affected_item_ids)
@@ -1231,6 +1260,8 @@ def update_purchase_receipt(
 )
 def void_purchase_receipt_for_reentry(
     receipt_id: int,
+    allow_closed_day: bool = False,
+    closed_day_reason: str | None = None,
 ) -> PurchaseReceiptOutput:
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -1253,60 +1284,17 @@ def void_purchase_receipt_for_reentry(
                 detail="Chỉ phiếu đã thanh toán mới dùng Hủy để nhập lại.",
             )
 
-        payments = connection.execute(
-            """
-            SELECT id, fund_account_id, amount
-            FROM fund_transactions
-            WHERE source_type = 'PURCHASE_RECEIPT'
-              AND source_id = ?
-              AND direction = 'OUT'
-              AND is_void = 0
-            ORDER BY id
-            """,
-            (str(receipt_id),),
-        ).fetchall()
-        if not payments and receipt["payment_reference_code"]:
-            legacy = connection.execute(
-                """
-                SELECT id, fund_account_id, amount
-                FROM fund_transactions
-                WHERE reference_code = ?
-                  AND direction = 'OUT'
-                  AND is_void = 0
-                LIMIT 1
-                """,
-                (receipt["payment_reference_code"],),
-            ).fetchone()
-            if legacy is not None:
-                payments = [legacy]
-
-        paid_total = sum(int(payment["amount"]) for payment in payments)
-        expected_paid_total = (
-            int(receipt["actual_paid_amount"])
-            if receipt["actual_paid_amount"] is not None
-            else int(receipt["total_amount"])
+        payments = active_payments(connection, receipt)
+        void_time = vietnam_now()
+        ensure_receipt_days_open(
+            connection, receipt_id, "VOID", receipt["receipt_time"], void_time,
+            *(row["transaction_time"] for row in payments.values()),
+            allow_closed_day=allow_closed_day,
+            closed_day_reason=closed_day_reason,
         )
-        if paid_total != expected_paid_total:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Số tiền các phiếu chi không khớp phiếu nhập. Cần kiểm tra trước khi hủy.",
-            )
+        for payment in payments.values():
+            reverse_payment(connection, payment)
 
-        for payment in payments:
-            connection.execute(
-                """
-                UPDATE fund_accounts
-                SET current_balance = current_balance + ?
-                WHERE id = ?
-                """,
-                (payment["amount"], payment["fund_account_id"]),
-            )
-            connection.execute(
-                "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
-                (payment["id"],),
-            )
-
-        void_time = datetime.now().isoformat(timespec="microseconds")
         receipt_items = select_receipt_items(connection, receipt_id)
         affected_item_ids = [int(item["item_id"]) for item in receipt_items]
         for item in receipt_items:
@@ -1344,7 +1332,6 @@ def void_purchase_receipt_for_reentry(
             """,
             (void_time, receipt_id),
         )
-        connection.commit()
 
         row = select_receipt(connection, receipt_id)
         assert row is not None

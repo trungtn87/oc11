@@ -1,7 +1,13 @@
+import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
 
 from fastapi.testclient import TestClient
 
+from backend.app.database import get_db_path
 from backend.app.main import app
 
 
@@ -300,7 +306,7 @@ def test_paid_receipt_can_edit_metadata_payment_account_and_shipping_without_cha
     assert payment[0] == new_account["id"]
     assert payment[1] == 220_000
     assert payment[2] == original_reference
-    assert payment[3] == "2026-10-05T09:30"
+    assert payment[3] == payload["receipt_time"]
 
 
 def test_paid_receipt_rejects_item_quantity_or_price_changes(tmp_path, monkeypatch):
@@ -825,3 +831,248 @@ def test_paid_receipt_uses_actual_paid_amount_for_rounded_payment(
         ("GOODS", 199_000, 1),
         ("SHIPPING", 20_000, 1),
     ]
+
+
+RECEIPTS = "/api/purchase-receipts"
+
+
+@pytest.fixture
+def purchase_doc():
+    with TestClient(app) as client:
+        supplier = create_supplier(client)
+        item, unit = create_item(client)
+        yield client, receipt_payload(supplier["id"], item["id"], unit["id"],
+                                      quantity=0.5, unit_price=10_001)
+
+
+def test_concurrent_purchases_without_sync_id_have_distinct_codes(purchase_doc):
+    client, doc = purchase_doc
+    account = create_cash_account(client)
+    doc.update(payment_status="PAID", payment={"account_type": "CASH", "fund_account_id": account["id"]})
+    start = Barrier(8)
+
+    def post(_):
+        start.wait(timeout=10)
+        response = client.post(RECEIPTS, json=doc)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(post, range(8)))
+    assert len({r["receipt_code"] for r in results}) == 8
+    assert all(r["receipt_code"].startswith("NK") for r in results)
+    assert len({r["payment_reference_code"] for r in results}) == 8
+    assert all(r["items"][0]["line_total"] == 5001 for r in results)
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == 1_000_000 - 8 * 5001
+
+
+def test_whitespace_sync_ids_and_vietnam_time(purchase_doc):
+    client, doc = purchase_doc
+    doc.update(client_sync_id="  \t", receipt_time="2026-10-04T18:20:00Z")
+    for _ in range(2):
+        response = client.post(RECEIPTS, json=doc)
+        assert response.status_code == 201
+        assert response.json()["receipt_time"] == "2026-10-05T01:20:00"
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT client_sync_id, client_payload_hash FROM purchase_receipts").fetchall() == [
+            (None, None), (None, None)
+        ]
+        assert db.execute("SELECT DISTINCT movement_time FROM inventory_movements").fetchall() == [
+            ("2026-10-05T01:20:00",)
+        ]
+
+
+def test_zero_total_and_combined_underpayment_rejected_on_create_and_edit(purchase_doc):
+    client, doc = purchase_doc
+    doc["items"][0]["unit_price"] = 0
+    doc["payment_status"] = "PAID"
+    created = client.post(RECEIPTS, json=doc)
+    assert created.status_code == 201
+    url = f"{RECEIPTS}/{created.json()['id']}"
+    account = {"account_type": "CASH", "fund_account_id": create_cash_account(client)["id"]}
+    for invalid in (
+        dict(doc, actual_paid_amount=1),
+        dict(doc, actual_paid_amount=9, shipping_fee=10, payment=account),
+        dict(doc, goods_paid_amount=2**63 - 1, shipping_fee=1, payment=account),
+    ):
+        assert client.post(RECEIPTS, json=invalid).status_code == 422
+        assert client.put(url, json=invalid).status_code == 422
+    assert client.get(url).json()["total_amount"] == 0
+    assert len(client.get(RECEIPTS).json()) == 1
+
+
+def test_purchase_bounds_return_serializable_validation_errors(purchase_doc):
+    client, doc = purchase_doc
+    for field in ("quantity", "shipping_fee", "actual_paid_amount", "goods_paid_amount", "unit_price"):
+        for value in (float("nan"), float("inf"), -float("inf"), 1e300 if field == "quantity" else 2**63):
+            if field in {"quantity", "unit_price"}:
+                body = dict(doc, items=[dict(doc["items"][0], **{field: value})])
+            else:
+                body = dict(doc, **{field: value})
+            result = client.post(RECEIPTS, content=json.dumps(body), headers={"Content-Type": "application/json"})
+            assert result.status_code == 422, (field, value, result.text)
+            if field != "quantity":
+                assert result.json()["detail"][0]["loc"][-1] == field
+
+
+def test_reference_sequence_and_legacy_collision_protection(purchase_doc):
+    client, doc = purchase_doc
+    account = create_cash_account(client)
+    doc.update(payment_status="PAID", payment={"account_type": "CASH", "fund_account_id": account["id"]})
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("UPDATE fund_transactions SET reference_code='PC-20261005-010'")
+    receipt = client.post(RECEIPTS, json=doc).json()
+    assert receipt["payment_reference_code"] == "PC-20261005-011"
+    url = f"{RECEIPTS}/{receipt['id']}"
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("UPDATE fund_transactions SET source_type='SALE', source_id=NULL WHERE direction='OUT'")
+    assert client.get(url).json()["payment_fund_account_id"] is None
+    assert client.put(url, json=dict(doc, shipping_fee=10)).status_code == 409
+    assert client.post(url + "/void-for-reentry").status_code == 409
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT is_void FROM fund_transactions WHERE direction='OUT'").fetchone() == (0,)
+        db.execute("UPDATE fund_transactions SET source_type=NULL WHERE direction='OUT'")
+    assert client.post(url + "/void-for-reentry").status_code == 200
+    assert client.get("/api/fund-accounts").json()[0]["current_balance"] == 1_000_000
+
+
+def close_purchase_days(*days):
+    with sqlite3.connect(get_db_path()) as db:
+        db.executemany(
+            """INSERT INTO daily_reconciliations (business_day, recorded_at, snapshot, counts, note)
+               VALUES (?, CURRENT_TIMESTAMP, '{}', '{}', '')""",
+            [(day,) for day in days],
+        )
+
+
+def test_closed_purchase_days_require_atomic_audited_overrides(purchase_doc):
+    client, doc = purchase_doc
+    account = create_cash_account(client)
+    doc.update(payment_status="PAID", payment={"account_type": "CASH", "fund_account_id": account["id"]},
+               receipt_time="2026-10-04T19:00Z", client_sync_id="  purchase-123  ")
+    old, new = "2026-10-05", "2026-10-06"
+    close_purchase_days(old, new)
+    blocked = client.post(RECEIPTS, json=doc)
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["day"] == old
+    assert client.post(RECEIPTS, json=dict(doc, allow_closed_day=True)).status_code == 422
+    override = dict(allow_closed_day=True, closed_day_reason="  Sửa phiếu  ")
+    created = client.post(RECEIPTS, json={**doc, **override})
+    assert created.status_code == 201
+    key = str(created.json()["id"])
+    replay = client.post(RECEIPTS, json=dict(doc, client_sync_id="purchase-123"))
+    assert replay.json()["id"] == created.json()["id"]
+    url = f"{RECEIPTS}/{key}"
+    moved = dict(doc, receipt_time="2026-10-05T17:30Z")
+    assert client.put(url, json=moved).json()["detail"]["day"] == old
+    failed = client.put(url, json=dict(moved, **override, actual_paid_amount=1_000_001))
+    assert failed.status_code == 409
+    assert client.get("/api/fund-accounts").json()[0]["current_balance"] == 1_000_000 - 5001
+    updated = client.put(url, json={**moved, **override})
+    assert updated.json()["receipt_time"] == "2026-10-06T00:30:00"
+    assert client.post(url + "/void-for-reentry").json()["detail"]["day"] == new
+    assert client.post(url + "/void-for-reentry", params=override).status_code == 200
+    with sqlite3.connect(get_db_path()) as db:
+        audit = db.execute(
+            "SELECT entity_type, business_day, entity_id, reason FROM closed_day_overrides ORDER BY id"
+        ).fetchall()
+        assert audit == [
+            ("PURCHASE_RECEIPT_CREATE", old, key, "Sửa phiếu"),
+            ("PURCHASE_RECEIPT_UPDATE", old, key, "Sửa phiếu"),
+            ("PURCHASE_RECEIPT_UPDATE", new, key, "Sửa phiếu"),
+            ("PURCHASE_RECEIPT_VOID", new, key, "Sửa phiếu"),
+            ("PURCHASE_RECEIPT_VOID", old, key, "Sửa phiếu"),
+        ]
+
+
+def test_combined_payment_survives_manager_prefilling_shipping_fund(purchase_doc):
+    client, doc = purchase_doc
+    account = {"account_type": "CASH", "fund_account_id": create_cash_account(client)["id"]}
+    doc.update(payment_status="PAID", payment=account, shipping_fee=1000)
+    receipt = client.post(RECEIPTS, json=doc).json()
+    query = "SELECT * FROM fund_transactions WHERE direction='OUT'"
+    with sqlite3.connect(get_db_path()) as db:
+        original, = db.execute(query).fetchall()
+    edit = dict(doc, description="Đã kiểm", goods_paid_amount=5001, shipping_payment=account)
+    updated = client.put(f"{RECEIPTS}/{receipt['id']}", json=edit)
+    assert updated.status_code == 200
+    assert updated.json()["payment_reference_code"] == receipt["payment_reference_code"]
+    assert updated.json()["shipping_payment_reference_code"] is None
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute(query).fetchall() == [original]
+
+
+def test_description_edit_without_amount_preserves_rounded_payment(purchase_doc):
+    client, doc = purchase_doc
+    account = {"account_type": "CASH", "fund_account_id": create_cash_account(client)["id"]}
+    doc.update(payment_status="PAID", payment=account, actual_paid_amount=5000)
+    receipt = client.post(RECEIPTS, json=doc).json()
+    assert receipt["total_amount"] == 5001
+    url = f"{RECEIPTS}/{receipt['id']}"
+    doc.pop("actual_paid_amount")
+    response = client.put(url, json=dict(doc, description="Đã kiểm"))
+    assert response.status_code == 200
+    assert response.json()["actual_paid_amount"] == 5000
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT amount, is_void FROM fund_transactions WHERE direction='OUT'").fetchall() == [
+            (5000, 0)
+        ]
+    # Changing only shipping leaves the paid goods amount intact.
+    assert client.put(url, json=dict(doc, shipping_fee=100)).json()["actual_paid_amount"] == 5100
+    # An explicit new payment still takes effect.
+    assert client.put(url, json=dict(doc, goods_paid_amount=5001)).json()["actual_paid_amount"] == 5001
+
+
+def test_legacy_goods_with_new_shipping_can_still_be_voided(purchase_doc):
+    client, doc = purchase_doc
+    account = {"account_type": "CASH", "fund_account_id": create_cash_account(client)["id"]}
+    doc.update(payment_status="PAID", payment=account)
+    receipt = client.post(RECEIPTS, json=doc).json()
+    url = f"{RECEIPTS}/{receipt['id']}"
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("""UPDATE fund_transactions SET source_id=NULL, source_type=NULL, source_component=NULL
+                      WHERE direction='OUT'""")
+    updated = client.put(url, json=dict(doc, shipping_fee=1000, shipping_payment=account))
+    assert updated.status_code == 200
+    assert updated.json()["payment_reference_code"] == receipt["payment_reference_code"]
+    assert updated.json()["shipping_payment_reference_code"]
+    response = client.post(url + "/void-for-reentry")
+    assert response.status_code == 200, response.text
+    assert client.get("/api/fund-accounts").json()[0]["current_balance"] == 1_000_000
+
+
+@pytest.mark.parametrize("prior_fee", [0, 1000])
+def test_split_shipping_inherits_date_only_if_previously_paid(purchase_doc, prior_fee):
+    client, doc = purchase_doc
+    cash = create_cash_account(client)
+    other = create_funded_cash_account(client, name="Quỹ phụ")
+    doc.update(payment_status="PAID", shipping_fee=prior_fee,
+               payment={"account_type": "CASH", "fund_account_id": cash["id"]})
+    receipt = client.post(RECEIPTS, json=doc).json()
+    moved = "2026-10-10T10:00"
+    edit = dict(doc, receipt_time=moved, shipping_fee=1000,
+                shipping_payment={"account_type": "CASH", "fund_account_id": other["id"]})
+    response = client.put(f"{RECEIPTS}/{receipt['id']}", json=edit)
+    assert response.status_code == 200
+    with sqlite3.connect(get_db_path()) as db:
+        times = dict(db.execute("""SELECT source_component, transaction_time FROM fund_transactions
+                                  WHERE direction='OUT' AND is_void=0"""))
+    assert times == {"GOODS": doc["receipt_time"], "SHIPPING": doc["receipt_time"] if prior_fee else moved}
+
+
+def test_response_failure_rolls_back_receipt_and_debit(purchase_doc, monkeypatch):
+    client, doc = purchase_doc
+    account = create_cash_account(client)
+    doc.update(payment_status="PAID", payment={"account_type": "CASH", "fund_account_id": account["id"]})
+
+    def fail_output(connection, row):
+        raise RuntimeError("receipt output failed")
+
+    monkeypatch.setattr("backend.app.purchase_receipts.row_to_output", fail_output)
+    with pytest.raises(RuntimeError, match="receipt output failed"):
+        client.post(RECEIPTS, json=doc)
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT count(*) FROM purchase_receipts").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM inventory_movements").fetchone()[0] == 0
+        assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == 1_000_000

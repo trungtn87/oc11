@@ -1,22 +1,20 @@
 """Data operations for the isolated, authenticated Android listener."""
 import hashlib
 import json
-from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
+from .business_time import vietnam_now
 from .database import connect
-from .fund_accounts import read_fund_accounts
 from .inventory import read_inventory_stock
 from .item_groups import read_item_groups
 from .items import read_items
 from .purchase_defaults import read_item_purchase_defaults
 from .purchase_receipts import PurchaseReceiptInput, create_purchase_receipt, purchase_hash
 from .stocktake import StocktakeBatchInput, create_stocktake_batch, fingerprint
-from .suppliers import read_suppliers
 
 router = APIRouter(prefix="/api/sync")
 
@@ -25,14 +23,24 @@ router = APIRouter(prefix="/api/sync")
 def snapshot(request: Request):
     with connect() as db:
         db.execute("BEGIN")
-        now = datetime.now().isoformat(timespec="microseconds")
+        now = vietnam_now()
         data = {
             "items": read_items(db),
             "item_groups": read_item_groups(db),
             "inventory": read_inventory_stock(db, None, None, now, "ALL"),
             "purchase_defaults": read_item_purchase_defaults(db, now),
-            "fund_accounts": read_fund_accounts(db, None),
-            "suppliers": read_suppliers(db),
+            "fund_accounts": [
+                dict(row, is_active=bool(row["is_active"]), is_default=bool(row["is_default"]))
+                for row in db.execute("""
+                    SELECT id, name, type, is_active, is_default FROM fund_accounts
+                    ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE, id
+                """)
+            ],
+            "suppliers": [
+                dict(row) for row in db.execute(
+                    "SELECT id, name, phone FROM suppliers ORDER BY name COLLATE NOCASE, id"
+                )
+            ],
         }
     body = json.dumps(jsonable_encoder(data), sort_keys=True, ensure_ascii=False,
                       separators=(",", ":"), allow_nan=False).encode()

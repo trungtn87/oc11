@@ -135,6 +135,7 @@ def create_stocktake_batch(payload: StocktakeBatchInput) -> StocktakeBatchOutput
                     status_code=status.HTTP_409_CONFLICT,
                     detail={
                         "code": "SYNC_ID_REUSED",
+                        "server_code": existing["adjustment_code"],
                         "message": "Mã đồng bộ đã dùng cho một phiếu khác.",
                     },
                 )
@@ -157,7 +158,7 @@ def create_stocktake_batch(payload: StocktakeBatchInput) -> StocktakeBatchOutput
                     detail=f"Không tìm thấy mặt hàng #{row.item_id}.",
                 )
             quantity = current_quantity(connection, row.item_id, as_of=recorded_at)
-            revision = current_revision(connection, row.item_id)
+            revision = current_revision(connection, row.item_id, as_of=recorded_at)
             if (
                 not item["is_stock_tracked"]
                 or revision != row.expected_revision
