@@ -30,6 +30,10 @@
   gap: 12px;
 }
 
+.tl-metrics.is-compact {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .tl-metric {
   background: #fff;
   border: 1px solid #e5e7eb;
@@ -225,7 +229,8 @@
 }
 
 @media (max-width: 960px) {
-  .tl-metrics {
+  .tl-metrics,
+  .tl-metrics.is-compact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .tl-sheet {
@@ -234,7 +239,8 @@
 }
 
 @media (max-width: 560px) {
-  .tl-metrics {
+  .tl-metrics,
+  .tl-metrics.is-compact {
     grid-template-columns: 1fr;
   }
 }

@@ -115,6 +115,7 @@ def _read_header_settings() -> dict:
         "owner_name": str(s.get("tax_ledger_owner_name") or "").strip(),
         "annual_threshold": threshold,
         "default_grouping": grouping,
+        "show_order_selection": bool(s.get("tax_ledger_show_order_selection", True)),
     }
 
 
@@ -329,6 +330,7 @@ class TaxLedgerSettingsInput(BaseModel):
     owner_name: str = Field(default="", max_length=120)
     annual_threshold: int = Field(default=DEFAULT_THRESHOLD, gt=0, le=100_000_000_000)
     default_grouping: GroupingMode = "DAILY"
+    show_order_selection: bool = True
 
 
 class OrderDecisionInput(BaseModel):
@@ -370,6 +372,7 @@ def save_settings(payload: TaxLedgerSettingsInput) -> dict:
         s["tax_ledger_owner_name"] = payload.owner_name.strip()
         s["tax_ledger_annual_threshold"] = int(payload.annual_threshold)
         s["tax_ledger_grouping"] = payload.default_grouping
+        s["tax_ledger_show_order_selection"] = bool(payload.show_order_selection)
 
     update_settings(mutate)
     return _read_header_settings()

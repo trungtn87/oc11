@@ -31,7 +31,7 @@ Vào **Báo cáo → Sổ S1a-HKD** để lập **Sổ doanh thu bán hàng hóa
 - Chỉ đọc các đơn `PAID` từ POS; **không sửa** `sales_orders`, không làm lệch **Chốt ngày**, **Sổ quỹ**, **Tồn kho** hay báo cáo doanh thu nội bộ.
 - Tab **Chọn lọc đơn**: Mặc định mọi đơn `PAID` vào sổ (`INCLUDE`). Dùng ô tìm kiếm (hỗ trợ tìm không dấu theo mã đơn, khách hàng, ghi chú hoặc **tên món bán kèm**) để lọc và bật/tắt hoặc chọn nhiều đơn bấm **Loại khỏi sổ** kèm lý do.
 - Tab **Sổ S1a-HKD**: Hỗ trợ **Gộp theo ngày** hoặc **Chi tiết theo đơn**, nhấn vào một ngày để chuyển nhanh sang danh sách đơn ngày đó. Nút **In S1a-HKD** in sạch khổ A4 dọc; **Xuất CSV** có cả bản S1a-HKD (`A, B, 1`) và bảng đối chiếu từng đơn.
-- Tab **Cài đặt & Lịch sử chốt**: Nhập tên hộ kinh doanh, mã số thuế, địa điểm kinh doanh, người đại diện và ngưỡng doanh thu năm theo dõi (mặc định 1.000.000.000 đ). Bấm **Chốt sổ** để lưu bản chụp cố định phục vụ lưu trữ tối thiểu 5 năm.
+- Tab **Cài đặt & Lịch sử chốt**: Nhập tên hộ kinh doanh, mã số thuế, địa điểm kinh doanh, người đại diện, ngưỡng doanh thu năm theo dõi (mặc định 1.000.000.000 đ) và bật/tắt hiển thị phần **Chọn lọc đơn**. Bấm **Chốt sổ** để lưu bản chụp cố định phục vụ lưu trữ tối thiểu 5 năm.
 
 ## Kiểm thử
 

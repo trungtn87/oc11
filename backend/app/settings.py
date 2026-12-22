@@ -47,6 +47,7 @@ def default_settings() -> dict:
         "tax_ledger_owner_name": "",
         "tax_ledger_annual_threshold": 1_000_000_000,
         "tax_ledger_grouping": "DAILY",
+        "tax_ledger_show_order_selection": True,
     }
 
 

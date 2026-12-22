@@ -75,6 +75,7 @@ def test_settings_roundtrip_and_validation():
     assert defaults.status_code == 200
     assert defaults.json()["annual_threshold"] == 1_000_000_000
     assert defaults.json()["default_grouping"] == "DAILY"
+    assert defaults.json()["show_order_selection"] is True
 
     bad = client.put(
         f"{BASE}/settings",
@@ -98,12 +99,17 @@ def test_settings_roundtrip_and_validation():
             "owner_name": "Nguyễn Văn A",
             "annual_threshold": 1_000_000_000,
             "default_grouping": "ORDER",
+            "show_order_selection": False,
         },
     )
     assert saved.status_code == 200
     body = saved.json()
     assert body["tax_code"] == "0312345678-001"
     assert body["default_grouping"] == "ORDER"
+    assert body["show_order_selection"] is False
+
+    # Re-read confirms persistence.
+    assert client.get(f"{BASE}/settings").json()["show_order_selection"] is False
 
 
 def test_summary_order_selection_and_internal_reports_unchanged():
