@@ -1526,5 +1526,41 @@ def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ledger_order_decisions (
+                sales_order_id INTEGER PRIMARY KEY
+                    REFERENCES sales_orders(id) ON DELETE CASCADE,
+                decision TEXT NOT NULL DEFAULT 'INCLUDE'
+                    CHECK (decision IN ('INCLUDE', 'EXCLUDE')),
+                reason TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ledger_order_decisions_decision "
+            "ON ledger_order_decisions (decision)"
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS tax_ledger_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_code TEXT NOT NULL DEFAULT 'S1a-HKD',
+                period_start TEXT NOT NULL,
+                period_end TEXT NOT NULL,
+                grouping_mode TEXT NOT NULL CHECK (grouping_mode IN ('DAILY', 'ORDER')),
+                recorded_at TEXT NOT NULL,
+                pos_revenue INTEGER NOT NULL,
+                excluded_revenue INTEGER NOT NULL,
+                ledger_revenue INTEGER NOT NULL,
+                included_orders INTEGER NOT NULL,
+                excluded_orders INTEGER NOT NULL,
+                header_info TEXT NOT NULL,
+                rows_snapshot TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tax_ledger_snapshots_period "
+            "ON tax_ledger_snapshots (period_start, period_end, id)"
+        )
 
         connection.commit()

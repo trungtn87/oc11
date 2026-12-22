@@ -25,6 +25,7 @@ export const pageTitles = {
   "report-purchases": "Báo cáo nhập hàng",
   "report-cash": "Báo cáo thu chi",
   "report-profit": "Báo cáo lợi nhuận",
+  "report-tax-ledger": "Sổ kế toán (S1a-HKD)",
   "employee-list": "Danh sách nhân viên",
   "employee-attendance": "Chấm công",
   "employee-payroll": "Bảng lương",

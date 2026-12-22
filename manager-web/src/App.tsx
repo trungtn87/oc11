@@ -29,6 +29,7 @@ import { useToday } from "./dashboardData";
 import "./Manager.css";
 
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
+const TaxLedgerPage = lazy(() => import("./reports/TaxLedgerPage"));
 const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
 const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
 const PurchaseOrdersPage = lazy(() => import("./PurchaseOrdersPage"));
@@ -121,7 +122,8 @@ const menuItems: NonNullable<MenuProps["items"]> = [
       pageItem("report-stock", <FileTextOutlined />, "Tồn kho"),
       pageItem("report-purchases", <FileTextOutlined />, "Nhập hàng"),
       pageItem("report-cash", <FileTextOutlined />, "Thu chi"),
-      pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận")
+      pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận"),
+      pageItem("report-tax-ledger", <BookOutlined />, "Sổ S1a-HKD")
     ]
   },
   {
@@ -179,6 +181,10 @@ function App() {
     menuSection && "label" in menuSection ? menuSection.label : null;
 
   const renderPage = () => {
+    if (page === "report-tax-ledger") {
+      return <TaxLedgerPage today={todayKey} />;
+    }
+
     if (page === "report-revenue" || page === "report-purchases" ||
         page === "report-stock" || page === "report-cash" ||
         page === "report-profit" || page === "report-closing") {

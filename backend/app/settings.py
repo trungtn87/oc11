@@ -41,6 +41,12 @@ def default_settings() -> dict:
         "backup_folder": str(default_backup_folder()),
         "google_drive_configured": False,
         "kitchen_printer_name": "",
+        "tax_ledger_business_name": "HỘ KINH DOANH ỐC 11",
+        "tax_ledger_tax_code": "",
+        "tax_ledger_address": "",
+        "tax_ledger_owner_name": "",
+        "tax_ledger_annual_threshold": 1_000_000_000,
+        "tax_ledger_grouping": "DAILY",
     }
 
 
