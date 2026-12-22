@@ -133,8 +133,49 @@
   grid-template-columns: minmax(0, 1fr) clamp(356px, 30vw, 458px);
   gap: clamp(16px, 1.65vw, 26px);
 }
+.pos-floor.map main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: none;
+  padding: 0 14px 12px;
+}
+.pos-floor.map .head {
+  height: auto;
+  padding: 6px 2px;
+  gap: 18px;
+}
+.pos-floor.map h1 {
+  font-size: 22px;
+}
+.pos-floor.map .checkline {
+  flex: 1;
+  padding: 0;
+}
+.pos-floor.map .checkline > span {
+  margin-right: auto;
+}
 .pos-floor.map .layout {
-  grid-template-columns: 1fr;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.pos-floor.map .board {
+  flex: 1;
+  overflow: hidden;
+}
+.pos-floor .floor-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.pos-floor.map .floor-grid {
+  overflow: auto;
+}
+.pos-floor.map .legend {
+  padding: 8px 16px;
 }
 .pos-floor .panel {
   background: #fff;
@@ -179,40 +220,69 @@
   color: #61788b;
 }
 .pos-floor .area {
-  margin: 0 var(--pad);
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: thin;
   border-bottom: 1px solid var(--line);
-  gap: clamp(15px, 2.2vw, 44px);
 }
 .pos-floor .area button {
-  position: relative;
-  gap: 8px;
-  min-height: 54px;
+  flex: none;
+  gap: 6px;
+  padding: 0 14px;
   color: var(--muted);
+  border-right: 1px solid var(--line);
   white-space: nowrap;
 }
-.pos-floor .area button span {
-  background: #eff3f7;
-  padding: 2px 7px;
-  font-size: 13px;
-  border-radius: 6px;
-  font-weight: 500;
+.pos-floor .area button:focus-visible {
+  outline-offset: -3px;
 }
-.pos-floor .area button[aria-pressed="true"],
-.pos-floor .area button:hover {
+.pos-floor .area-count {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.pos-floor .area button[aria-pressed="false"]:hover:enabled {
+  background: #f0f7fc;
   color: var(--deep);
 }
-.pos-floor .area button[aria-pressed="true"]:after {
-  content: "";
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  right: 0;
-  height: 3px;
-  border-radius: 3px;
-  background: var(--blue);
+.pos-floor .area button[aria-pressed="true"] {
+  background: #dcefff;
+  color: var(--navy);
+  font-weight: 700;
 }
-.pos-floor .area button[aria-pressed="true"] span {
-  background: #def1ff;
+@media (min-width: 881px) {
+  .pos-floor.map .board {
+    flex-direction: row;
+  }
+  .pos-floor.map .area {
+    flex-direction: column;
+    flex-basis: 190px;
+    align-items: stretch;
+    overflow: hidden auto;
+    border-right: 1px solid var(--line);
+    border-bottom: none;
+  }
+  .pos-floor.map .area button {
+    justify-content: flex-start;
+    min-height: 52px;
+    padding: 8px 14px;
+    text-align: left;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .pos-floor.map .area button::before {
+    content: "";
+    flex: 0 0 9px;
+    height: 9px;
+    margin-right: 3px;
+    border-radius: 2px;
+  }
+  .pos-floor.map .area button[aria-pressed="true"]::before {
+    background: var(--blue);
+  }
+  .pos-floor.map .area button span:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 .pos-floor .checkline {
   padding: 12px var(--pad) 0;
@@ -262,7 +332,6 @@
 }
 .pos-floor.map .grid {
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  min-height: 52vh;
 }
 .pos-floor .free {
   --face: #e8f6ff;
@@ -573,7 +642,7 @@
   display: block;
 }
 @media (min-width: 1100px) and (min-height: 820px) {
-  .pos-floor .layout {
+  .pos-floor:not(.map) .layout {
     min-height: min(80vh, 860px);
   }
 }
@@ -586,14 +655,6 @@
   }
   .pos-floor .legend {
     gap: 12px;
-  }
-  .pos-floor .area {
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .pos-floor .area button {
-    gap: 5px;
-    font-size: 14px;
   }
   .pos-floor .desk small,
   .pos-floor .legend span {
@@ -655,9 +716,6 @@
   .pos-floor .legend {
     padding-block: 14px;
   }
-  .pos-floor .area button {
-    min-height: 46px;
-  }
 }
 @media (max-width: 970px) and (min-height: 866px) {
   .pos-floor .grid,
@@ -668,12 +726,6 @@
 @media (min-width: 881px) and (max-width: 970px) and (max-height: 865px) {
   .pos-floor .grid {
     gap: 23px 10px;
-  }
-  .pos-floor .area button {
-    font-size: 13px;
-  }
-  .pos-floor .area button span {
-    font-size: 12px;
   }
   .pos-floor .desk small {
     font-size: 12px;
@@ -694,6 +746,23 @@
   }
 }
 @media (max-width: 880px) {
+  .pos-floor.map main {
+    padding: 0 8px 8px;
+  }
+  .pos-floor.map .head {
+    flex-wrap: wrap;
+    gap: 0 10px;
+    padding: 4px 2px;
+  }
+  .pos-floor.map .checkline {
+    order: 1;
+    flex-basis: 100%;
+    gap: 6px;
+  }
+  .pos-floor .area button {
+    padding: 0 12px;
+    font-size: 14px;
+  }
   .pos-floor .layout {
     grid-template-columns: 1fr;
   }
@@ -779,19 +848,6 @@
     gap: 6px;
     font-size: 14px;
   }
-  .pos-floor .area {
-    margin: 0 12px;
-  }
-  .pos-floor .area button {
-    font-size: 13px;
-    flex-direction: column;
-    gap: 2px;
-    height: 62px;
-  }
-  .pos-floor .area button span {
-    font-size: 12px;
-    padding: 1px 6px;
-  }
   .pos-floor .checkline {
     padding: 5px 12px 0;
     font-size: 13px;
@@ -850,19 +906,15 @@
   }
 }
 @media (max-width: 370px) {
-  .pos-floor .grid,
-  .pos-floor.map .grid {
+  .pos-floor .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .pos-floor .history {
+  .pos-floor:not(.map) .history {
     font-size: 0;
     gap: 0;
   }
   .pos-floor .line {
     font-size: 14px;
-  }
-  .pos-floor .area button {
-    font-size: 12px;
   }
   .pos-floor .tools h2 {
     font-size: 15px;
@@ -931,14 +983,6 @@
   display: inline-flex;
   flex: none;
 }
-.pos-floor .area {
-  overflow-x: auto;
-  scrollbar-width: thin;
-  flex: none;
-}
-.pos-floor .area button {
-  flex: none;
-}
 .pos-floor .floor-grid {
   display: flex;
   flex-direction: column;
@@ -959,7 +1003,6 @@
   color: var(--deep);
   font-size: 14px;
   font-weight: 500;
-  margin-left: auto;
   margin-right: 10px;
 }
 .pos-floor .location svg {
@@ -968,17 +1011,21 @@
 .pos-floor .floor-scroll {
   overflow: auto;
   flex: 1;
+  padding: 14px;
 }
 .pos-floor .physical {
   position: relative;
-  min-width: 840px;
-  min-height: 660px;
+  height: 100%;
+  min-width: 288px;
+  min-height: 288px;
 }
 .pos-floor .physical .desk {
   position: absolute;
   width: 15%;
-  height: 85px;
-  min-height: 85px;
+  height: clamp(46px, 14%, 85px);
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
 }
 .pos-floor .physical .desk b {
   max-width: 100%;
@@ -1085,6 +1132,20 @@
   }
 }
 @media (max-width: 640px) {
+  .pos-floor .floor-scroll {
+    padding-inline: 6px;
+  }
+  .pos-floor .physical .desk {
+    width: 16%;
+    padding: 2px;
+  }
+  .pos-floor .physical .desk b {
+    font-size: clamp(13px, 3.6vw, 16px);
+  }
+  .pos-floor .physical .desk small {
+    font-size: 11px;
+    line-height: 1.2;
+  }
   .pos-floor .long,
   .pos-map-mode .pos-topbar .pos-home {
     display: none;
@@ -1093,7 +1154,7 @@
     padding: 0 10px;
   }
   .pos-floor .location {
-    margin: 0;
+    margin-right: 0;
     font-size: 13px;
     gap: 4px;
   }
@@ -1120,11 +1181,18 @@
     padding: 0 4px;
     gap: 2px;
   }
-  .pos-floor .area button {
-    padding: 0 4px;
+}
+@media (max-width: 640px) and (max-height: 670px) {
+  .pos-floor.map .grid {
+    padding: 8px;
+    gap: 12px 8px;
+  }
+  .pos-floor.map .grid .desk {
+    min-height: 64px;
   }
 }
 @media (max-width: 380px) {
+  .pos-floor .physical .desk small svg,
   .pos-map-mode .pos-primary-nav .anticon {
     display: none;
   }

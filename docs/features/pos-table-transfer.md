@@ -1,8 +1,8 @@
 # Sơ đồ và chuyển bàn trên OC11 POS
 
-Mở **Sơ đồ** để chọn khu vực. Số bên cạnh tên khu vực cho biết số bàn trống trên tổng số bàn. Bàn xanh nhạt còn trống. Bàn xám đang phục vụ và hiển thị số tiền của đơn. Chạm bàn trống để tạo order như trước.
+Mở **Sơ đồ** và chọn khu vực ở cột bên trái. Trên màn hình hẹp, vuốt thanh khu vực theo chiều ngang. Số bên cạnh tên khu vực cho biết số bàn trống trên tổng số bàn. Bàn xanh nhạt còn trống. Bàn xám đang phục vụ và hiển thị số tiền của đơn. Chạm bàn trống để tạo order như trước.
 
-- **Theo vị trí** hiển thị tọa độ bàn từ Web quản lý. Khu vực đã sắp xếp thủ công ưu tiên chế độ này. Dùng **Dạng lưới** nếu các bàn bị chồng lên nhau. Tìm kiếm, lọc và chuyển bàn dùng dạng lưới.
+- **Theo vị trí** hiển thị tọa độ bàn từ Web quản lý. Khu vực đã sắp xếp thủ công ưu tiên chế độ này. Dùng **Dạng lưới** nếu các bàn bị chồng lên nhau. Bật **Chỉ bàn trống** hoặc chuyển bàn sẽ hiển thị dạng lưới. Ô tìm bàn chỉ có ở bước chọn bàn mới khi chuyển bàn.
 - Trong **Web quản lý → Cài đặt → Khu vực và bàn**, chạm số chỗ trên bàn để đặt sức chứa. Trong màn hình nhập món, điền **Khách** nếu biết số người. Số 0 nghĩa là chưa khai báo.
 
 ## Chuyển toàn bộ đơn
