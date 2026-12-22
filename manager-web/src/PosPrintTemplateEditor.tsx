@@ -54,6 +54,7 @@ export default function PosPrintTemplateEditor({ open }: { open: boolean }) {
   const [testing, setTesting] = useState(false);
   const [dirty, setDirty] = useState<PosPrintTemplateKind[]>([]);
   const [messageApi, contextHolder] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
   const template = templates?.[selected];
 
   useEffect(() => {
@@ -80,13 +81,18 @@ export default function PosPrintTemplateEditor({ open }: { open: boolean }) {
     if (!open || !template) return;
     let canceled = false;
     setPreviewLoading(true);
-    previewPosPrintTemplate(selected, template)
-      .then((result) => { if (!canceled) setPreview(result.text); })
-      .catch((error) => {
-        if (!canceled) messageApi.error(error instanceof Error ? error.message : "Không xem trước được.");
-      })
-      .finally(() => { if (!canceled) setPreviewLoading(false); });
-    return () => { canceled = true; };
+    const timer = window.setTimeout(() => {
+      previewPosPrintTemplate(selected, template)
+        .then((result) => { if (!canceled) setPreview(result.text); })
+        .catch((error) => {
+          if (!canceled) messageApi.error(error instanceof Error ? error.message : "Không xem trước được.");
+        })
+        .finally(() => { if (!canceled) setPreviewLoading(false); });
+    }, 250);
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+    };
   }, [open, selected, template, messageApi]);
 
   function edit<K extends keyof PosPrintTemplate>(field: K, value: PosPrintTemplate[K]) {
@@ -113,16 +119,20 @@ export default function PosPrintTemplateEditor({ open }: { open: boolean }) {
   }
 
   function reset() {
-    Modal.confirm({
+    modal.confirm({
       title: "Khôi phục mẫu mặc định?",
       content: "Chỉ mẫu " + names[selected] + " được đặt lại. Các mẫu khác giữ nguyên.",
       okText: "Khôi phục",
       cancelText: "Không",
       onOk: async () => {
-        const result = await resetPosPrintTemplate(selected);
-        setTemplates((old) => old ? { ...old, [selected]: result } : old);
-        setDirty((old) => old.filter((kind) => kind !== selected));
-        messageApi.success("Đã khôi phục mẫu mặc định.");
+        try {
+          const result = await resetPosPrintTemplate(selected);
+          setTemplates((old) => old ? { ...old, [selected]: result } : old);
+          setDirty((old) => old.filter((kind) => kind !== selected));
+          messageApi.success("Đã khôi phục mẫu mặc định.");
+        } catch (error) {
+          messageApi.error(error instanceof Error ? error.message : "Không khôi phục được mẫu in.");
+        }
       }
     });
   }
@@ -166,6 +176,7 @@ export default function PosPrintTemplateEditor({ open }: { open: boolean }) {
   return (
     <div className="pos-print-template-editor">
       {contextHolder}
+      {modalContext}
       <Segmented block value={selected}
         onChange={(value) => setSelected(value as PosPrintTemplateKind)}
         options={(Object.keys(names) as PosPrintTemplateKind[]).map((value) => ({

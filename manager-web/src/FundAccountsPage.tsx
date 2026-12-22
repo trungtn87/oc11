@@ -254,6 +254,7 @@ export function CashFundsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         width={600}
         title={modalTitle}
@@ -611,6 +612,7 @@ export function BankAccountsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         title={editing ? "Sửa tài khoản ngân hàng" : "Thêm tài khoản ngân hàng"}
         okText="Lưu"

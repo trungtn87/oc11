@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLatestRequest } from "./useLatestRequest";
 import {
   Alert,
   Button,
@@ -82,15 +83,22 @@ export default function ConsumptionPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [messageApi, messageContext] = message.useMessage();
 
+  const beginMasters = useLatestRequest();
+  const beginSummary = useLatestRequest();
+  const beginPreview = useLatestRequest();
+
   const loadMasters = async () => {
+    const isCurrent = beginMasters();
     try {
       const [groupRows, menuRows] = await Promise.all([
         getItemGroups(),
         getMenuItems()
       ]);
+      if (!isCurrent()) return;
       setGroups(groupRows);
       setMenuItems(menuRows);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được dữ liệu."
       );
@@ -98,6 +106,7 @@ export default function ConsumptionPage() {
   };
 
   const loadSummary = async () => {
+    const isCurrent = beginSummary();
     try {
       setLoading(true);
       const response = await getConsumptionSummary({
@@ -106,13 +115,15 @@ export default function ConsumptionPage() {
         search,
         group_id: groupId
       });
+      if (!isCurrent()) return;
       setRows(response.items);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được kho tiêu thụ."
       );
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
@@ -133,26 +144,33 @@ export default function ConsumptionPage() {
     (item) => item.id === selectedMenuItemId
   );
 
+  useEffect(() => {
+    setPreview(null);
+    setPreviewLoading(false);
+    return () => { beginPreview(); };
+  }, [selectedMenuItemId, selectedOptionId, previewQty, beginPreview]);
+
   const runPreview = async () => {
     if (!selectedOptionId || previewQty <= 0) {
       messageApi.error("Chọn món, kiểu chế biến và số lượng.");
       return;
     }
 
+    const isCurrent = beginPreview();
     try {
       setPreviewLoading(true);
-      setPreview(
-        await previewConsumption({
-          menu_item_option_id: selectedOptionId,
-          quantity: previewQty
-        })
-      );
+      const result = await previewConsumption({
+        menu_item_option_id: selectedOptionId,
+        quantity: previewQty
+      });
+      if (isCurrent()) setPreview(result);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không bung được định lượng."
       );
     } finally {
-      setPreviewLoading(false);
+      if (isCurrent()) setPreviewLoading(false);
     }
   };
 
@@ -359,7 +377,6 @@ export default function ConsumptionPage() {
                         onChange={(itemId) => {
                           setSelectedMenuItemId(itemId);
                           setSelectedOptionId(undefined);
-                          setPreview(null);
                         }}
                       />
                     </label>
@@ -380,7 +397,6 @@ export default function ConsumptionPage() {
                         )}
                         onChange={(optionId) => {
                           setSelectedOptionId(optionId);
-                          setPreview(null);
                         }}
                       />
                     </label>

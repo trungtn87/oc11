@@ -110,3 +110,25 @@ test("a failed stock lookup leaves quick purchase usable", async ({ page }) => {
     items: [{ item_id: 1, unit_id: 10, quantity: 2, unit_price: 97_000 }]
   });
 });
+
+test("quick purchase retries the same payload after a lost response", async ({ page }) => {
+  const { receipts } = await mockPurchase(page);
+  await page.route("**/api/purchase-receipts", (route) => {
+    receipts.push(route.request().postDataJSON());
+    return route.abort();
+  }, { times: 1 });
+  const dialog = await openQuickPurchase(page);
+  await dialog.getByRole("combobox").first().press("ArrowDown");
+  await clickVisibleOption(page, "Hải sản An Bình");
+  await chooseItem(page, "Sò huyết");
+  await dialog.getByRole("spinbutton", { name: "Số lượng dòng 1" }).fill("2");
+  const save = dialog.getByRole("button", { name: "Lưu phiếu nhập" });
+  await page.clock.setFixedTime(new Date("2026-10-05T10:00:00Z"));
+  await save.click();
+  await expect(page.locator(".ant-message-error")).toBeVisible();
+  await page.clock.setFixedTime(new Date("2026-10-05T10:01:00Z"));
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(receipts[0]).toMatchObject({ client_sync_id: expect.any(String), receipt_time: expect.any(String) });
+  expect(receipts[1]).toEqual(receipts[0]);
+});

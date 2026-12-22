@@ -101,6 +101,7 @@ export default function InventoryStockPage() {
   const [trackingSavingId, setTrackingSavingId] = useState<number | null>(null);
   const [asOf, setAsOf] = useState("");
 
+  const historyRequest = useRef(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItem, setHistoryItem] = useState<InventoryStock | null>(null);
   const [history, setHistory] = useState<InventoryItemHistory | null>(null);
@@ -168,25 +169,28 @@ export default function InventoryStockPage() {
     to = historyTo,
     type = historyFilter
   ) => {
+    const version = ++historyRequest.current;
     try {
       setHistoryLoading(true);
-      setHistory(
-        await getInventoryItemHistory(itemId, {
-          from,
-          to,
-          type
-        })
-      );
+      const result = await getInventoryItemHistory(itemId, { from, to, type });
+      if (version === historyRequest.current) setHistory(result);
     } catch (error) {
+      if (version !== historyRequest.current) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được lịch sử tồn kho."
       );
     } finally {
-      setHistoryLoading(false);
+      if (version === historyRequest.current) setHistoryLoading(false);
     }
   };
 
+  const closeHistory = () => {
+    historyRequest.current++;
+    setHistoryOpen(false);
+  };
+
   const openHistory = async (row: InventoryStock) => {
+    setHistory(null);
     setHistoryItem(row);
     setHistoryFrom(monthStartInput());
     setHistoryTo(todayInput());
@@ -199,13 +203,17 @@ export default function InventoryStockPage() {
     if (asOf || !row.is_stock_tracked) return;
     setSingleSyncId(newSyncId());
     setAdjustmentItem(row);
-    adjustmentForm.resetFields();
-    adjustmentForm.setFieldsValue({
-      actual_quantity: row.stock_quantity,
-      reason: "Đối chiếu tồn"
-    });
     setAdjustmentOpen(true);
   };
+
+  useEffect(() => {
+    if (!adjustmentItem) return;
+    adjustmentForm.resetFields();
+    adjustmentForm.setFieldsValue({
+      actual_quantity: adjustmentItem.stock_quantity,
+      reason: "Đối chiếu tồn"
+    });
+  }, [adjustmentItem, adjustmentForm]);
 
   const saveAdjustment = async () => {
     if (!adjustmentItem) return;
@@ -722,8 +730,8 @@ export default function InventoryStockPage() {
             ? `Lịch sử tồn kho - ${historyItem.item_name}`
             : "Lịch sử tồn kho"
         }
-        footer={<Button onClick={() => setHistoryOpen(false)}>Đóng</Button>}
-        onCancel={() => setHistoryOpen(false)}
+        footer={<Button onClick={closeHistory}>Đóng</Button>}
+        onCancel={closeHistory}
         className="stock-history-modal"
       >
         <div className="stock-history-toolbar">

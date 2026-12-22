@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLatestRequest } from "./useLatestRequest";
 import {
   Button,
   Form,
@@ -63,8 +64,8 @@ function normalizeSearch(value: string) {
   return value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/đ/g, "d");
 }
 
 function canEdit(transaction: FundTransaction) {
@@ -92,12 +93,20 @@ export default function FundVouchersPage({
   const [form] = Form.useForm<VoucherForm>();
   const accountType = Form.useWatch("account_type", form);
   const [messageApi, messageContext] = message.useMessage();
+  const [modal, modalContext] = Modal.useModal();
+
+  const beginAccounts = useLatestRequest();
+  const beginVouchers = useLatestRequest();
 
   const loadAccounts = async () => {
+    const isCurrent = beginAccounts();
     try {
-      setAccounts(await getFundAccounts());
-      setCategories(await getFundTransactionCategories());
+      const [accounts, categories] = await Promise.all([getFundAccounts(), getFundTransactionCategories()]);
+      if (!isCurrent()) return;
+      setAccounts(accounts);
+      setCategories(categories);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(error instanceof Error ? error.message : "Không tải được danh mục thu chi.");
     }
   };
@@ -107,6 +116,7 @@ export default function FundVouchersPage({
       messageApi.error("Từ ngày không được lớn hơn đến ngày.");
       return;
     }
+    const isCurrent = beginVouchers();
     try {
       setLoading(true);
       const params = { from_date: fromDate || undefined, to_date: toDate || undefined };
@@ -114,6 +124,7 @@ export default function FundVouchersPage({
         getFundTransactions({ ...params, account_type: "CASH" }),
         getFundTransactions({ ...params, account_type: "BANK" })
       ]);
+      if (!isCurrent()) return;
       setVouchers(
         [...cash.items, ...bank.items].sort(
           (a, b) =>
@@ -121,9 +132,10 @@ export default function FundVouchersPage({
         )
       );
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(error instanceof Error ? error.message : "Không tải được sổ thu chi.");
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
@@ -159,6 +171,11 @@ export default function FundVouchersPage({
   const openVoucher = (voucher: FundTransaction, edit = false) => {
     setSelected(voucher);
     setEditing(edit && canEdit(voucher));
+  };
+
+  useEffect(() => {
+    const voucher = selected;
+    if (!voucher) return;
     form.resetFields();
     form.setFieldsValue({
       account_type: voucher.account_type,
@@ -169,7 +186,7 @@ export default function FundVouchersPage({
       description: voucher.description,
       note: voucher.note
     });
-  };
+  }, [selected, form]);
 
   const closeVoucher = () => {
     setSelected(null);
@@ -209,7 +226,7 @@ export default function FundVouchersPage({
 
   const deleteVoucher = (voucher: FundTransaction) => {
     if (!canEdit(voucher)) return;
-    Modal.confirm({
+    modal.confirm({
       title: `Xóa phiếu ${voucher.reference_code || voucher.id}?`,
       content: "Phiếu sẽ bị hủy và hoàn nguyên số dư quỹ. Lịch sử chứng từ vẫn được lưu.",
       okText: "Xóa phiếu",
@@ -310,6 +327,7 @@ export default function FundVouchersPage({
   return (
     <>
       {messageContext}
+      {modalContext}
       <div className="page-heading">
         <div>
           <Title level={2}>Sổ thu chi</Title>

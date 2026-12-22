@@ -38,15 +38,16 @@ export default function AttendancePage() {
     return () => { active = false; };
   }, [day, refresh]);
 
-  function startEdit(row: AttendanceRow) {
-    setEdit(row);
+  useEffect(() => {
+    const row = edit;
+    if (!row) return;
     const [clockIn, clockOut] = shiftRange(row.work_date, row.shift_start);
     form.setFieldsValue({
       state: row.state === "UNRECORDED" ? "PRESENT" : row.state,
       clock_in: row.clock_in ?? (row.state === "PRESENT" ? null : clockIn),
       clock_out: row.clock_out ?? (row.state === "PRESENT" ? null : clockOut)
     });
-  }
+  }, [edit, form]);
 
   async function save(values: EditForm) {
     if (!edit) return;
@@ -92,7 +93,7 @@ export default function AttendancePage() {
     }>{attendanceLabel(row)}</Tag> },
     { title: "Nguồn", render: (_, row) => row.source ?? "—" },
     { title: "", align: "right", render: (_, row) =>
-      <Button type="link" disabled={loading || day > today} onClick={() => startEdit(row)}>Sửa công</Button> }
+      <Button type="link" disabled={loading || day > today} onClick={() => setEdit(row)}>Sửa công</Button> }
   ];
   const keyword = query.trim().toLocaleLowerCase("vi");
   const rows = (data?.rows ?? []).filter((row) =>

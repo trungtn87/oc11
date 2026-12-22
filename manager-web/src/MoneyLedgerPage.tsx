@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLatestRequest } from "./useLatestRequest";
 import {
   Button,
   Dropdown,
@@ -196,15 +197,22 @@ function MoneyLedgerPage({
   const actualBalance = Form.useWatch("actual_balance", form);
   const [messageApi, messageContext] = message.useMessage();
 
+  const beginAccounts = useLatestRequest(active);
+  const beginCategories = useLatestRequest(active);
+  const beginLedger = useLatestRequest(active);
+
   const loadAccounts = async () => {
+    const isCurrent = beginAccounts();
     try {
       const [typed, all] = await Promise.all([
         getFundAccounts(accountType),
         getFundAccounts()
       ]);
+      if (!isCurrent()) return;
       setAccounts(typed);
       setAllAccounts(all);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được danh sách quỹ."
       );
@@ -212,9 +220,12 @@ function MoneyLedgerPage({
   };
 
   const loadCategories = async () => {
+    const isCurrent = beginCategories();
     try {
-      setCategories(await getFundTransactionCategories());
+      const result = await getFundTransactionCategories();
+      if (isCurrent()) setCategories(result);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được loại thu/chi."
       );
@@ -222,6 +233,7 @@ function MoneyLedgerPage({
   };
 
   const loadLedger = async () => {
+    const isCurrent = beginLedger();
     try {
       setLoading(true);
       const result = await getFundTransactions({
@@ -232,6 +244,7 @@ function MoneyLedgerPage({
         to_date: toDate || undefined
       });
 
+      if (!isCurrent()) return;
       // API tính số dư chạy theo thứ tự thời gian tăng dần. Chỉ đảo danh
       // sách hiển thị, giữ nguyên running_balance của từng chứng từ.
       setRows([
@@ -257,11 +270,12 @@ function MoneyLedgerPage({
       setTotalOut(result.total_out);
       setClosingBalance(result.closing_balance);
     } catch (error) {
+      if (!isCurrent()) return;
       messageApi.error(
         error instanceof Error ? error.message : "Không tải được sổ tiền."
       );
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
@@ -411,6 +425,7 @@ function MoneyLedgerPage({
         account_type: selectedVoucherAccount?.type ?? values.account_type,
         purchase_batch: batch,
         expected_shipping_fee: debt?.shipping_fee,
+        expected_supplier_id: debt?.expected_supplier_id,
         shipping_fund_account_id: shippingFee > 0 && !shippingOnly ? values.shipping_fund_account_id : undefined,
         fund_account_id: values.fund_account_id,
         direction: voucherDirection,
@@ -723,6 +738,7 @@ function MoneyLedgerPage({
       </div>
 
       <Modal
+        forceRender
         open={voucherOpen}
         width={650}
         title={editingVoucher

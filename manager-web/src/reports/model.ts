@@ -59,7 +59,7 @@ export const reports: Record<
     lines: ["profit"],
     ring: "Cơ cấu chi phí",
     views: ["profitDay", "dishes", "missing", "operating"],
-    hint: "Lãi gộp = doanh thu trừ giá vốn đã lưu khi bán. Lãi ước tính = lãi gộp trừ vận chuyển theo ngày nhập và chi vận hành theo ngày chi. Không trừ lại tiền mua hàng. Biên lãi = lãi ước tính / doanh thu. Không tự phân bổ chi phí tháng, thuế hay khấu hao. Không tính lãi cho kỳ thiếu giá vốn.",
+    hint: "Lãi gộp = doanh thu trừ giá vốn đã lưu khi bán. Lãi ước tính = lãi gộp trừ chi vận hành theo ngày chi. Phí vận chuyển khi nhập hàng đã được phân bổ vào giá vốn món ăn, chỉ hiển thị để tham khảo và không trừ lần nữa. Không trừ lại tiền mua hàng. Biên lãi = lãi ước tính / doanh thu. Không tự phân bổ chi phí tháng, thuế hay khấu hao. Không tính lãi cho kỳ thiếu giá vốn.",
   },
 };
 export const tables = {

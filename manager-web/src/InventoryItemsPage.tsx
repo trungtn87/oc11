@@ -484,6 +484,7 @@ export default function InventoryItemsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         width={665}
         title={editingItem ? "Sửa hàng hóa" : "Thêm hàng hóa"}
@@ -714,6 +715,7 @@ export default function InventoryItemsPage() {
       </Modal>
 
       <Modal
+        forceRender
         open={quickGroupOpen}
         width={420}
         title="Thêm nhóm hàng hóa nhanh"
@@ -750,6 +752,7 @@ export default function InventoryItemsPage() {
       </Modal>
 
       <Modal
+        forceRender
         open={quickUnitOpen}
         width={390}
         title="Thêm đơn vị nhanh"

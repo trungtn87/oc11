@@ -22,9 +22,15 @@ export default function AndroidSettings() {
     try {
       const reply = await fetch("/api/android/" + action + "?identifier=" + encodeURIComponent(id),
         { method: "POST", headers: { "X-OC11-Local": "1" }, cache: "no-store" });
-      const data = await reply.json();
+      const data = await reply.json().catch(() => null);
       if (n !== latest.current) return;
-      if (!reply.ok) throw new Error(data.detail);
+      if (!reply.ok) {
+        const detail = typeof data?.detail === "string" ? data.detail.trim() : "";
+        throw new Error(detail || `Không kết nối được OC11 (HTTP ${reply.status}).`);
+      }
+      if (typeof data?.pc !== "string" || !Array.isArray(data.history) || !data.devices) {
+        throw new Error("Phản hồi từ OC11 không hợp lệ.");
+      }
       update(data);
       setError("");
     } catch (err) {

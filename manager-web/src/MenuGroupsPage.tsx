@@ -219,6 +219,7 @@ export default function MenuGroupsPage() {
       </div>
 
       <Modal
+        forceRender
         open={modalOpen}
         title={editing ? "Sửa nhóm thực đơn" : "Thêm nhóm thực đơn"}
         okText="Lưu"

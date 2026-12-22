@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("pay selected receipts of one supplier with a single voucher", async ({ page }) => {
+async function openDebts(page: Page) {
   const debt = {
     id: 7, receipt_code: "NK000007", receipt_time: "2026-10-05T08:00",
     supplier_id: 12, supplier_name: "Hải sản A", payment_status: "DEBT",
@@ -39,6 +39,24 @@ test("pay selected receipts of one supplier with a single voucher", async ({ pag
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();
   await page.getByRole("button", { name: "Trả nợ" }).click();
+  return posts;
+}
+
+test("single receipt payment verifies the supplier and prefilled funds", async ({ page }) => {
+  const posts = await openDebts(page);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Tiếp tục" }).click();
+  await expect(dialog).toContainText("Trả nợ phiếu nhập");
+  await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
+  await expect(page.getByText("Đã tạo phiếu chi PC-001.")).toBeVisible();
+  expect(posts).toEqual([expect.objectContaining({
+    expected_supplier_id: 12, source_type: "PURCHASE_RECEIPT", source_id: "7",
+    fund_account_id: 1, shipping_fund_account_id: 1, amount: 230000
+  })]);
+});
+
+test("pay selected receipts of one supplier with a single voucher", async ({ page }) => {
+  const posts = await openDebts(page);
   const dialog = page.getByRole("dialog");
   const first = dialog.getByRole("checkbox", { name: "Chọn NK000007" });
   await expect(first).toBeChecked();
@@ -75,6 +93,7 @@ test("review or cancel the entire purchase batch from the voucher book", async (
   const voucher = {
     ...batch, id: 22, account_type: "CASH", transaction_time: "2026-10-08T10:15",
     direction: "OUT", source_type: "PURCHASE_RECEIPT_BATCH", batch_receipts: batch.receipts,
+    description: "Đặt hàng",
     can_edit: false, category_name: "Thanh toán nhà cung cấp"
   };
   let cancellations = 0;
@@ -101,7 +120,10 @@ test("review or cancel the entire purchase batch from the voucher book", async (
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
   await menu.getByText("Sổ thu chi", { exact: true }).click();
+  await page.getByPlaceholder("Tìm mã phiếu, nội dung...").fill("dat hang");
   await page.getByRole("button", { name: "Xem phiếu gộp" }).click();
+  await expect(page.getByRole("dialog").getByLabel("Diễn giải")).toHaveValue("Đặt hàng");
+  await expect(page.getByRole("dialog").getByLabel("Ngày chứng từ")).toHaveValue("2026-10-08T10:15");
   const cancel = page.getByRole("button", { name: "Hủy phiếu chi gộp" });
   await cancel.click();
   const review = page.getByRole("dialog", { name: "Hủy phiếu chi gộp PC-002?" });
@@ -116,4 +138,49 @@ test("review or cancel the entire purchase batch from the voucher book", async (
   await expect(page.getByText("Không có phiếu thu/chi trong kỳ.")).toBeVisible();
   await expect(page.getByText(/Đã hoàn 430.000 đ vào Quỹ chính/)).toBeVisible();
   expect(cancellations).toBe(1);
+});
+
+test("replacement receipt is prefilled and retries share one sync ID per form", async ({ page }) => {
+  const receipt = {
+    id: 7, receipt_code: "NK000007", receipt_time: "2026-10-05T08:00",
+    supplier_id: 12, supplier_name: "Hải sản A", payment_status: "DEBT",
+    goods_total: 301, shipping_fee: 0, total_amount: 301, is_void: true,
+    items: [{ id: 1, item_id: 8, item_name: "Cua", unit_id: 3, quantity: 1.5, unit_price: 201 }]
+  };
+  const attempts: { client_sync_id: string }[] = [];
+  await page.route("**/api/**", (route) => {
+    const reply = (json: unknown) => route.fulfill({ json });
+    switch (new URL(route.request().url()).pathname) {
+      case "/api/purchase-receipts/page": return reply({ items: [receipt], page: 1, total_count: 1 });
+      case "/api/suppliers": return reply([{ id: 12, name: "Hải sản A" }]);
+      case "/api/items": return reply([{ id: 8, name: "Cua", is_active: true,
+        conversions: [{ unit_id: 3, unit_name: "kg", is_active: true }] }]);
+      case "/api/purchase-receipts":
+        attempts.push(route.request().postDataJSON());
+        if (attempts.length === 1) return route.abort();
+        return reply({ receipt_code: "NK000008" });
+      default: return reply([]);
+    }
+  });
+  await page.goto("/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Nhập hàng", { exact: true }).click();
+  await menu.getByText("Phiếu nhập", { exact: true }).click();
+  const open = page.getByRole("button", { name: "Nhập lại", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Nhập lại phiếu đã hủy" });
+  const save = dialog.getByRole("button", { name: /Lưu$/ });
+  await open.click();
+  await expect(dialog.getByLabel("Ngày nhập")).toHaveValue("2026-10-05T08:00");
+  await expect(dialog).toContainText("Tổng phiếu 302 đ");
+  await save.click();
+  await expect(page.locator(".ant-message-error")).toBeVisible();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(attempts[0].client_sync_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(attempts[1]).toEqual(attempts[0]);
+  await open.click();
+  await expect(save).not.toHaveClass(/ant-btn-loading/);
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(attempts[2].client_sync_id).not.toBe(attempts[0].client_sync_id);
 });

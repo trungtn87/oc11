@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { getDashboardSummary } from "./api";
 import type { DashboardSummary } from "./types";
 
+const shopDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" });
+
 export function localDay(date: Date) {
-  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0")].join("-");
+  return shopDate.format(date);
 }
 
 export function useToday() {
@@ -14,10 +15,10 @@ export function useToday() {
     function check() {
       window.clearTimeout(timer);
       const now = new Date();
-      setToday(localDay(now));
-      const midnight = new Date(now);
-      midnight.setHours(24, 0, 0, 0);
-      timer = window.setTimeout(check, midnight.getTime() - now.getTime() + 20);
+      const day = localDay(now);
+      setToday(day);
+      const nextMidnight = Date.parse(day + "T00:00:00+07:00") + 86_400_000;
+      timer = window.setTimeout(check, nextMidnight - now.getTime() + 20);
     }
     check();
     document.addEventListener("visibilitychange", check);

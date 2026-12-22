@@ -163,6 +163,7 @@ export type PurchaseBatch = {
 };
 
 export type FundTransactionCreateInput = {
+  expected_supplier_id?: number;
   purchase_batch?: PurchaseBatch;
   shipping_fund_account_id?: number;
   expected_shipping_fee?: number;
@@ -303,6 +304,7 @@ export type PurchaseReceiptInput = {
 };
 
 export type VoucherPrefill = {
+  expected_supplier_id?: number;
   purchase_batch?: PurchaseBatch;
   shipping_fee?: number;
   direction: "OUT";
