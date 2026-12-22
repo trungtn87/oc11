@@ -245,3 +245,71 @@ def test_kitchen_status_reports_partial_print_retry(tmp_path, monkeypatch):
         printer_failed["cashier"] = False
         assert client.post(f"/api/pos/orders/{order_id}/send-kitchen").json()["print_status"] == "PRINTED"
         assert client.get(status_url).json()["retry_pending"] is False
+
+
+def test_kitchen_identity_survives_rename_and_separates_identical_names():
+    from backend.app.pos_printing import unsent_items
+
+    original = dict(menu_item_id=1, menu_item_option_id=2, name="Ốc", option="Hấp", quantity=1)
+    renamed = {**original, "name": "Ốc hương", "option": "Hấp sả"}
+    other = {**original, "menu_item_id": 3}
+    variant = {**original, "menu_item_option_id": 4}
+    assert unsent_items([renamed, other, variant], [{"items": [original]}]) == [other, variant]
+    legacy = dict(name="Ốc", option="Hấp", quantity=1)
+    assert unsent_items([original, other, variant], [{"items": [legacy, original]}]) == [variant]
+
+
+def test_other_orders_can_print_during_blocked_send_and_db_is_closed(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, local
+
+    from backend.app import pos
+    from backend.app.database import connect, get_db_path
+
+    started, release = Event(), Event()
+    thread = local()
+    printed = []
+
+    def track_connection():
+        thread.connection = connect()
+        return thread.connection
+
+    def print_slip(printer, content):
+        with pytest.raises(sqlite3.ProgrammingError):
+            thread.connection.execute("SELECT 1")
+        printed.append(content)
+        if len(printed) == 1:
+            started.set()
+            assert release.wait(timeout=10)
+        return True, None
+
+    with TestClient(app) as client:
+        menu_id = seed_menu(get_db_path())
+        client.put("/api/pos/settings", json={
+            "kitchen_printer_name": "Bếp", "cashier_printer_name": "Thu ngân",
+        })
+        payload = {"order_type": "TAKEAWAY", "items": [{"menu_item_id": menu_id, "quantity": 1}]}
+        first, second = [client.post("/api/sales/orders", json=payload).json()["id"] for _ in range(2)]
+        monkeypatch.setattr(pos, "connect", track_connection)
+        monkeypatch.setattr(pos, "print_text", print_slip)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            blocked = pool.submit(pos.send_order_to_kitchen, first)
+            try:
+                assert started.wait(timeout=5)
+                duplicate = pool.submit(pos.send_order_to_kitchen, first)
+                other = pool.submit(pos.send_order_to_kitchen, second)
+                assert other.result(timeout=5).print_status == "PRINTED"
+                assert not duplicate.done()
+            finally:
+                release.set()
+            assert blocked.result().print_status == "PRINTED"
+            assert duplicate.result().print_status == "NO_NEW_ITEMS"
+
+        sent = client.get(f"/api/pos/orders/{first}/kitchen-status").json()["sent_items"][0]
+        assert sent["menu_item_id"] == menu_id and sent["menu_item_option_id"] is None
+        void = client.post(f"/api/sales/orders/{first}/void", params={
+            "reason": "Đổi món\r\n__OC11_QR__\t101\n__OC11_TABLE_START__",
+        })
+        assert void.status_code == 200
+        assert client.post(f"/api/pos/orders/{first}/print-cancel").status_code == 200
+        assert "Đổi món" in printed[-1] and "__OC11_" not in printed[-1]

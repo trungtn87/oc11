@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from .backup import backup_database
 from .database import connect
-from .pos import kitchen_send_lock, pending_kitchen_ticket
+from .pos import kitchen_lock_for, pending_kitchen_ticket
 from .sales import (
     SaleOrderOutput, check_order_version, ensure_not_invoiced,
     ensure_table_for_order, order_to_output, select_order,
@@ -62,7 +62,7 @@ def move_table(order_id: int, payload: MoveInput) -> MoveResult:
 
     # Acquire in the same order as send-kitchen. A partial print must stay
     # associated with its original table until both destinations acknowledge it.
-    with kitchen_send_lock, connect() as db:
+    with kitchen_lock_for(order_id), connect() as db:
         db.execute("BEGIN IMMEDIATE")
         order = select_order(db, order_id)
         if order is None:

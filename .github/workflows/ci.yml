@@ -19,7 +19,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
       - name: Run backend tests
         run: python -m pytest backend/tests
@@ -37,7 +37,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: manager-web
-        run: npm install
+        run: npm ci
 
       - name: Build manager web
         working-directory: manager-web

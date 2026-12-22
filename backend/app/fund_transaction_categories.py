@@ -1,4 +1,5 @@
 import sqlite3
+import unicodedata
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -16,7 +17,7 @@ class FundTransactionCategoryInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     direction: str
     is_active: bool = True
-    sort_order: int = Field(default=0, ge=0)
+    sort_order: int = Field(default=0, ge=0, le=2**63 - 1)
 
 
 class FundTransactionCategoryOutput(BaseModel):
@@ -39,7 +40,7 @@ def normalize_direction(value: str) -> str:
 
 
 def clean_name(value: str) -> str:
-    name = value.strip()
+    name = unicodedata.normalize("NFC", value.strip())
     if not name:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

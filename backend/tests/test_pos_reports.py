@@ -77,3 +77,16 @@ class TestPosReports(TestCase):
             reports.refresh(self.root, stamp)
             self.assertTrue(today.exists())
             self.assertEqual(yesterday.read_bytes(), original)
+
+
+def test_save_day_compares_legacy_local_timestamps_with_aware_exports(tmp_path):
+    day = "2026-01-31"
+    path = tmp_path / f"oc11_daily_{day}.csv"
+    values = [0] * 7
+    reports.save_day(tmp_path, day, values, 0, datetime(2026, 1, 31, 12))
+    legacy = path.read_text(encoding="utf-8-sig").replace("+07:00", "")
+    path.write_text(legacy, encoding="utf-8-sig")
+    reports.save_day(tmp_path, day, values, 0, datetime.fromisoformat("2026-01-31T04:00:00Z"))
+    assert path.read_text(encoding="utf-8-sig") == legacy
+    reports.save_day(tmp_path, day, values, 0, datetime.fromisoformat("2026-01-31T06:00:00Z"))
+    assert "13:00:00+07:00" in path.read_text(encoding="utf-8-sig")

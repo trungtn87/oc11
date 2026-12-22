@@ -2,7 +2,7 @@ import sqlite3
 import unicodedata
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .backup import backup_database
 from .database import connect
@@ -10,8 +10,10 @@ from .database import connect
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
 
 
-class SupplierInput(BaseModel):
-    name: str = Field(min_length=1)
+class SupplierOutput(BaseModel):
+    id: int
+    can_delete: bool
+    name: str
     phone: str | None = None
     address: str | None = None
     note: str | None = None
@@ -21,9 +23,23 @@ class SupplierInput(BaseModel):
     payment_qr_image: str | None = None
 
 
-class SupplierOutput(SupplierInput):
-    id: int
-    can_delete: bool
+class SupplierInput(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    phone: str | None = Field(default=None, max_length=50)
+    address: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=1000)
+    bank_name: str | None = Field(default=None, max_length=150)
+    bank_account_number: str | None = Field(default=None, max_length=64)
+    bank_account_name: str | None = Field(default=None, max_length=200)
+    payment_qr_image: str | None = Field(default=None, max_length=2 * 1024 * 1024)
+
+    @field_validator("payment_qr_image")
+    @classmethod
+    def validate_qr(cls, value: str | None) -> str | None:
+        prefixes = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+        if value and (not value.isascii() or not value.startswith(prefixes)):
+            raise ValueError("Ảnh QR phải có định dạng PNG, JPEG hoặc WebP dạng base64.")
+        return value
 
 
 def clean_text(value: str | None) -> str | None:
@@ -42,36 +58,23 @@ def _quoted_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
-def has_supplier_links(connection: sqlite3.Connection, supplier_id: int) -> bool:
+def linked_supplier_ids(connection: sqlite3.Connection, supplier_id: int | None = None) -> set[int]:
     tables = connection.execute(
         """
-        SELECT name
-        FROM sqlite_master
-        WHERE type = 'table'
-          AND name NOT LIKE 'sqlite_%'
-          AND name <> 'suppliers'
+        SELECT t.name
+        FROM sqlite_master AS t JOIN pragma_table_info(t.name) AS c
+        WHERE t.type = 'table' AND t.name NOT LIKE 'sqlite_%'
+          AND t.name <> 'suppliers' AND c.name = 'supplier_id'
         """
-    ).fetchall()
-
-    for table_row in tables:
-        table_name = table_row["name"]
-        quoted_table = _quoted_identifier(table_name)
-        columns = connection.execute(
-            f"PRAGMA table_info({quoted_table})"
-        ).fetchall()
-
-        if not any(column["name"] == "supplier_id" for column in columns):
-            continue
-
-        linked = connection.execute(
-            f"SELECT 1 FROM {quoted_table} WHERE supplier_id = ? LIMIT 1",
-            (supplier_id,),
-        ).fetchone()
-
-        if linked is not None:
-            return True
-
-    return False
+    )
+    condition = "supplier_id IS NOT NULL" if supplier_id is None else "supplier_id = :id"
+    queries = [
+        f"SELECT DISTINCT supplier_id FROM {_quoted_identifier(row['name'])} WHERE {condition}"
+        for row in tables
+    ]
+    if not queries:
+        return set()
+    return {row[0] for row in connection.execute(" UNION ALL ".join(queries), {"id": supplier_id})}
 
 
 def row_to_output(
@@ -109,6 +112,7 @@ def cleaned_payload(payload: SupplierInput) -> tuple:
 @router.get("", response_model=list[SupplierOutput])
 def list_suppliers() -> list[SupplierOutput]:
     with connect() as connection:
+        connection.execute("BEGIN")
         return read_suppliers(connection)
 
 
@@ -130,10 +134,11 @@ def read_suppliers(connection):
         """
     ).fetchall()
 
+    linked = linked_supplier_ids(connection)
     return [
         row_to_output(
             row,
-            can_delete=not has_supplier_links(connection, row["id"]),
+            can_delete=row["id"] not in linked,
         )
         for row in rows
     ]
@@ -255,7 +260,7 @@ def update_supplier(
             (supplier_id,),
         ).fetchone()
 
-        can_delete = not has_supplier_links(connection, supplier_id)
+        can_delete = not linked_supplier_ids(connection, supplier_id)
 
     backup_database(reason="supplier-updated")
     return row_to_output(row, can_delete=can_delete)
@@ -275,7 +280,7 @@ def delete_supplier(supplier_id: int) -> dict[str, bool]:
                 detail="Không tìm thấy nhà cung cấp.",
             )
 
-        if has_supplier_links(connection, supplier_id):
+        if linked_supplier_ids(connection, supplier_id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(

@@ -1,18 +1,22 @@
 import sqlite3
 import unicodedata
+from collections import defaultdict
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import backup_database
+from .cost_recipes import refresh_cost_alerts_for_items
 from .database import connect
+from .menu import refresh_menu_cost_alerts_for_items
+from .numeric_inputs import PositiveQuantity
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
 
 class ItemUnitConversionInput(BaseModel):
     unit_id: int
-    quantity_in_smallest_unit: float = Field(gt=0)
+    quantity_in_smallest_unit: PositiveQuantity
     is_active: bool = True
 
 
@@ -185,12 +189,46 @@ def normalize_conversions(payload: ItemInput) -> list[ItemUnitConversionInput]:
     return conversions
 
 
+def active_unit_references(connection: sqlite3.Connection, item_id: int) -> set[int]:
+    rows = connection.execute(
+        """
+        SELECT ri.unit_id FROM recipe_items ri
+        JOIN recipes r ON r.id = ri.recipe_id
+        WHERE ri.item_id = :item AND r.is_active
+        UNION ALL
+        SELECT ing.unit_id FROM menu_item_ingredients ing
+        JOIN menu_items m ON m.id = ing.menu_item_id
+        WHERE ing.item_id = :item AND m.is_active
+        UNION ALL
+        SELECT c.unit_id FROM menu_item_components c
+        JOIN menu_item_options o ON o.id = c.menu_item_option_id
+        JOIN menu_items m ON m.id = o.menu_item_id
+        WHERE c.item_id = :item AND o.is_active AND m.is_active
+        """,
+        {"item": item_id},
+    )
+    return {row["unit_id"] for row in rows}
+
+
 def replace_conversions(
     connection: sqlite3.Connection,
     *,
     item_id: int,
-    conversions: list[ItemUnitConversionInput],
+    payload: ItemInput,
 ) -> None:
+    required = active_unit_references(connection, item_id)
+    if required and not payload.is_active:
+        raise HTTPException(409, "Hàng hóa đang được dùng trong công thức hoặc món.")
+
+    # The smallest unit is implicit when omitted. Check references before
+    # default-unit validation so removing a required default also returns 409.
+    active_units = {c.unit_id for c in payload.conversions if c.is_active}
+    if not any(c.unit_id == payload.smallest_unit_id for c in payload.conversions):
+        active_units.add(payload.smallest_unit_id)
+    if required - active_units:
+        raise HTTPException(409, "Đơn vị quy đổi đang được dùng trong công thức hoặc món.")
+
+    conversions = normalize_conversions(payload)
     connection.execute(
         "DELETE FROM item_unit_conversions WHERE item_id = ?",
         (item_id,),
@@ -243,11 +281,13 @@ def select_item(connection: sqlite3.Connection, item_id: int) -> sqlite3.Row | N
 
 def select_conversions(
     connection: sqlite3.Connection,
-    item_id: int,
+    item_id: int | None = None,
 ) -> list[sqlite3.Row]:
+    where = "WHERE c.item_id = ?" if item_id is not None else ""
     return connection.execute(
-        """
+        f"""
         SELECT
+            c.item_id,
             c.id,
             c.unit_id,
             u.name AS unit_name,
@@ -255,16 +295,16 @@ def select_conversions(
             c.is_active
         FROM item_unit_conversions AS c
         JOIN units AS u ON u.id = c.unit_id
-        WHERE c.item_id = ?
+        {where}
         ORDER BY c.quantity_in_smallest_unit DESC, u.name ASC
         """,
-        (item_id,),
+        (item_id,) if item_id is not None else (),
     ).fetchall()
 
 
 def row_to_output(
-    connection: sqlite3.Connection,
     row: sqlite3.Row,
+    conversion_rows: list[sqlite3.Row],
 ) -> ItemOutput:
     conversions = [
         ItemUnitConversionOutput(
@@ -274,7 +314,7 @@ def row_to_output(
             quantity_in_smallest_unit=conversion["quantity_in_smallest_unit"],
             is_active=bool(conversion["is_active"]),
         )
-        for conversion in select_conversions(connection, row["id"])
+        for conversion in conversion_rows
     ]
 
     return ItemOutput(
@@ -296,6 +336,7 @@ def row_to_output(
 @router.get("", response_model=list[ItemOutput])
 def list_items() -> list[ItemOutput]:
     with connect() as connection:
+        connection.execute("BEGIN")
         return read_items(connection)
 
 
@@ -322,7 +363,10 @@ def read_items(connection):
         """
     ).fetchall()
 
-    return [row_to_output(connection, row) for row in rows]
+    by_item = defaultdict(list)
+    for conversion in select_conversions(connection):
+        by_item[conversion["item_id"]].append(conversion)
+    return [row_to_output(row, by_item[row["id"]]) for row in rows]
 
 
 @router.post(
@@ -339,9 +383,8 @@ def create_item(payload: ItemInput) -> ItemOutput:
             detail="Tên hàng hóa không được để trống.",
         )
 
-    conversions = normalize_conversions(payload)
     unit_ids = {payload.default_unit_id, payload.smallest_unit_id}
-    unit_ids.update(conversion.unit_id for conversion in conversions)
+    unit_ids.update(conversion.unit_id for conversion in payload.conversions)
 
     with connect() as connection:
         ensure_name_is_unique(connection, cleaned_name)
@@ -378,12 +421,12 @@ def create_item(payload: ItemInput) -> ItemOutput:
         replace_conversions(
             connection,
             item_id=cursor.lastrowid,
-            conversions=conversions,
+            payload=payload,
         )
         connection.commit()
 
         row = select_item(connection, cursor.lastrowid)
-        output = row_to_output(connection, row)
+        output = row_to_output(row, select_conversions(connection, row["id"]))
 
     backup_database(reason="item-created")
     return output
@@ -399,11 +442,11 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
             detail="Tên hàng hóa không được để trống.",
         )
 
-    conversions = normalize_conversions(payload)
     unit_ids = {payload.default_unit_id, payload.smallest_unit_id}
-    unit_ids.update(conversion.unit_id for conversion in conversions)
+    unit_ids.update(conversion.unit_id for conversion in payload.conversions)
 
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = connection.execute(
             "SELECT id, smallest_unit_id, is_stock_tracked FROM items WHERE id = ?",
             (item_id,),
@@ -423,23 +466,19 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
         )
 
         if payload.smallest_unit_id != existing["smallest_unit_id"]:
-            has_inventory_history = connection.execute(
+            referenced = connection.execute(
                 """
-                SELECT 1
-                FROM inventory_movements
-                WHERE item_id = ?
+                SELECT 1 FROM inventory_movements WHERE item_id = :item
+                UNION ALL SELECT 1 FROM purchase_receipt_items WHERE item_id = :item
+                UNION ALL SELECT 1 FROM recipe_items WHERE item_id = :item
+                UNION ALL SELECT 1 FROM menu_item_ingredients WHERE item_id = :item
+                UNION ALL SELECT 1 FROM menu_item_components WHERE item_id = :item
                 LIMIT 1
                 """,
-                (item_id,),
+                {"item": item_id},
             ).fetchone()
-            if has_inventory_history is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "Không thể đổi đơn vị nhỏ nhất vì hàng hóa đã có "
-                        "phát sinh tồn kho."
-                    ),
-                )
+            if referenced:
+                raise HTTPException(409, "Không thể đổi đơn vị nhỏ nhất của hàng hóa đã sử dụng.")
 
         connection.execute(
             """
@@ -470,13 +509,15 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
         replace_conversions(
             connection,
             item_id=item_id,
-            conversions=conversions,
+            payload=payload,
         )
         connection.commit()
 
         row = select_item(connection, item_id)
-        output = row_to_output(connection, row)
+        output = row_to_output(row, select_conversions(connection, row["id"]))
 
+    refresh_cost_alerts_for_items([item_id])
+    refresh_menu_cost_alerts_for_items([item_id])
     backup_database(reason="item-updated")
     return output
 
@@ -499,7 +540,7 @@ def set_item_stock_tracking(
             (int(payload.is_stock_tracked), item_id),
         )
         connection.commit()
-        output = row_to_output(connection, select_item(connection, item_id))
+        output = row_to_output(select_item(connection, item_id), select_conversions(connection, item_id))
 
     backup_database(reason="item-stock-tracking-updated")
     return output

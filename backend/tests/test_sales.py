@@ -1526,3 +1526,42 @@ def test_retries_never_reprice_paid_lines_or_replace_the_voucher(sale):
             "SELECT amount, is_void FROM fund_transactions ORDER BY id"
         ).fetchall() == [(150_000, 1), (300_000, 0)]
         assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == 300_000
+
+
+def test_half_dong_sale_rounds_up(sale):
+    client, line, _ = sale
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("UPDATE menu_items SET base_price = 10001")
+    order = client.post(ORDERS, json={"items": [{**line, "quantity": 0.5}]}).json()
+    assert order["items"][0]["line_total"] == order["total_amount"] == 5001
+
+
+def test_voided_sales_do_not_count_even_when_reversed_on_a_later_day(sale):
+    client, line, _ = sale
+    order = client.post(ORDERS, json={"items": [line], "order_time": "2026-10-06T10:00"}).json()
+    params = {"from": "2026-10-06", "to": "2026-10-08", "search": "MUC"}
+
+    def summary():
+        return client.get("/api/inventory/consumption", params=params).json()["items"][0]
+
+    assert summary()["sale_line_count"] == 1
+    assert client.post(f"{ORDERS}/{order['id']}/void").status_code == 200
+    assert summary()["consumed_quantity"] == 0
+    assert summary()["sale_line_count"] == 0
+    assert summary()["last_sale_time"] is None
+    with sqlite3.connect(get_db_path()) as db:
+        # Imported movements can exist independently of a sales order.
+        db.execute("UPDATE inventory_movements SET source_id = 'import' WHERE source_type LIKE 'SALE%'")
+    assert summary()["sale_line_count"] == 0
+    assert summary()["last_sale_time"] is None
+    params["search"] = "%"
+    assert client.get("/api/inventory/consumption", params=params).json()["items"] == []
+
+
+def test_surcharge_presets_normalize_names_and_reject_duplicates(sale):
+    client, _, _ = sale
+    url = "/api/sales/surcharges"
+    created = client.post(url, json={"name": "  Đa\u0301  ", "amount": 1000})
+    assert created.status_code == 201 and created.json()["name"] == "Đá"
+    assert client.post(url, json={"name": "Đá", "amount": 2000}).status_code == 409
+    assert client.post(url, json={"name": "Quá lớn", "amount": 2**63}).status_code == 422

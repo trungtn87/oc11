@@ -407,3 +407,53 @@ def test_reconciliation_records_checkpoint_even_without_difference(
         assert len(history["items"]) == 1
         assert history["items"][0]["quantity_delta"] == 0
         assert history["items"][0]["running_quantity"] == 24
+
+
+def test_concurrent_adjustments_follow_highest_suffix_and_reconcile_once():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from backend.app.database import connect
+    from backend.app.inventory import StockAdjustmentInput, create_stock_adjustment
+
+    with TestClient(app) as client:
+        _, _, _, item, _ = setup_inventory_master(client)
+        with connect() as db:
+            db.execute("""
+                INSERT INTO stock_adjustments (adjustment_code, adjustment_time)
+                VALUES ('DC-20260101-008', '2026-01-01T08:00:00')
+            """)
+        payload = StockAdjustmentInput(
+            item_id=item["id"], adjustment_time="2026-01-01T09:00", actual_quantity=12,
+        )
+        ready = Barrier(4)
+
+        def reconcile(_):
+            ready.wait(timeout=10)
+            return create_stock_adjustment(payload)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            adjustments = list(pool.map(reconcile, range(4)))
+        assert sorted(a.adjustment_code for a in adjustments) == [
+            f"DC-20260101-{number:03d}" for number in range(9, 13)
+        ]
+        assert sorted(a.quantity_delta for a in adjustments) == [0, 0, 0, 12]
+
+
+def test_reject_nonfinite_adjustments_conversions_and_consumption():
+    import json
+
+    with TestClient(app) as client:
+        _, _, _, item, _ = setup_inventory_master(client)
+        item["conversions"][0]["quantity_in_smallest_unit"] = "TOKEN"
+        for url, payload in [
+            ("/api/inventory/adjustments", {"item_id": item["id"], "actual_quantity": "TOKEN"}),
+            ("/api/inventory/consumption/preview", {"menu_item_id": 1, "quantity": "TOKEN"}),
+            ("/api/items", item),
+        ]:
+            for value in ("NaN", "Infinity", "-Infinity", "1e400"):
+                response = client.post(
+                    url, headers={"Content-Type": "application/json"},
+                    content=json.dumps(payload).replace('"TOKEN"', value),
+                )
+                assert response.status_code == 422, response.text

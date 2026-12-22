@@ -133,3 +133,28 @@ def test_delete_supplier_is_blocked_when_linked(tmp_path, monkeypatch):
 
         deleted = client.delete(f"/api/suppliers/{supplier['id']}")
         assert deleted.status_code == 409
+
+
+def test_supplier_qr_formats_size_and_batch_links():
+    from backend.app.suppliers import read_suppliers
+
+    with TestClient(app) as client:
+        for image in ("data:image/svg+xml;base64,AAA", "https://example.com/img",
+                      "data:image/png;base64," + "A" * (2 * 1024 * 1024)):
+            assert client.post("/api/suppliers", json=supplier_payload(payment_qr_image=image)).status_code == 422
+        ids = []
+        for kind in ("png", "jpeg", "webp"):
+            created = client.post("/api/suppliers", json=supplier_payload(
+                name=kind, payment_qr_image=f"data:image/{kind};base64,AAAA",
+            ))
+            assert created.status_code == 201
+            ids.append(created.json()["id"])
+        with connect() as db:
+            db.execute("CREATE TABLE other_orders (supplier_id INTEGER)")
+            db.execute("INSERT INTO other_orders VALUES (?)", (ids[1],))
+            queries = []
+            db.set_trace_callback(queries.append)
+            assert {s.id for s in read_suppliers(db) if not s.can_delete} == {ids[1]}
+            assert sum("sqlite_master" in sql for sql in queries) == 1
+            batches = [sql for sql in queries if sql.startswith("SELECT DISTINCT supplier_id")]
+            assert len(batches) == 1 and "other_orders" in batches[0]

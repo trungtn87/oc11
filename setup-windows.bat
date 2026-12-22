@@ -30,7 +30,7 @@ if not exist ".venv" (
 
 echo [2/3] Cai backend dependencies...
 call .venv\Scripts\python.exe -m pip install --upgrade pip
-call .venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+call .venv\Scripts\python.exe -m pip install -r backend\requirements.txt -r backend\requirements-dev.txt
 if errorlevel 1 goto :error
 
 echo [3/3] Cai manager web dependencies...
