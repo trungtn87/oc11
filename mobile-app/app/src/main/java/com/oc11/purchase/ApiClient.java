@@ -21,6 +21,8 @@ import javax.net.ssl.X509TrustManager;
 
 /** The QR key, never DNS or the remembered IPv4 address, identifies the PC. */
 final class ApiClient {
+    private static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
     static String hex(byte[] bytes) {
         StringBuilder result = new StringBuilder();
         for (byte b : bytes) result.append(Integer.toHexString(256 + (b & 255)).substring(1));
@@ -48,7 +50,7 @@ final class ApiClient {
         }
     }
 
-    final String pc, token, run;
+    final String pin, pc, token, run;
     final SSLContext tls;
     String ip;
     int status;
@@ -56,6 +58,7 @@ final class ApiClient {
 
     ApiClient(String pin, String token, String run) throws Exception {
         if (!pin.matches("[a-f0-9]{64}")) throw new Exception("Cần quét lại mã PC.");
+        this.pin = pin;
         this.pc = pin.substring(0, 24);
         this.token = token;
         this.run = run;
@@ -109,7 +112,11 @@ final class ApiClient {
             try (InputStream in = status == 200 ? c.getInputStream() : c.getErrorStream()) {
                 byte[] buf = new byte[8192];
                 int n;
-                while (in != null && (n = in.read(buf)) > 0) data.write(buf, 0, n);
+                while (in != null && (n = in.read(buf)) > 0) {
+                    if (n > MAX_RESPONSE_BYTES - data.size())
+                        throw new Exception("Phản hồi từ PC vượt quá 16 MiB.");
+                    data.write(buf, 0, n);
+                }
             }
             byte[] bytes = data.toByteArray();
             String text = new String(bytes, StandardCharsets.UTF_8);
@@ -122,11 +129,17 @@ final class ApiClient {
                     if (detail instanceof JSONObject) {
                         JSONObject d = (JSONObject) detail;
                         reason = d.optString("code");
-                        code = d.optString("server_code");
+                        code = d.isNull("server_code") ? "" : d.optString("server_code", "");
                         message = d.optString("message", message);
                         JSONArray rows = d.optJSONArray("items");
-                        if (rows != null) for (int i = 0; i < rows.length(); i++)
-                            message += "\n• " + rows.getJSONObject(i).getString("item_name");
+                        if (rows != null) {
+                            StringBuilder details = new StringBuilder(message);
+                            for (int i = 0; i < rows.length(); i++) {
+                                String name = rows.getJSONObject(i).optString("item_name", "");
+                                if (!name.isEmpty()) details.append("\n• ").append(name);
+                            }
+                            message = details.toString();
+                        }
                     }
                 } catch (Exception ignored) {}
                 throw new Problem(status, reason, message, code);

@@ -16,24 +16,29 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.math.BigDecimal;
 import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Offline stock count. Only explicitly typed quantities are submitted. */
 public final class StocktakeActivity extends Activity {
-    private static final DecimalFormat NUMBER = new DecimalFormat("0.###");
+    private static final DecimalFormat NUMBER = new DecimalFormat("0.###", DecimalFormatSymbols.getInstance(Locale.US));
 
     private AppUi ui;
     private LocalStore store;
     private final List<JSONObject> stock = new ArrayList<>();
+    private final Set<Integer> stockIds = new HashSet<>();
     private final Map<Integer, String> drafts = new HashMap<>();
     private LinearLayout stockContainer;
     private EditText search;
@@ -56,6 +61,7 @@ public final class StocktakeActivity extends Activity {
             JSONObject row = cached.optJSONObject(i);
             if (row == null) continue;
             stock.add(row);
+            stockIds.add(row.optInt("item_id"));
             if (!row.has("stock_revision") || !row.has("is_stock_tracked")) {
                 hasRevisionData = false;
             }
@@ -77,19 +83,49 @@ public final class StocktakeActivity extends Activity {
                             if (line != null) {
                                 drafts.put(
                                         line.optInt("item_id"),
-                                        String.valueOf(line.optDouble("actual_quantity")));
+                                        BigDecimal.valueOf(line.getDouble("actual_quantity"))
+                                                .stripTrailingZeros().toPlainString());
                             }
                         }
                     }
                 } catch (Exception ignored) {}
                 break;
             }
-            if (editingPayload == null) editingId = -1;
+            if (editingPayload == null) {
+                Toast.makeText(this, "Phiếu kiểm không còn chờ đồng bộ.", Toast.LENGTH_LONG).show();
+                finish();
+                return;
+            }
         }
-        buildScreen();
+        if (state != null) {
+            Bundle saved = state.getBundle("drafts");
+            if (saved != null) {
+                drafts.clear(); // Items cleared while editing must stay cleared.
+                for (String id : saved.keySet()) drafts.put(Integer.parseInt(id), saved.getString(id));
+            }
+            useFreshReference = state.getBoolean("useFreshReference");
+            showAll = state.getBoolean("showAll");
+        }
+        buildScreen(state == null ? "" : state.getString("search", ""));
     }
 
-    private void buildScreen() {
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        Bundle saved = new Bundle();
+        for (Map.Entry<Integer, String> entry : drafts.entrySet())
+            saved.putString(entry.getKey().toString(), entry.getValue());
+        state.putBundle("drafts", saved);
+        state.putBoolean("useFreshReference", useFreshReference);
+        state.putBoolean("showAll", showAll);
+        state.putString("search", search.getText().toString());
+    }
+
+    private String filterLabel() {
+        return showAll ? "Tất cả • Chỉ hiện đang theo dõi" : "Đang theo dõi • Hiện cả hàng ngừng";
+    }
+
+    private void buildScreen(String query) {
         LinearLayout root = ui.column();
         root.setBackgroundColor(AppUi.BACKGROUND);
         root.setFocusableInTouchMode(true);
@@ -172,16 +208,16 @@ public final class StocktakeActivity extends Activity {
         search = new EditText(this);
         search.setSingleLine(true);
         search.setHint("Nhập tên mặt hàng");
+        search.setSaveEnabled(false);
+        search.setText(query);
         ui.styleInput(search);
         ui.field(content, "Tìm mặt hàng", search);
         content.addView(ui.space(8));
 
-        filterButton = ui.button("Đang theo dõi • Hiện cả hàng ngừng");
+        filterButton = ui.button(filterLabel());
         filterButton.setOnClickListener(v -> {
             showAll = !showAll;
-            filterButton.setText(
-                    showAll ? "Tất cả • Chỉ hiện đang theo dõi"
-                            : "Đang theo dõi • Hiện cả hàng ngừng");
+            filterButton.setText(filterLabel());
             renderRows();
         });
         content.addView(filterButton);
@@ -231,6 +267,16 @@ public final class StocktakeActivity extends Activity {
         String keyword = search == null ? "" :
                 search.getText().toString().trim().toLowerCase(Locale.ROOT);
         int visible = 0;
+        // Missing items have no inventory row, so keep their removal action outside the filters.
+        for (int id : drafts.keySet()) {
+            if (stockIds.contains(id)) continue;
+            visible++;
+            LinearLayout card = ui.card();
+            card.addView(ui.badge("Không còn trong danh mục", AppUi.WARNING, AppUi.WARNING_SOFT));
+            card.addView(ui.text("Mặt hàng #" + id + " · Số thực tế: " + drafts.get(id), 16, true));
+            addRemoveButton(card, id, "Bỏ hàng đã xóa khỏi phiếu");
+            stockContainer.addView(card);
+        }
         for (JSONObject row : stock) {
             int id = row.optInt("item_id");
             boolean tracked = row.optBoolean("is_stock_tracked", false);
@@ -258,6 +304,8 @@ public final class StocktakeActivity extends Activity {
             card.addView(ui.space(12));
 
             EditText actual = new EditText(this);
+            // Generated view IDs can point at a different item after a search or recreation.
+            actual.setSaveEnabled(false);
             actual.setSingleLine(true);
             actual.setHint("Để trống nếu chưa kiểm");
             actual.setInputType(InputType.TYPE_CLASS_NUMBER |
@@ -279,14 +327,7 @@ public final class StocktakeActivity extends Activity {
             });
             ui.field(card, "Số thực tế (" + unit + ")", actual);
             if (!tracked && drafts.containsKey(id)) {
-                card.addView(ui.space(8));
-                Button remove = ui.button(
-                        "Bỏ hàng đã ngừng theo dõi khỏi phiếu", AppUi.BUTTON_DANGER);
-                remove.setOnClickListener(v -> {
-                    drafts.remove(id);
-                    renderRows();
-                });
-                card.addView(remove);
+                addRemoveButton(card, id, "Bỏ hàng đã ngừng theo dõi khỏi phiếu");
             }
             stockContainer.addView(card);
         }
@@ -299,6 +340,16 @@ public final class StocktakeActivity extends Activity {
                     : ui.emptyState("Không tìm thấy mặt hàng",
                             "Thử tên khác hoặc đổi bộ lọc theo dõi."));
         }
+    }
+
+    private void addRemoveButton(LinearLayout card, int id, String label) {
+        card.addView(ui.space(8));
+        Button remove = ui.button(label, AppUi.BUTTON_DANGER);
+        remove.setOnClickListener(v -> {
+            drafts.remove(id);
+            renderRows();
+        });
+        card.addView(remove);
     }
 
     private JSONObject originalLine(int itemId) {
@@ -358,15 +409,15 @@ public final class StocktakeActivity extends Activity {
                                 : original.optDouble("expected_quantity", 0));
                 line.put("expected_revision",
                         original == null
-                                ? row.optInt("stock_revision", -1)
-                                : original.optInt("expected_revision", -1));
-                if (line.optInt("expected_revision", -1) < 0) {
+                                ? row.optLong("stock_revision", -1L)
+                                : original.optLong("expected_revision", -1L));
+                if (line.optLong("expected_revision", -1L) < 0) {
                     throw new Exception("Thiếu phiên bản tồn. Đồng bộ lại trước khi kiểm.");
                 }
                 lines.put(line);
             }
             if (lines.length() != drafts.size()) {
-                throw new Exception("Có mặt hàng không còn trong danh sách. Cần đồng bộ lại.");
+                throw new Exception("Hãy bỏ mặt hàng không còn trong danh mục trước khi lưu.");
             }
             JSONObject payload = new JSONObject();
             payload.put("client_sync_id", UUID.randomUUID().toString());

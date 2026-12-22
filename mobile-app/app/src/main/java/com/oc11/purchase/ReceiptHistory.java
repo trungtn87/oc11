@@ -106,13 +106,13 @@ final class ReceiptHistory {
         return format.parse(day, position) != null && position.getIndex() == day.length() ? day : "";
     }
 
-    private static long totalOf(JSONArray lines) {
+    static long totalOf(JSONArray lines) {
         long total = 0;
         if (lines != null) {
             for (int i = 0; i < lines.length(); i++) {
                 JSONObject line = lines.optJSONObject(i);
                 if (line != null) {
-                    total += Math.round(line.optDouble("quantity", 0) * line.optLong("unit_price", 0));
+                    total += PurchaseMath.lineTotal(line.optDouble("quantity", 0), line.optLong("unit_price", 0));
                 }
             }
         }

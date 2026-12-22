@@ -43,6 +43,9 @@ android {
 }
 
 dependencies {
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20240303"
+
     // CaptureManager calls ContextCompat and ActivityCompat at runtime for camera permission.
     implementation "androidx.core:core:1.15.0"
     implementation "com.journeyapps:zxing-android-embedded:4.3.0"

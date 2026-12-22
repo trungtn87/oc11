@@ -16,6 +16,7 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.SSLException;
 
 final class SyncRun {
     static final AtomicBoolean busy = new AtomicBoolean();
@@ -68,12 +69,24 @@ final class SyncRun {
         progress = label + " · " + run.substring(0, 6);
     }
 
+    static boolean needsSnapshot(SharedPreferences prefs, LocalStore store) {
+        return needsSnapshot(prefs.getBoolean("needs_snapshot", false),
+                prefs.getString("pin", ""), store.getCache("snapshot_pin"));
+    }
+
+    static boolean needsSnapshot(boolean pending, String pin, String cached) {
+        // Older installations have no pin entry. LocalStore returns [] for missing keys.
+        return pending || (!cached.isEmpty() && !"[]".equals(cached) && !cached.equals(pin));
+    }
+
     private void pair() throws Exception {
         String pin = qr.getString("pin");
         if (!pin.startsWith(qr.getString("pc")) || qr.getInt("port") != 8443)
             throw new Exception("Mã PC không hợp lệ.");
         String old = prefs.getString("pin", "");
-        boolean changed = !old.isEmpty() && !pin.equals(old);
+        String name = qr.getString("name");
+        boolean changed = (!old.isEmpty() && !pin.equals(old))
+                || (old.isEmpty() && needsSnapshot(false, pin, store.getCache("snapshot_pin")));
         if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
         String token = pin.equals(old) ? prefs.getString("token", random(32)) : random(32);
@@ -85,13 +98,17 @@ final class SyncRun {
         JSONArray ips = qr.getJSONArray("ips");
         stage("Đang xác minh PC");
         JSONObject result = null;
+        SSLException certificateError = null;
         for (int i = 0; i < Math.min(ips.length(), 12); i++) {
             api.ip = ips.getString(i);
             try {
                 result = api.call("pair", body, null);
                 break;
+            } catch (SSLException err) {
+                certificateError = err;
             } catch (IOException ignored) {}
         }
+        if (result == null && certificateError != null) throw certificateError;
         if (result == null) throw new IOException();
         step = "Chờ duyệt";
         progress = "Mã " + code + " · Kiểm tra và bấm Duyệt trên PC";
@@ -101,16 +118,12 @@ final class SyncRun {
             Thread.sleep(1500);
             result = api.call("pair", body, null);
         }
-        if (changed) {
-            if (store.pendingCount() + store.pendingStocktakeCount() != 0)
-                throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
-            stage("Tải danh mục máy vừa ghép");
-            JSONObject data = api.call("snapshot", null, null);
-            store.saveSnapshot(data, api.tag, now());
-            outcome = "Đã cập nhật dữ liệu.";
-        }
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+            throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
+        // Persist approval first. A failed download or process death must leave a retryable pairing.
         if (!prefs.edit().putString("pin", pin).putString("token", token)
-                .putString("name", qr.getString("name")).putString("ip", api.ip).commit())
+                .putString("name", name).putString("ip", api.ip)
+                .putBoolean("needs_snapshot", changed || prefs.getBoolean("needs_snapshot", false)).commit())
             throw new Exception("Không lưu được kết nối.");
     }
 
@@ -162,7 +175,8 @@ final class SyncRun {
     }
 
     private void transfer() throws Exception {
-        if (!loadOnly && !loading) {
+        boolean refreshFirst = needsSnapshot(prefs, store);
+        if (!refreshFirst && !loadOnly && !loading) {
             for (LocalStore.PendingReceipt row : store.listUnsynced())
                 send(true, row.id, row.synced, row.payload);
             java.util.Set<Integer> waiting = new java.util.HashSet<>();
@@ -176,11 +190,13 @@ final class SyncRun {
         }
         loading = true;
         stage("Tải dữ liệu");
-        String tag = store.getCache("etag");
+        String tag = refreshFirst ? "" : store.getCache("etag");
         JSONObject data = api.call("snapshot", null, tag.startsWith("\"") ? tag : null);
         if (data != null) {
             stage("Lưu dữ liệu");
-            store.saveSnapshot(data, api.tag, now());
+            store.saveSnapshot(data, api.tag, now(), api.pin);
+            if (refreshFirst && !prefs.edit().remove("needs_snapshot").commit())
+                throw new Exception("Không lưu được trạng thái tải danh mục.");
             outcome = "Đã cập nhật dữ liệu.";
         } else outcome = "Dữ liệu đã cập nhật. PC chưa có thay đổi mới.";
         loading = false;
@@ -190,16 +206,15 @@ final class SyncRun {
         long start = SystemClock.elapsedRealtime();
         try (LocalStore db = new LocalStore(ctx)) {
             store = db;
-            if (qr != null) {
-                pair();
-                if (!outcome.isEmpty()) return;
-            }
+            if (qr != null) pair();
             else api = new ApiClient(prefs.getString("pin", ""), prefs.getString("token", ""), run);
             for (int attempt = 0; attempt < 2; attempt++) {
                 try {
                     if (qr == null || attempt != 0) find();
                     transfer();
                     break;
+                } catch (SSLException err) {
+                    throw err;
                 } catch (IOException err) {
                     if (attempt == 1) throw err;
                     issue = step + " " + err.getClass().getSimpleName() + " · thử lại";
@@ -207,7 +222,8 @@ final class SyncRun {
             }
         } catch (Exception err) {
             failure = err.getClass().getSimpleName();
-            problem = err instanceof IOException ? "Kiểm tra OC11 trên PC và Wi-Fi của quán." :
+            problem = err instanceof SSLException ? "Không xác minh được chứng chỉ hoặc khóa PC. Kiểm tra PC và quét lại mã." :
+                    err instanceof IOException ? "Kiểm tra OC11 trên PC và Wi-Fi của quán." :
                     err instanceof ApiClient.Problem || err.getClass() == Exception.class
                             ? err.getMessage() : "Lỗi tại bước " + step + ". Dữ liệu cũ được giữ nguyên.";
             if (loading) outcome = "Chưa tải được dữ liệu mới. Vẫn giữ dữ liệu cũ.";

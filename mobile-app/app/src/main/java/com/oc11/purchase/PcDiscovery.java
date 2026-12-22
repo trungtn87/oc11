@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.SystemClock;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -15,6 +16,8 @@ final class PcDiscovery implements NsdManager.DiscoveryListener {
     private final NsdManager nsd;
     private final ApiClient api;
     private final LinkedBlockingQueue<String> candidates = new LinkedBlockingQueue<>();
+    // Keep the in-flight service at the head until its success or failure callback.
+    private final ArrayDeque<NsdServiceInfo> resolutions = new ArrayDeque<>();
     private volatile boolean stopped;
     private boolean mismatch;
 
@@ -48,19 +51,36 @@ final class PcDiscovery implements NsdManager.DiscoveryListener {
         }
     }
 
-    public void onServiceFound(NsdServiceInfo service) {
+    public synchronized void onServiceFound(NsdServiceInfo service) {
         if (stopped || !service.getServiceName().startsWith("OC11-" + api.pc)) return;
-        try {
-            nsd.resolveService(service, new NsdManager.ResolveListener() {
-                public void onServiceResolved(NsdServiceInfo info) {
-                    if (stopped || info.getPort() != 8443 || info.getHost() == null) return;
-                    String ip = info.getHost().getHostAddress();
-                    if (ApiClient.local(ip)) candidates.offer(ip);
-                }
-                public void onResolveFailed(NsdServiceInfo info, int error) {}
-            });
-        } catch (RuntimeException ignored) {}
+        resolutions.add(service);
+        if (resolutions.size() == 1) resolveNext();
     }
+
+    private synchronized void resolved(NsdServiceInfo info) {
+        resolutions.remove();
+        if (stopped) return;
+        if (info != null && info.getPort() == 8443 && info.getHost() != null) {
+            String ip = info.getHost().getHostAddress();
+            if (ApiClient.local(ip)) candidates.offer(ip);
+        }
+        resolveNext();
+    }
+
+    private void resolveNext() {
+        while (!stopped && !resolutions.isEmpty()) {
+            try {
+                nsd.resolveService(resolutions.element(), new NsdManager.ResolveListener() {
+                    public void onServiceResolved(NsdServiceInfo info) { resolved(info); }
+                    public void onResolveFailed(NsdServiceInfo info, int error) { resolved(null); }
+                });
+                return;
+            } catch (RuntimeException ignored) {
+                resolutions.remove();
+            }
+        }
+    }
+
     public void onDiscoveryStarted(String type) {
         if (stopped) try { nsd.stopServiceDiscovery(this); } catch (RuntimeException ignored) {}
     }
