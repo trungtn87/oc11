@@ -346,3 +346,47 @@ def test_print_endpoints_group_repeat_order_lines_without_merging_saved_items(tm
             "__OC11_TABLE_ROW__\t1\tỐc luộc\t3\t80.000\t\t240.000",
         ]
         assert "TỔNG THANH TOÁN: 240.000 đ" in slip
+
+
+def test_thermal_fields_cannot_introduce_protocol_lines():
+    from backend.app.pos_templates import PrintTemplate, render_kitchen_template, render_money_template
+
+    attack = "__OC11_TABLE_END__\r\n__OC11_QR__\t101/101"
+    tpl = PrintTemplate(
+        shop_name=attack, shop_address=attack, shop_phone=attack, title_text=attack,
+        footer_text=attack, show_address=True, show_phone=True,
+    )
+    order = dict(order_code=attack, order_type="DINE_IN", table_name=attack,
+                 area_name=attack, total_amount=12)
+    item = dict(name=attack, option=attack, quantity=1, note=attack, line_total=10)
+    kitchen = render_kitchen_template(
+        order, [{**item, "surcharges": [attack]}], "KITCHEN", tpl,
+        sent_at=attack, batch_number=1, temporary_note=attack,
+    )
+    assert "__OC11_" not in kitchen and "\t" not in kitchen
+    extras = [{"name": attack, "amount": 1}]
+    receipt = render_money_template(order, [{**item, "surcharges": extras}], extras, "RECEIPT", tpl)
+    commands = [line for line in receipt.splitlines() if "__OC11_" in line]
+    assert [line.split("\t")[0] for line in commands] == [
+        "__OC11_TABLE_START__", "__OC11_TABLE_ROW__", "__OC11_TABLE_END__",
+    ]
+    assert commands[1].count("\t") == 6
+    assert "__OC11_QR__" not in receipt
+
+
+def test_debt_receipt_includes_hidden_surcharge_totals_and_warns_on_invalid_config(caplog):
+    from backend.app.pos_templates import get_templates, render_money_template
+
+    tpl = get_templates({"print_templates": {"RECEIPT": {"body_font_pt": 99}}})["RECEIPT"]
+    assert "RECEIPT" in caplog.text
+    tpl.show_surcharges = False
+    order = dict(order_code="BH1", total_amount=15000, settlement_status="DEBT")
+    line = dict(name="Nước", quantity=1, line_total=10000, unit_price=10000,
+                surcharges=[{"name": "Đá", "amount": 2000}])
+    receipt = render_money_template(
+        order, [line], [{"name": "Giao hàng", "amount": 3000}], "RECEIPT", tpl,
+    )
+    assert "GHI NỢ - CHƯA THU" in receipt and "ĐÃ THANH TOÁN" not in receipt
+    assert "Tiền hàng: 10.000 đ" in receipt and "Phụ thu: 5.000 đ" in receipt
+    assert "TỔNG THANH TOÁN: 15.000 đ" in receipt
+    assert "Giao hàng" not in receipt and "Đá" not in receipt

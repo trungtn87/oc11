@@ -1,10 +1,15 @@
 """Editable 80 mm POS receipt templates. Presentation only: no sale or stock mutation."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from .pos_printing import thermal_text
+
+logger = logging.getLogger(__name__)
 
 TemplateKind = Literal["KITCHEN", "CHECK", "ESTIMATE", "RECEIPT"]
 KINDS: tuple[TemplateKind, ...] = ("KITCHEN", "CHECK", "ESTIMATE", "RECEIPT")
@@ -66,7 +71,7 @@ def get_templates(settings: dict) -> dict[str, PrintTemplate]:
             try:
                 default = PrintTemplate.model_validate({**default.model_dump(), **payload})
             except ValueError:
-                pass  # Faulty old config must not stop the POS from booting.
+                logger.warning("Invalid %s print template, using defaults", kind)
         result[kind] = default
     return result
 
@@ -98,7 +103,7 @@ def heading(kind: TemplateKind) -> str:
 def _rows(text: str, width: int = 32) -> list[str]:
     """Keep Unicode strings intact; Windows GDI performs final physical wrapping."""
     import textwrap
-    return textwrap.wrap(" ".join(str(text).split()), width=width,
+    return textwrap.wrap(thermal_text(text), width=width,
                          break_long_words=False, break_on_hyphens=False) or [""]
 
 
@@ -106,12 +111,15 @@ def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
                 *, sent_at: str | None = None, batch_number: int | None = 1) -> list[str]:
     result = []
     if tpl.show_shop_name and tpl.shop_name.strip():
-        result.append(tpl.shop_name.strip())
+        result.append(thermal_text(tpl.shop_name))
     if tpl.show_phone and tpl.shop_phone.strip():
-        result.append("ĐT: " + tpl.shop_phone.strip())
+        result.append("ĐT: " + thermal_text(tpl.shop_phone))
     if tpl.show_address and tpl.shop_address.strip():
         result.extend(_rows(tpl.shop_address.strip()))
-    result += [tpl.title_text.strip() or heading(kind), "=" * 32, "Mã đơn: " + str(order["order_code"])]
+    result += [
+        thermal_text(tpl.title_text) or heading(kind), "=" * 32,
+        "Mã đơn: " + thermal_text(order["order_code"]),
+    ]
     if tpl.show_table:
         if order.get("order_type") == "DINE_IN":
             result.extend(_rows("Bàn: " + str(order.get("table_name") or "")
@@ -126,7 +134,7 @@ def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
             try:
                 timestamp = datetime.fromisoformat(str(timestamp)).strftime("%d/%m/%Y %H:%M")
             except ValueError:
-                timestamp = str(timestamp)
+                timestamp = thermal_text(timestamp)
             result.append("Ngày: " + timestamp)
     if kind in ("KITCHEN", "CHECK"):
         result.append("MÓN MỚI" if batch_number is None else f"Lần gửi: {batch_number} - MÓN MỚI")
@@ -157,17 +165,11 @@ def render_kitchen_template(order: dict, items: list[dict], kind: TemplateKind,
         lines.append("Đã kiểm: ______ / ______")
     if tpl.show_notes and temporary_note.strip():
         lines.append("GHI CHÚ GỬI BẾP:")
-        for part in temporary_note.splitlines():
-            lines.extend(_rows(part))
+        lines.extend(_rows(temporary_note))
     if tpl.show_footer and tpl.footer_text.strip():
         lines.extend(_rows(tpl.footer_text.strip()))
     lines.extend(["=" * 32, "", "", ""])
     return "\r\n".join(lines)
-
-
-def _table_cell(value: object) -> str:
-    """Protect the tab-delimited printer protocol while keeping complete dish names."""
-    return " ".join(str(value or "").split())
 
 
 def _table_money(value: int | float) -> str:
@@ -178,13 +180,13 @@ def group_cashier_items(items: list[dict]) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for item in items:
         extras = tuple(sorted(
-            (_table_cell(extra["name"]), int(extra["amount"]))
+            (thermal_text(extra["name"]), int(extra["amount"]))
             for extra in item.get("surcharges") or []
         ))
         key = (
-            item.get("menu_item_id"), _table_cell(item["name"]),
-            item.get("option_id"), _table_cell(item.get("option")), _table_cell(item.get("unit")),
-            int(item.get("unit_price", 0)), _table_cell(item.get("note")), extras,
+            item.get("menu_item_id"), thermal_text(item["name"]),
+            item.get("option_id"), thermal_text(item.get("option")), thermal_text(item.get("unit")),
+            int(item.get("unit_price", 0)), thermal_text(item.get("note")), extras,
         )
         if key not in groups:
             groups[key] = {**item, "quantity": 0.0, "line_total": 0, "surcharge_total": 0}
@@ -207,19 +209,22 @@ def render_money_template(order: dict, items: list[dict],
     # The web preview understands the same markers, so print/preview stay aligned.
     lines.append("__OC11_TABLE_START__")
     goods_total = 0
+    hidden_surcharges = 0
     for number, item in enumerate(group_cashier_items(items), 1):
-        name = _table_cell(item["name"])
-        option = _table_cell(item.get("option"))
+        name = thermal_text(item["name"])
+        option = thermal_text(item.get("option"))
         if tpl.show_options and option and option.casefold() not in name.casefold():
             name += " " + option
 
         item_extras = (item.get("surcharges") or []) if tpl.show_surcharges else []
         extra_amount = item["surcharge_total"] if tpl.show_surcharges else 0
+        if not tpl.show_surcharges:
+            hidden_surcharges += item["surcharge_total"]
         if item_extras:
-            names = ", ".join(_table_cell(extra["name"]) for extra in item_extras)
+            names = ", ".join(thermal_text(extra["name"]) for extra in item_extras)
             name += " (+" + names + ")"
         if tpl.show_notes and item.get("note"):
-            name += " (" + _table_cell(item["note"]) + ")"
+            name += " (" + thermal_text(item["note"]) + ")"
 
         row_total = int(item["line_total"]) + extra_amount
         goods_total += row_total
@@ -236,6 +241,10 @@ def render_money_template(order: dict, items: list[dict],
         for extra in surcharges:
             lines.extend(_rows("Phụ thu " + str(extra["name"]) + ": "
                                + plain_money(extra["amount"])))
+    else:
+        hidden_surcharges += sum(extra["amount"] for extra in surcharges)
+        if hidden_surcharges:
+            lines.append("Phụ thu: " + plain_money(hidden_surcharges))
     lines.append("Tiền hàng: " + plain_money(goods_total))
     lines.append("TỔNG THANH TOÁN: " + plain_money(order["total_amount"]))
     if kind == "ESTIMATE":
@@ -252,7 +261,9 @@ def render_money_template(order: dict, items: list[dict],
             lines.append("Thanh toán: " + method)
             if order.get("actual_received_amount") is not None:
                 lines.append("THỰC THU: " + plain_money(order["actual_received_amount"]))
-        lines.append("ĐÃ THANH TOÁN")
+        lines.append(
+            "GHI NỢ - CHƯA THU" if order.get("settlement_status") == "DEBT" else "ĐÃ THANH TOÁN"
+        )
     if tpl.show_footer and tpl.footer_text.strip():
         lines += _rows(tpl.footer_text.strip())
     lines += ["=" * 32, "", "", ""]

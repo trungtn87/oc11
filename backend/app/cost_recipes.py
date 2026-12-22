@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from .backup import backup_database
 from .database import connect
+from .numeric_inputs import PositiveQuantity
 
 router = APIRouter(prefix="/api/cost", tags=["cost"])
 
@@ -14,14 +15,14 @@ router = APIRouter(prefix="/api/cost", tags=["cost"])
 class RecipeItemInput(BaseModel):
     item_id: int
     unit_id: int
-    quantity: float = Field(gt=0)
+    quantity: PositiveQuantity
 
 
 class RecipeInput(BaseModel):
-    output_quantity: float = Field(gt=0)
+    output_quantity: PositiveQuantity
     output_unit_id: int
-    waste_percent: float = Field(default=5, ge=0, le=100)
-    alert_threshold_percent: float = Field(default=5, gt=0, le=100)
+    waste_percent: float = Field(default=5, ge=0, le=100, allow_inf_nan=False)
+    alert_threshold_percent: float = Field(default=5, gt=0, le=100, allow_inf_nan=False)
     is_active: bool = True
     items: list[RecipeItemInput] = Field(min_length=1)
 
@@ -29,7 +30,7 @@ class RecipeInput(BaseModel):
 class ServiceOptionInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     note: str | None = Field(default=None, max_length=500)
-    display_order: int = Field(default=0, ge=0)
+    display_order: int = Field(default=0, ge=0, le=2**63 - 1)
     is_active: bool = True
     recipe: RecipeInput | None = None
 
@@ -41,8 +42,8 @@ class RecipeItemOutput(BaseModel):
     unit_id: int
     unit_name: str
     quantity: float
-    conversion_factor: float
-    quantity_in_smallest_unit: float
+    conversion_factor: float | None
+    quantity_in_smallest_unit: float | None
     smallest_unit_id: int
     smallest_unit_name: str
     current_price_per_smallest_unit: float | None
@@ -305,8 +306,8 @@ def select_recipe_items(
         JOIN items AS i ON i.id = ri.item_id
         JOIN units AS u ON u.id = ri.unit_id
         JOIN units AS su ON su.id = i.smallest_unit_id
-        JOIN item_unit_conversions AS c
-          ON c.item_id = ri.item_id
+        LEFT JOIN item_unit_conversions AS c
+          ON c.item_id = ri.item_id AND i.is_active AND c.is_active
          AND c.unit_id = ri.unit_id
         WHERE ri.recipe_id = ?
         ORDER BY ri.id ASC
@@ -325,11 +326,12 @@ def calculate_recipe(
 
     for row in select_recipe_items(connection, int(recipe["id"])):
         price = latest_item_cost(connection, int(row["item_id"]))
-        quantity_in_smallest = float(row["quantity"]) * float(row["conversion_factor"])
+        factor = row["conversion_factor"]
+        quantity_in_smallest = row["quantity"] * factor if factor is not None else None
         current_price = price["price"]
         line_cost = (
             quantity_in_smallest * float(current_price)
-            if current_price is not None
+            if current_price is not None and quantity_in_smallest is not None
             else None
         )
         if line_cost is None:
@@ -345,7 +347,7 @@ def calculate_recipe(
                 unit_id=int(row["unit_id"]),
                 unit_name=row["unit_name"],
                 quantity=float(row["quantity"]),
-                conversion_factor=float(row["conversion_factor"]),
+                conversion_factor=factor,
                 quantity_in_smallest_unit=quantity_in_smallest,
                 smallest_unit_id=int(row["smallest_unit_id"]),
                 smallest_unit_name=row["smallest_unit_name"],
@@ -450,14 +452,14 @@ def recipe_definition_signature(
         round(float(recipe["output_quantity"]), 9),
         int(recipe["output_unit_id"]),
         round(float(recipe["waste_percent"]), 9),
-        tuple(
+        tuple(sorted(
             (
                 int(line["item_id"]),
                 int(line["unit_id"]),
                 round(float(line["quantity"]), 9),
             )
             for line in lines
-        ),
+        )),
     )
 
 
@@ -466,14 +468,14 @@ def payload_definition_signature(payload: RecipeInput) -> tuple:
         round(float(payload.output_quantity), 9),
         int(payload.output_unit_id),
         round(float(payload.waste_percent), 9),
-        tuple(
+        tuple(sorted(
             (
                 int(line.item_id),
                 int(line.unit_id),
                 round(float(line.quantity), 9),
             )
             for line in payload.items
-        ),
+        )),
     )
 
 
@@ -708,6 +710,7 @@ def service_option_to_output(
 @router.get("/service-options", response_model=list[ServiceOptionOutput])
 def list_service_options() -> list[ServiceOptionOutput]:
     with connect() as connection:
+        connection.execute("BEGIN")
         rows = connection.execute(
             """
             SELECT id, name, note, display_order, is_active
@@ -889,8 +892,6 @@ def list_ingredient_prices() -> list[IngredientPriceOutput]:
 
 @router.get("/alerts", response_model=list[CostAlertOutput])
 def list_cost_alerts(include_resolved: bool = False) -> list[CostAlertOutput]:
-    refresh_cost_alerts_for_items()
-
     with connect() as connection:
         where = "" if include_resolved else "WHERE a.status = 'OPEN'"
         rows = connection.execute(

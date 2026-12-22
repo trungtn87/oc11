@@ -2,10 +2,12 @@ import json
 import os
 import subprocess
 import tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,7 +16,7 @@ from .backup import backup_database
 from .bank_catalog import bank_name_for_bin
 from .database import connect
 from .payment_qr import build_vietqr_payload, payment_qr_print_lines
-from .pos_printing import unsent_items
+from .pos_printing import item_identity, thermal_text, unsent_items
 from .pos_templates import (
     PrintTemplate, TemplateKind, TemplatePreviewInput, default_template,
     get_templates, put_template, render_kitchen_template, render_money_template,
@@ -44,7 +46,7 @@ class PosCustomerInput(BaseModel):
 @router.get("/customers")
 def search_pos_customers(q: str = Query(default="", max_length=120)) -> list[dict]:
     with connect() as connection:
-        like = "%" + q.strip().replace("%", "\\%").replace("_", "\\_") + "%"
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         rows = connection.execute(
             """
             SELECT id, customer_code, customer_type, name, phone, tax_code,
@@ -692,10 +694,6 @@ def test_print_template(kind: TemplateKind, payload: PrintTemplate) -> dict:
     }
 
 
-def powershell_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
 def print_text(printer_name: str, content: str) -> tuple[bool, str | None]:
     """Print a Unicode receipt on a real 80 mm Windows paper size.
 
@@ -956,6 +954,8 @@ def current_kitchen_items(connection, order_id: int) -> list[dict]:
         extras = select_item_surcharges(connection, int(line["id"]))
         items.append({
             "sales_order_item_id": int(line["id"]),
+            "menu_item_id": line["menu_item_id"],
+            "menu_item_option_id": line["menu_item_option_id"],
             "name": line["item_name_snapshot"],
             "option": line["option_name_snapshot"],
             "print_to_kitchen": bool(line["print_to_kitchen"]),
@@ -996,9 +996,14 @@ def kitchen_payload(order, items: list[dict]) -> dict:
     }
 
 
-# Local POS normally runs one API process. Guard the reserve/print/update
-# sequence against two simultaneous button presses in that process.
-kitchen_send_lock = Lock()
+# Hold a strong reference while waiting or printing, then release unused locks.
+_order_locks = WeakValueDictionary()
+_order_locks_guard = Lock()
+
+
+def kitchen_lock_for(order_id: int):
+    with _order_locks_guard:
+        return _order_locks.setdefault(order_id, Lock())
 
 
 def dispatch_print(settings: PosSettingsOutput, target: PrinterTarget, content: str):
@@ -1165,7 +1170,7 @@ def print_sale_payment_qr(order_id: int, payload: PaymentQrPrintInput) -> PrintD
     """Print an estimate including QR; no payment, stock or bank mutation."""
     settings = pos_settings_output(load_settings())
     template = get_templates(load_settings())["ESTIMATE"]
-    with connect() as connection:
+    with closing(connect()) as connection:
         # The amount and printed line items come from a consistent read snapshot.
         connection.execute("BEGIN")
         order, payment = order_payment_qr(connection, order_id, payload)
@@ -1208,6 +1213,8 @@ def test_kitchen_printer(
 
 
 class KitchenSentQuantity(BaseModel):
+    menu_item_id: int | None = None
+    menu_item_option_id: int | None = None
     name: str
     option: str | None
     quantity: float
@@ -1234,7 +1241,7 @@ def pending_kitchen_ticket(connection, order_id: int):
 @router.get("/orders/{order_id}/kitchen-status", response_model=KitchenStatusOutput)
 def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
     """Read-only summary matching the same snapshots used by Gửi bếp."""
-    with connect() as connection:
+    with closing(connect()) as connection:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1244,23 +1251,22 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
                 detail="Order không còn đang phục vụ.",
             )
 
-        sent: dict[tuple[str, str], float] = {}
+        sent: dict[str, KitchenSentQuantity] = {}
         for snapshot in printed_kitchen_snapshots(connection, order_id):
             for item in snapshot.get("items", []):
-                key = (
-                    str(item.get("name") or "").strip(),
-                    str(item.get("option") or "").strip(),
-                )
-                sent[key] = sent.get(key, 0.0) + float(item["quantity"])
+                key = item_identity(item)
+                if key not in sent:
+                    sent[key] = KitchenSentQuantity(
+                        menu_item_id=item.get("menu_item_id"),
+                        menu_item_option_id=item.get("menu_item_option_id"),
+                        name=item.get("name") or "", option=item.get("option"),
+                        quantity=0,
+                    )
+                sent[key].quantity += float(item["quantity"])
 
         retry = pending_kitchen_ticket(connection, order_id)
         return KitchenStatusOutput(
-            sent_items=[
-                KitchenSentQuantity(
-                    name=name, option=option or None, quantity=quantity
-                )
-                for (name, option), quantity in sent.items()
-            ],
+            sent_items=list(sent.values()),
             retry_pending=retry is not None,
         )
 
@@ -1272,8 +1278,9 @@ def send_order_to_kitchen(
     settings = pos_settings_output(load_settings())
     temporary_note = payload.temporary_note if payload else ""
 
-    with kitchen_send_lock:
-        with connect() as connection:
+    with kitchen_lock_for(order_id):
+        with closing(connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             order = select_order(connection, order_id)
             if order is None:
                 raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1326,66 +1333,67 @@ def send_order_to_kitchen(
                 kitchen_ok = False
                 check_ok = False
 
-            results: list[PrintDestinationResult] = []
-            templates = get_templates(load_settings())
-            # The checker receives ALL new servings; the kitchen receives only
-            # those enabled at order-line creation. Store the full ticket once.
-            kitchen_items = [
-                item for item in ticket_items
-                if item.get("print_to_kitchen", True)
-            ]
-            # Check-only tickets are acknowledged for quantity tracking, but
-            # only successful slips containing kitchen items count as a batch.
-            batch_number = None
-            if kitchen_items:
-                batch_number = 1 + sum(
-                    any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
-                    for slip in prior
+        results: list[PrintDestinationResult] = []
+        templates = get_templates(load_settings())
+        # The checker receives ALL new servings; the kitchen receives only
+        # those enabled at order-line creation. Store the full ticket once.
+        kitchen_items = [
+            item for item in ticket_items
+            if item.get("print_to_kitchen", True)
+        ]
+        # Check-only tickets are acknowledged for quantity tracking, but
+        # only successful slips containing kitchen items count as a batch.
+        batch_number = None
+        if kitchen_items:
+            batch_number = 1 + sum(
+                any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
+                for slip in prior
+            )
+        for role, already_ok in (
+            ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
+        ):
+            kind: TemplateKind = "KITCHEN" if role == "KITCHEN" else "CHECK"
+            template = templates[kind]
+            printer_name = resolve_template_printer(settings, kind, template)
+            if already_ok:
+                result = PrintDestinationResult(
+                    role=role, printer_name=(printer_name or None)
+                    if (role != "KITCHEN" or kitchen_items) else None,
+                    ok=True,
                 )
-            for role, already_ok in (
-                ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
-            ):
-                kind: TemplateKind = "KITCHEN" if role == "KITCHEN" else "CHECK"
-                template = templates[kind]
-                printer_name = resolve_template_printer(settings, kind, template)
-                if already_ok:
-                    result = PrintDestinationResult(
-                        role=role, printer_name=(printer_name or None)
-                        if (role != "KITCHEN" or kitchen_items) else None,
-                        ok=True,
-                    )
-                elif role == "KITCHEN" and not kitchen_items:
-                    # No kitchen job. Acknowledge this destination without
-                    # requiring a printer or emitting an empty slip.
-                    result = PrintDestinationResult(
-                        role=role, printer_name=None, ok=True,
-                    )
-                elif not printer_name:
-                    result = PrintDestinationResult(
-                        role=role, printer_name=None, ok=False,
-                        error="Chưa cấu hình máy in "
-                              + ("bếp." if role == "KITCHEN" else "thu ngân."),
-                    )
-                else:
-                    text = render_kitchen_template(
-                        dict(order),
-                        kitchen_items if role == "KITCHEN" else ticket_items,
-                        kind, template,
-                        sent_at=sent_at, batch_number=batch_number,
-                        temporary_note=temporary_note,
-                    )
-                    ok, error = print_text(printer_name, with_print_style(text, template))
-                    result = PrintDestinationResult(
-                        role=role, printer_name=printer_name, ok=ok, error=error,
-                    )
-                results.append(result)
-                if role == "KITCHEN" and not result.ok:
-                    # The checker must not claim a kitchen send that failed.
-                    batch_number = None
-                # Persist each destination immediately, so retry never
-                # knowingly reprints a successfully dispatched slip.
-                if result.ok and not already_ok:
-                    col = "kitchen_print_ok" if role == "KITCHEN" else "check_print_ok"
+            elif role == "KITCHEN" and not kitchen_items:
+                # No kitchen job. Acknowledge this destination without
+                # requiring a printer or emitting an empty slip.
+                result = PrintDestinationResult(
+                    role=role, printer_name=None, ok=True,
+                )
+            elif not printer_name:
+                result = PrintDestinationResult(
+                    role=role, printer_name=None, ok=False,
+                    error="Chưa cấu hình máy in "
+                          + ("bếp." if role == "KITCHEN" else "thu ngân."),
+                )
+            else:
+                text = render_kitchen_template(
+                    dict(order),
+                    kitchen_items if role == "KITCHEN" else ticket_items,
+                    kind, template,
+                    sent_at=sent_at, batch_number=batch_number,
+                    temporary_note=temporary_note,
+                )
+                ok, error = print_text(printer_name, with_print_style(text, template))
+                result = PrintDestinationResult(
+                    role=role, printer_name=printer_name, ok=ok, error=error,
+                )
+            results.append(result)
+            if role == "KITCHEN" and not result.ok:
+                # The checker must not claim a kitchen send that failed.
+                batch_number = None
+            # Persist each destination immediately, so retry never
+            # knowingly reprints a successfully dispatched slip.
+            if result.ok and not already_ok:
+                col = "kitchen_print_ok" if role == "KITCHEN" else "check_print_ok"
+                with closing(connect()) as connection, connection:
                     connection.execute(
                         f"UPDATE kitchen_tickets SET {col} = 1 WHERE id = ?",
                         (ticket_id,),
@@ -1398,18 +1406,18 @@ def send_order_to_kitchen(
                             WHERE id = ?
                             """, (sent_at, order_id),
                         )
-                    connection.commit()
 
-            failures = [
-                ("Bếp" if r.role == "KITCHEN" else "Thu ngân")
-                + ": " + (r.error or "In lỗi")
-                for r in results if not r.ok
-            ]
-            print_status = "FAILED" if failures else "PRINTED"
-            error_message = "; ".join(failures) if failures else None
-            printer_names = list(dict.fromkeys(
-                r.printer_name for r in results if r.printer_name
-            ))
+        failures = [
+            ("Bếp" if r.role == "KITCHEN" else "Thu ngân")
+            + ": " + (r.error or "In lỗi")
+            for r in results if not r.ok
+        ]
+        print_status = "FAILED" if failures else "PRINTED"
+        error_message = "; ".join(failures) if failures else None
+        printer_names = list(dict.fromkeys(
+            r.printer_name for r in results if r.printer_name
+        ))
+        with closing(connect()) as connection, connection:
             connection.execute(
                 """
                 UPDATE kitchen_tickets
@@ -1419,14 +1427,13 @@ def send_order_to_kitchen(
                 (print_status, error_message,
                  ", ".join(printer_names) or None, ticket_id),
             )
-            connection.commit()
-            output = KitchenSendOutput(
-                ticket_id=ticket_id, order_id=order_id,
-                order_code=order["order_code"], sent_at=sent_at,
-                printer_name=", ".join(printer_names) or None,
-                print_status=print_status, error_message=error_message,
-                printer_results=results,
-            )
+        output = KitchenSendOutput(
+            ticket_id=ticket_id, order_id=order_id,
+            order_code=order["order_code"], sent_at=sent_at,
+            printer_name=", ".join(printer_names) or None,
+            print_status=print_status, error_message=error_message,
+            printer_results=results,
+        )
     backup_database(reason="kitchen-ticket")
     return output
 
@@ -1434,7 +1441,7 @@ def send_order_to_kitchen(
 @router.post("/orders/{order_id}/print-receipt", response_model=PrintDispatchOutput)
 def print_sale_receipt(order_id: int) -> PrintDispatchOutput:
     settings = pos_settings_output(load_settings())
-    with connect() as connection:
+    with closing(connect()) as connection:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1445,23 +1452,23 @@ def print_sale_receipt(order_id: int) -> PrintDispatchOutput:
             )
         content = build_cashier_receipt(connection, order)
         template = get_templates(load_settings())["RECEIPT"]
-        print_status, error, results = dispatch_template_print(
-            settings, "RECEIPT", template, with_print_style(content, template)
-        )
-        return PrintDispatchOutput(
-            order_id=order_id,
-            order_code=order["order_code"],
-            print_status=print_status,
-            error_message=error,
-            printer_results=results,
-        )
+    print_status, error, results = dispatch_template_print(
+        settings, "RECEIPT", template, with_print_style(content, template)
+    )
+    return PrintDispatchOutput(
+        order_id=order_id,
+        order_code=order["order_code"],
+        print_status=print_status,
+        error_message=error,
+        printer_results=results,
+    )
 
 
 @router.post("/orders/{order_id}/print-estimate", response_model=PrintDispatchOutput)
 def print_sale_estimate(order_id: int) -> PrintDispatchOutput:
     """Print a provisional 80 mm bill to cashier without closing the order."""
     settings = pos_settings_output(load_settings())
-    with connect() as connection:
+    with closing(connect()) as connection:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1469,20 +1476,20 @@ def print_sale_estimate(order_id: int) -> PrintDispatchOutput:
             raise HTTPException(status_code=409, detail="Chỉ in tạm tính cho Order đang phục vụ.")
         content = build_cashier_receipt(connection, order, provisional=True)
         template = get_templates(load_settings())["ESTIMATE"]
-        print_status, error, results = dispatch_template_print(
-            settings, "ESTIMATE", template, with_print_style(content, template)
-        )
-        return PrintDispatchOutput(
-            order_id=order_id, order_code=order["order_code"],
-            print_status=print_status, error_message=error, printer_results=results,
-        )
+    print_status, error, results = dispatch_template_print(
+        settings, "ESTIMATE", template, with_print_style(content, template)
+    )
+    return PrintDispatchOutput(
+        order_id=order_id, order_code=order["order_code"],
+        print_status=print_status, error_message=error, printer_results=results,
+    )
 
 
 @router.post("/orders/{order_id}/print-cancel", response_model=PrintDispatchOutput)
 def print_sale_cancel(order_id: int) -> PrintDispatchOutput:
     """Print an explicit cancellation; never resend old kitchen item tickets."""
     settings = pos_settings_output(load_settings())
-    with connect() as connection:
+    with closing(connect()) as connection:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1508,10 +1515,10 @@ def print_sale_cancel(order_id: int) -> PrintDispatchOutput:
             "KHÔNG CHẾ BIẾN / NGỪNG CHẾ BIẾN",
             "", "", "",
         ])
-        print_status, error, results = dispatch_print(
-            settings, "KITCHEN", "\r\n".join(lines)
-        )
-        return PrintDispatchOutput(
-            order_id=order_id, order_code=order["order_code"],
-            print_status=print_status, error_message=error, printer_results=results,
-        )
+    print_status, error, results = dispatch_print(
+        settings, "KITCHEN", "\r\n".join(thermal_text(line) for line in lines)
+    )
+    return PrintDispatchOutput(
+        order_id=order_id, order_code=order["order_code"],
+        print_status=print_status, error_message=error, printer_results=results,
+    )

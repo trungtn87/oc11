@@ -265,18 +265,27 @@ export default function PosApp() {
     if (!cart.length || kitchenStatus === null) return false;
     if (kitchenStatus.retry_pending) return true;
     const sent = new Map<string, number>();
-    const current = new Map<string, number>();
-    const keyFor = (name: string, option: string | null) =>
-      JSON.stringify([name.trim(), (option ?? "").trim()]);
+    const keyFor = (id: number | null | undefined, optionId: number | null | undefined,
+                    name: string, option: string | null) =>
+      JSON.stringify(id == null ? [name.trim(), (option ?? "").trim()] : [id, optionId ?? null]);
     for (const item of kitchenStatus.sent_items) {
-      const key = keyFor(item.name, item.option);
+      const key = keyFor(item.menu_item_id, item.menu_item_option_id, item.name, item.option);
       sent.set(key, (sent.get(key) ?? 0) + item.quantity);
     }
-    for (const item of cart) {
-      const key = keyFor(item.name, item.optionName);
-      current.set(key, (current.get(key) ?? 0) + item.quantity);
-    }
-    return [...current].some(([key, count]) => count > (sent.get(key) ?? 0) + 0.000001);
+    return cart.some((item) => {
+      let remaining = item.quantity;
+      // Match the server's allocation of exact IDs, then legacy name-only tickets.
+      for (const key of [
+        keyFor(item.menuItemId, item.optionId, item.name, item.optionName),
+        keyFor(null, null, item.name, item.optionName),
+      ]) {
+        const available = sent.get(key) ?? 0;
+        const used = Math.min(available, remaining);
+        sent.set(key, available - used);
+        remaining -= used;
+      }
+      return remaining > 0.0000005;
+    });
   }, [cart, kitchenStatus]);
 
   const checkoutItems = useMemo(() => {

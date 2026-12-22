@@ -467,8 +467,8 @@ export type CostRecipeItem = {
   unit_id: number;
   unit_name: string;
   quantity: number;
-  conversion_factor: number;
-  quantity_in_smallest_unit: number;
+  conversion_factor: number | null;
+  quantity_in_smallest_unit: number | null;
   smallest_unit_id: number;
   smallest_unit_name: string;
   current_price_per_smallest_unit: number | null;
@@ -640,6 +640,7 @@ export type MenuItem = {
   display_order: number;
   is_active: boolean;
   note: string | null;
+  cost_complete: boolean;
   ingredients: MenuIngredient[];
   options: MenuItemOption[];
 };

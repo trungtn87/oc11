@@ -1,13 +1,13 @@
 import json
-import math
 import sqlite3
 from collections import defaultdict, deque
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from . import receipt_image
 from .backup import backup_database
@@ -15,6 +15,7 @@ from .business_time import vietnam_now, vietnam_time
 from .consumption import record_sale_consumption
 from .daily_close import ensure_business_day_open
 from .database import connect
+from .numeric_inputs import PositiveQuantity
 from .einvoice_policy import ensure_einvoice_enabled
 from .fund_transactions import next_reference_code
 from .menu import (
@@ -34,17 +35,9 @@ class SaleOrderItemInput(BaseModel):
     id: int | None = None
     menu_item_id: int
     menu_item_option_id: int | None = None
-    quantity: float = Field(gt=0, allow_inf_nan=False)
+    quantity: PositiveQuantity
     note: str | None = Field(default=None, max_length=300)
     surcharges: list[SaleSurchargeInput] = Field(default_factory=list)
-
-    @field_validator("quantity", mode="before")
-    @classmethod
-    def serializable_quantity(cls, value: object) -> object:
-        # Let allow_inf_nan reject these without putting raw NaN/Infinity in the 422 JSON.
-        if isinstance(value, float) and not math.isfinite(value):
-            return str(value)
-        return value
 
 
 class SaleOrderInput(BaseModel):
@@ -461,7 +454,11 @@ def insert_order_items(
         matches = previous.get((line.id, line.menu_item_id, line.menu_item_option_id))
         snapshot = matches.popleft() if matches else build_line_snapshot(connection, line)
 
-        line_total = int(round(line.quantity * snapshot["unit_price"]))
+        line_total = int(
+            (Decimal(str(line.quantity)) * snapshot["unit_price"]).to_integral_value(
+                rounding=ROUND_HALF_UP
+            )
+        )
         unit_cost = snapshot["unit_cost_snapshot"]
         cost_total = unit_cost * line.quantity if unit_cost is not None else None
         cursor = connection.execute(

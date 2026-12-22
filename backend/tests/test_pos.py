@@ -817,3 +817,12 @@ def test_pos_checkout_refuses_stale_total_without_receipt(tmp_path, monkeypatch)
             "expected_total_amount": order["total_amount"],
         })
         assert accepted.status_code == 200, accepted.text
+
+
+def test_customer_search_escapes_literal_backslash_and_wildcards():
+    with TestClient(app) as client:
+        url = "/api/pos/customers"
+        for name in (r"An\%_B", "AnXYZB", "An%_B"):
+            assert client.post(url, json={"name": name}).status_code == 201
+        result = client.get(url, params={"q": r"\%_"})
+        assert [row["name"] for row in result.json()] == [r"An\%_B"]

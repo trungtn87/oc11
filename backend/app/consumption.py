@@ -1,13 +1,14 @@
 from collections import defaultdict
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .business_time import vietnam_now
 from .cost_recipes import get_item_conversion, select_recipe, select_recipe_items
 from .database import connect
-from .inventory import current_quantity, last_reconciliation, normalize_datetime
+from .inventory import normalize_datetime, normalize_stock_search
 from .menu import select_components, select_menu_ingredients
+from .numeric_inputs import PositiveQuantity
 
 router = APIRouter(prefix="/api/inventory/consumption", tags=["inventory-consumption"])
 
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/api/inventory/consumption", tags=["inventory-consump
 class ConsumptionPreviewInput(BaseModel):
     menu_item_id: int | None = None
     menu_item_option_id: int | None = None
-    quantity: float = Field(gt=0)
+    quantity: PositiveQuantity
 
 
 class ConsumptionBreakdownItem(BaseModel):
@@ -230,6 +231,8 @@ def expand_menu_option_to_raw_items(
 
         for recipe_item in select_recipe_items(connection, int(recipe["id"])):
             item_id = int(recipe_item["item_id"])
+            if recipe_item["conversion_factor"] is None:
+                raise HTTPException(409, "Nguyên liệu công thức thiếu quy đổi đang sử dụng.")
             raw_quantity = (
                 float(recipe_item["quantity"])
                 * float(recipe_item["conversion_factor"])
@@ -356,6 +359,7 @@ def record_sale_consumption(
 @router.post("/preview", response_model=ConsumptionPreviewOutput)
 def preview_consumption(payload: ConsumptionPreviewInput) -> ConsumptionPreviewOutput:
     with connect() as connection:
+        connection.execute("BEGIN")
         if payload.menu_item_option_id is not None:
             identity = option_identity(connection, payload.menu_item_option_id)
             if (
@@ -429,22 +433,24 @@ def list_consumption(
         conditions.append("i.item_group_id = ?")
         params.append(group_id)
 
-    if search and search.strip():
-        conditions.append("i.name LIKE ? COLLATE NOCASE")
-        params.append(f"%{search.strip()}%")
-
+    normalized_search = normalize_stock_search(search or "")
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
     with connect() as connection:
+        connection.execute("BEGIN")
+        now = vietnam_now()
         rows = connection.execute(
             f"""
             SELECT
-                i.id,
-                i.name,
+                i.id AS item_id,
+                i.name AS item_name,
                 i.item_group_id,
                 g.name AS item_group_name,
                 i.smallest_unit_id,
                 u.name AS smallest_unit_name,
+                SUM(CASE WHEN m.movement_time <= ? THEN m.quantity_delta ELSE 0 END) AS stock_quantity,
+                sa.adjustment_time AS last_reconciled_at,
+                line.actual_quantity AS last_reconciled_quantity,
                 COALESCE(
                     SUM(
                         CASE
@@ -459,7 +465,7 @@ def list_consumption(
                 ) AS consumed_quantity,
                 COUNT(
                     DISTINCT CASE
-                        WHEN m.source_type = 'SALE' AND correction.id IS NULL
+                        WHEN m.source_type = 'SALE' AND correction.item_id IS NULL AND voided.id IS NULL
                          AND m.movement_time >= ?
                          AND m.movement_time <= ?
                         THEN COALESCE(m.source_id, '') || ':' ||
@@ -469,7 +475,7 @@ def list_consumption(
                 ) AS sale_line_count,
                 MAX(
                     CASE
-                        WHEN m.source_type = 'SALE' AND correction.id IS NULL
+                        WHEN m.source_type = 'SALE' AND correction.item_id IS NULL AND voided.id IS NULL
                          AND m.movement_time >= ?
                          AND m.movement_time <= ?
                         THEN m.movement_time
@@ -479,13 +485,21 @@ def list_consumption(
             FROM items AS i
             JOIN item_groups AS g ON g.id = i.item_group_id
             JOIN units AS u ON u.id = i.smallest_unit_id
+            LEFT JOIN stock_adjustment_items line ON line.id = (
+                SELECT sai.id FROM stock_adjustment_items sai
+                JOIN stock_adjustments adj ON adj.id = sai.stock_adjustment_id
+                WHERE sai.item_id = i.id AND adj.adjustment_time <= ?
+                ORDER BY adj.adjustment_time DESC, sai.id DESC LIMIT 1
+            )
+            LEFT JOIN stock_adjustments sa ON sa.id = line.stock_adjustment_id
             LEFT JOIN inventory_movements AS m ON m.item_id = i.id
-            -- An edit cancels the original posting at the same instant. Exclude the
-            -- superseded line from counts and last-sale time, but sum both deltas.
-            LEFT JOIN inventory_movements AS correction
-              ON m.source_type = 'SALE' AND correction.source_type = 'SALE_VOID'
-             AND correction.source_id = m.source_id AND correction.source_line_id = m.source_line_id
-             AND correction.item_id = m.item_id AND correction.movement_time = m.movement_time
+            -- Keep both deltas in the ledger, even when the void was posted on another day.
+            LEFT JOIN (
+                SELECT DISTINCT item_id, source_id, source_line_id
+                FROM inventory_movements WHERE source_type = 'SALE_VOID'
+            ) correction ON correction.item_id = m.item_id
+             AND correction.source_id IS m.source_id AND correction.source_line_id IS m.source_line_id
+            LEFT JOIN sales_orders voided ON voided.id = m.source_id AND voided.status = 'VOID'
             {where}
             GROUP BY
                 i.id,
@@ -498,41 +512,14 @@ def list_consumption(
                 consumed_quantity DESC,
                 i.name COLLATE NOCASE ASC
             """,
-            (start, end, start, end, start, end, *params),
+            (now, start, end, start, end, start, end, now, *params),
         ).fetchall()
 
-        result: list[ConsumptionSummaryItem] = []
-        now = vietnam_now()
-        for row in rows:
-            reconciliation = last_reconciliation(
-                connection,
-                int(row["id"]),
-                as_of=now,
-            )
-            result.append(
-                ConsumptionSummaryItem(
-                    item_id=int(row["id"]),
-                    item_name=row["name"],
-                    item_group_id=int(row["item_group_id"]),
-                    item_group_name=row["item_group_name"],
-                    smallest_unit_id=int(row["smallest_unit_id"]),
-                    smallest_unit_name=row["smallest_unit_name"],
-                    consumed_quantity=float(row["consumed_quantity"]),
-                    sale_line_count=int(row["sale_line_count"]),
-                    last_sale_time=row["last_sale_time"],
-                    stock_quantity=current_quantity(connection, int(row["id"]), as_of=now),
-                    last_reconciled_at=(
-                        reconciliation["adjustment_time"]
-                        if reconciliation is not None
-                        else None
-                    ),
-                    last_reconciled_quantity=(
-                        float(reconciliation["actual_quantity"])
-                        if reconciliation is not None
-                        else None
-                    ),
-                )
-            )
+        result = [
+            ConsumptionSummaryItem(**dict(row))
+            for row in rows
+            if not normalized_search or normalized_search in normalize_stock_search(row["item_name"])
+        ]
 
         return ConsumptionSummaryOutput(
             from_time=start,

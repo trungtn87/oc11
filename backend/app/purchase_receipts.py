@@ -15,17 +15,11 @@ from .daily_close import ensure_business_day_open, vietnam_time
 from .database import connect
 from .fund_transactions import next_reference_code
 from .menu import refresh_menu_cost_alerts_for_items
+from .numeric_inputs import PositiveQuantity, serializable_number
 
 MAX_MONEY = 2**63 - 1
 
 router = APIRouter(prefix="/api/purchase-receipts", tags=["purchase-receipts"])
-
-
-def serializable_number(value: object) -> object:
-    # Keep rejected NaN/Infinity values serializable in FastAPI's 422 response.
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    return value
 
 
 Money = Annotated[int, Field(ge=0, le=MAX_MONEY), BeforeValidator(serializable_number)]
@@ -34,7 +28,7 @@ Money = Annotated[int, Field(ge=0, le=MAX_MONEY), BeforeValidator(serializable_n
 class PurchaseReceiptItemInput(BaseModel):
     item_id: int
     unit_id: int
-    quantity: Annotated[float, Field(gt=0, allow_inf_nan=False), BeforeValidator(serializable_number)]
+    quantity: PositiveQuantity
     unit_price: Money
     note: str | None = Field(default=None, max_length=300)
 

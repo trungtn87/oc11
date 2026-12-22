@@ -74,3 +74,31 @@ test("cancel keeps unsaved dishes until the user confirms discarding them", asyn
   await expect(page.getByRole("button", { name: /Bàn QR Test/ })).toBeVisible();
   expect(orderWrites).toEqual([]);
 });
+
+for (const [scenario, snapshot, pending] of [
+  ["renamed dish", { menu_item_id: 1, name: "Tên cũ" }, false],
+  ["different dish with same name", { menu_item_id: 2, name: "Ốc luộc" }, true],
+  ["legacy ticket", { name: "Ốc luộc" }, false],
+] as const) {
+  test(`kitchen send status reflects ${scenario}`, async ({ page }) => {
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const responses: Record<string, unknown> = {
+        "/api/pos/tables": [fixture.table],
+        "/api/pos/areas": [{ id: 1, name: "Tầng 1", is_active: true, display_order: 0 }],
+        "/api/sales/orders": [fixture.order],
+        "/api/sales/orders/1": fixture.order,
+        "/api/pos/orders/1/kitchen-status": {
+          sent_items: [{ ...snapshot, option: null, quantity: 2 }],
+          retry_pending: false,
+        },
+      };
+      return route.fulfill({ json: responses[path] ?? [] });
+    });
+    await page.goto("/?mode=pos");
+    await page.getByRole("button", { name: "Sơ đồ", exact: true }).click();
+    await page.locator(".pos-table").filter({ hasText: "Bàn QR Test" }).click();
+    await page.getByRole("button", { name: "Tiếp tục order" }).click();
+    await expect(page.getByRole("button", { name: "Gửi bếp", exact: true })).toBeEnabled({ enabled: pending });
+  });
+}

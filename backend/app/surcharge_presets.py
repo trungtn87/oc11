@@ -1,4 +1,5 @@
 import sqlite3
+import unicodedata
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
@@ -11,7 +12,7 @@ router = APIRouter(prefix="/api/sales/surcharges", tags=["sales-surcharges"])
 
 class SurchargePresetInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    amount: int = Field(gt=0)
+    amount: int = Field(gt=0, le=2**63 - 1)
 
 
 class SurchargePresetOutput(SurchargePresetInput):
@@ -19,7 +20,7 @@ class SurchargePresetOutput(SurchargePresetInput):
 
 
 def clean_name(value: str) -> str:
-    return value.strip()
+    return unicodedata.normalize("NFC", value.strip())
 
 
 def row_to_output(row: sqlite3.Row) -> SurchargePresetOutput:
@@ -59,17 +60,6 @@ def create_surcharge_preset(
         )
 
     with connect() as connection:
-        existing = connection.execute(
-            """
-            SELECT id, name, amount
-            FROM sale_surcharge_presets
-            WHERE name = ? COLLATE NOCASE
-            """,
-            (name,),
-        ).fetchone()
-        if existing is not None:
-            return row_to_output(existing)
-
         try:
             cursor = connection.execute(
                 """

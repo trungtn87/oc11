@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from .backup import backup_database
 from .business_time import vietnam_now, vietnam_time
 from .database import connect
+from .numeric_inputs import NonNegativeQuantity
 
 router = APIRouter(prefix="/api/inventory", tags=["inventory"])
 
@@ -81,7 +82,7 @@ class InventoryItemHistory(BaseModel):
 
 class StockAdjustmentInput(BaseModel):
     item_id: int
-    actual_quantity: float = Field(ge=0)
+    actual_quantity: NonNegativeQuantity
     adjustment_time: str | None = None
     reason: str | None = Field(default=None, max_length=200)
     note: str | None = Field(default=None, max_length=500)
@@ -212,103 +213,21 @@ def current_revision(
     return int(row["revision"])
 
 
-def last_purchase(
-    connection: sqlite3.Connection,
-    item_id: int,
-    *,
-    as_of: str,
-) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT
-            r.receipt_time,
-            r.receipt_code,
-            pri.unit_id,
-            u.name AS unit_name,
-            pri.unit_price,
-            pri.conversion_factor
-        FROM purchase_receipt_items AS pri
-        JOIN purchase_receipts AS r ON r.id = pri.purchase_receipt_id
-        JOIN units AS u ON u.id = pri.unit_id
-        WHERE pri.item_id = ?
-          AND r.is_void = 0
-          AND r.receipt_time <= ?
-        ORDER BY r.receipt_time DESC, pri.id DESC
-        LIMIT 1
-        """,
-        (item_id, as_of),
-    ).fetchone()
-
-
-def last_reconciliation(
-    connection: sqlite3.Connection,
-    item_id: int,
-    *,
-    as_of: str,
-) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT
-            sa.adjustment_time,
-            sai.actual_quantity
-        FROM stock_adjustment_items AS sai
-        JOIN stock_adjustments AS sa ON sa.id = sai.stock_adjustment_id
-        WHERE sai.item_id = ?
-          AND sa.adjustment_time <= ?
-        ORDER BY sa.adjustment_time DESC, sai.id DESC
-        LIMIT 1
-        """,
-        (item_id, as_of),
-    ).fetchone()
-
-
-def resolve_reference_code(
-    connection: sqlite3.Connection,
-    source_type: str,
-    source_id: str | None,
-) -> str | None:
-    if not source_id:
-        return None
-
-    if source_type in PURCHASE_SOURCE_TYPES:
-        row = connection.execute(
-            "SELECT receipt_code FROM purchase_receipts WHERE CAST(id AS TEXT) = ?",
-            (source_id,),
-        ).fetchone()
-        return row["receipt_code"] if row else source_id
-
-    if source_type == "STOCK_ADJUSTMENT":
-        row = connection.execute(
-            "SELECT adjustment_code FROM stock_adjustments WHERE CAST(id AS TEXT) = ?",
-            (source_id,),
-        ).fetchone()
-        return row["adjustment_code"] if row else source_id
-
-    if source_type in SALE_SOURCE_TYPES:
-        row = connection.execute(
-            "SELECT order_code FROM sales_orders WHERE CAST(id AS TEXT) = ?",
-            (source_id,),
-        ).fetchone()
-        return row["order_code"] if row else source_id
-
-    return source_id
-
-
 def next_adjustment_code(
     connection: sqlite3.Connection,
     adjustment_time: str,
 ) -> str:
     day_key = datetime.fromisoformat(adjustment_time).strftime("%Y%m%d")
-    pattern = f"DC-{day_key}-%"
+    prefix = f"DC-{day_key}-"
     row = connection.execute(
         """
-        SELECT COUNT(*) AS total
+        SELECT COALESCE(MAX(CAST(substr(adjustment_code, ?) AS INTEGER)), 0) + 1 AS next_number
         FROM stock_adjustments
         WHERE adjustment_code LIKE ?
         """,
-        (pattern,),
+        (len(prefix) + 1, prefix + "%"),
     ).fetchone()
-    return f"DC-{day_key}-{int(row['total']) + 1:03d}"
+    return f"{prefix}{row['next_number']:03d}"
 
 
 # Shared as-of quantity, last valid purchase and unit selection for stock views.
@@ -425,6 +344,7 @@ def get_inventory_item_history(
         )
 
     with connect() as connection:
+        connection.execute("BEGIN")
         item = connection.execute(
             """
             SELECT
@@ -460,18 +380,21 @@ def get_inventory_item_history(
         rows = connection.execute(
             """
             SELECT
-                id,
-                movement_time,
-                quantity_delta,
-                source_type,
-                source_id,
-                source_line_id,
-                note
-            FROM inventory_movements
-            WHERE item_id = ?
-              AND movement_time >= ?
-              AND movement_time <= ?
-            ORDER BY movement_time ASC, id ASC
+                m.id, m.movement_time, m.quantity_delta, m.source_type,
+                m.source_id, m.source_line_id, m.note,
+                COALESCE(r.receipt_code, a.adjustment_code, o.order_code, m.source_id)
+                    AS reference_code
+            FROM inventory_movements m
+            LEFT JOIN purchase_receipts r
+              ON m.source_type IN ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_VOID') AND r.id = m.source_id
+            LEFT JOIN stock_adjustments a
+              ON m.source_type = 'STOCK_ADJUSTMENT' AND a.id = m.source_id
+            LEFT JOIN sales_orders o
+              ON m.source_type IN ('SALE', 'SALE_VOID') AND o.id = m.source_id
+            WHERE m.item_id = ?
+              AND m.movement_time >= ?
+              AND m.movement_time <= ?
+            ORDER BY m.movement_time ASC, m.id ASC
             """,
             (item_id, start, end),
         ).fetchall()
@@ -509,11 +432,7 @@ def get_inventory_item_history(
                     movement_label=movement_label(row["source_type"]),
                     source_id=row["source_id"],
                     source_line_id=row["source_line_id"],
-                    reference_code=resolve_reference_code(
-                        connection,
-                        row["source_type"],
-                        row["source_id"],
-                    ),
+                    reference_code=row["reference_code"],
                     quantity_delta=delta,
                     running_quantity=running,
                     note=row["note"],
@@ -557,15 +476,16 @@ def get_inventory_item_history(
 def create_stock_adjustment(
     payload: StockAdjustmentInput,
 ) -> StockAdjustmentOutput:
-    adjustment_time = (
-        normalize_datetime(payload.adjustment_time)
-        if payload.adjustment_time
-        else vietnam_now()
-    )
     reason = clean_text(payload.reason) or "Đối chiếu tồn"
     note = clean_text(payload.note)
 
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        adjustment_time = (
+            normalize_datetime(payload.adjustment_time)
+            if payload.adjustment_time
+            else vietnam_now()
+        )
         item = connection.execute(
             """
             SELECT

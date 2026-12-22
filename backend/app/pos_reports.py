@@ -6,16 +6,16 @@ import logging
 import os
 import tempfile
 from contextlib import closing
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
+from .business_time import VIETNAM as VN, vietnam_time
 from .dashboard import STOCK
 from .database import connect
 from .settings import get_data_dir, load_settings
 
 _export_lock = Lock()
-VN = timezone(timedelta(hours=7))
 SUMMARY = "Ốc 11 - Số liệu kinh doanh cho Gemini.txt"
 HEADER = ("business_date", "as_of", "state", "sales.revenue", "sales.count",
           "cash.income", "cash.expense", "purchases.total", "sales.debt", "stock.negative")
@@ -140,6 +140,7 @@ def reports(folder, rows, negative, stamp, since):
         publish(path, header+"\n"+text, header)
 
 def save_day(folder, day, values, negative, stamp):
+    stamp = vietnam_time(stamp)
     path = folder / f"oc11_daily_{day}.csv"
     if path.exists():
         with path.open(encoding="utf-8-sig", newline="") as old:
@@ -147,12 +148,12 @@ def save_day(folder, day, values, negative, stamp):
             previous = list(reader)
         if reader.fieldnames != list(HEADER) or len(previous) != 1 or previous[0]["business_date"] != day:
             raise ValueError(f"Kiểm tra cấu trúc {path.name}")
-        if previous[0]["state"] != "OPEN" or datetime.fromisoformat(previous[0]["as_of"]) > stamp:
+        if previous[0]["state"] != "OPEN" or vietnam_time(previous[0]["as_of"]) > stamp:
             return
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer)
     writer.writerow(HEADER)
-    writer.writerow([day, stamp.isoformat(), "OPEN", *values, negative])
+    writer.writerow([day, stamp.replace(tzinfo=VN).isoformat(), "OPEN", *values, negative])
     publish(path, buffer.getvalue(), ",".join(HEADER))
 
 

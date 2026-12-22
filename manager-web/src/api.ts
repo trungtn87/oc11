@@ -977,7 +977,13 @@ export function testPosPrinter(role: PrinterRole): Promise<{
 }
 
 export type PosKitchenStatus = {
-  sent_items: Array<{ name: string; option: string | null; quantity: number }>;
+  sent_items: Array<{
+    menu_item_id?: number | null;
+    menu_item_option_id?: number | null;
+    name: string;
+    option: string | null;
+    quantity: number;
+  }>;
   retry_pending: boolean;
 };
 

@@ -12,11 +12,17 @@ on:
     paths:
       - "mobile-app/**"
       - ".github/workflows/android-apk.yml"
+      - "backend/app/sync_service.py"
+      - "backend/app/sync_data.py"
+      - "backend/app/stocktake.py"
   push:
     branches: ["main"]
     paths:
       - "mobile-app/**"
       - ".github/workflows/android-apk.yml"
+      - "backend/app/sync_service.py"
+      - "backend/app/sync_data.py"
+      - "backend/app/stocktake.py"
       - "backend/app/database.py"
       - "backend/app/purchase_receipts.py"
       - "launcher.py"
@@ -27,7 +33,6 @@ concurrency:
 
 jobs:
   build-apk:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release)
     runs-on: ubuntu-latest
 
     steps:
@@ -45,6 +50,12 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Run Android unit tests
+        working-directory: mobile-app
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew testDebugUnitTest --stacktrace
+
       - name: Build debug APK and check the release build
         working-directory: mobile-app
         run: gradle :app:assembleDebug :app:assembleRelease --stacktrace
@@ -58,6 +69,7 @@ jobs:
           retention-days: 30
 
   build-signed-release:
+    needs: [build-apk, ui-smoke]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.release)
@@ -113,7 +125,6 @@ jobs:
 
   ui-smoke:
     name: Android UI smoke (API 35)
-    if: github.event_name == 'pull_request'
     needs: build-apk
     runs-on: ubuntu-latest
     timeout-minutes: 25

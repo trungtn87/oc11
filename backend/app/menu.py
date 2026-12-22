@@ -12,13 +12,14 @@ from .cost_recipes import (
     select_recipe,
 )
 from .database import connect
+from .numeric_inputs import PositiveQuantity
 
 router = APIRouter(prefix="/api/menu", tags=["menu"])
 
 
 class MenuGroupInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    display_order: int = Field(default=0, ge=0)
+    display_order: int = Field(default=0, ge=0, le=2**63 - 1)
     is_active: bool = True
     note: str | None = Field(default=None, max_length=500)
 
@@ -32,20 +33,20 @@ class MenuComponentInput(BaseModel):
     item_id: int | None = None
     unit_id: int | None = None
     recipe_id: int | None = None
-    quantity: float = Field(gt=0)
+    quantity: PositiveQuantity
 
 
 class MenuIngredientInput(BaseModel):
     item_id: int
     unit_id: int
-    quantity: float = Field(gt=0)
+    quantity: PositiveQuantity
 
 
 class MenuItemOptionInput(BaseModel):
     service_option_id: int
-    extra_price: int = Field(default=0, ge=0)
-    alert_threshold_percent: float = Field(default=3, gt=0, le=100)
-    display_order: int = Field(default=0, ge=0)
+    extra_price: int = Field(default=0, ge=0, le=2**63 - 1)
+    alert_threshold_percent: float = Field(default=3, gt=0, le=100, allow_inf_nan=False)
+    display_order: int = Field(default=0, ge=0, le=2**63 - 1)
     is_active: bool = True
     components: list[MenuComponentInput] = Field(default_factory=list)
 
@@ -54,8 +55,8 @@ class MenuItemInput(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     menu_group_id: int
     sale_unit_id: int
-    base_price: int = Field(default=0, ge=0)
-    display_order: int = Field(default=0, ge=0)
+    base_price: int = Field(default=0, ge=0, le=2**63 - 1)
+    display_order: int = Field(default=0, ge=0, le=2**63 - 1)
     is_active: bool = True
     note: str | None = Field(default=None, max_length=500)
     ingredients: list[MenuIngredientInput] = Field(default_factory=list)
@@ -122,6 +123,7 @@ class MenuItemOutput(BaseModel):
     display_order: int
     is_active: bool
     note: str | None
+    cost_complete: bool
     ingredients: list[MenuIngredientOutput]
     options: list[MenuItemOptionOutput]
 
@@ -366,10 +368,14 @@ def select_menu_ingredients(
             i.name AS item_name,
             mii.unit_id,
             u.name AS unit_name,
-            mii.quantity
+            mii.quantity,
+            c.quantity_in_smallest_unit AS conversion_factor
         FROM menu_item_ingredients AS mii
         JOIN items AS i ON i.id = mii.item_id
         JOIN units AS u ON u.id = mii.unit_id
+        LEFT JOIN item_unit_conversions c
+          ON c.item_id = mii.item_id AND c.unit_id = mii.unit_id
+         AND c.is_active AND i.is_active
         WHERE mii.menu_item_id = ?
         ORDER BY mii.id ASC
         """,
@@ -393,10 +399,14 @@ def select_components(
             mic.recipe_id,
             so.name AS recipe_name,
             ru.name AS recipe_output_unit_name,
-            mic.quantity
+            mic.quantity,
+            c.quantity_in_smallest_unit AS conversion_factor
         FROM menu_item_components AS mic
         LEFT JOIN items AS i ON i.id = mic.item_id
         LEFT JOIN units AS u ON u.id = mic.unit_id
+        LEFT JOIN item_unit_conversions c
+          ON c.item_id = mic.item_id AND c.unit_id = mic.unit_id
+         AND c.is_active AND i.is_active
         LEFT JOIN recipes AS r ON r.id = mic.recipe_id
         LEFT JOIN service_options AS so ON so.id = r.service_option_id
         LEFT JOIN units AS ru ON ru.id = r.output_unit_id
@@ -417,17 +427,12 @@ def calculate_menu_ingredients(
     complete = True
 
     for row in rows:
-        conversion = get_item_conversion(
-            connection,
-            int(row["item_id"]),
-            int(row["unit_id"]),
-        )
         price = latest_item_cost(connection, int(row["item_id"]))
         current_price = price["price"]
         unit_cost: float | None = None
         line_cost: float | None = None
-        if current_price is not None:
-            unit_cost = float(current_price) * float(conversion["conversion_factor"])
+        if current_price is not None and row["conversion_factor"] is not None:
+            unit_cost = float(current_price) * float(row["conversion_factor"])
             line_cost = float(row["quantity"]) * unit_cost
             total_cost += line_cost
         else:
@@ -453,18 +458,18 @@ def calculate_menu_ingredients(
 def calculate_menu_option(
     connection: sqlite3.Connection,
     menu_item_option_id: int,
+    base: tuple[list[MenuIngredientOutput], float, bool] | None = None,
 ) -> tuple[list[MenuComponentOutput], float | None, bool]:
-    option_row = connection.execute(
-        "SELECT menu_item_id FROM menu_item_options WHERE id = ?",
-        (menu_item_option_id,),
-    ).fetchone()
-    if option_row is None:
-        return [], None, False
+    if base is None:
+        option_row = connection.execute(
+            "SELECT menu_item_id FROM menu_item_options WHERE id = ?",
+            (menu_item_option_id,),
+        ).fetchone()
+        if option_row is None:
+            return [], None, False
+        base = calculate_menu_ingredients(connection, int(option_row["menu_item_id"]))
 
-    base_ingredients, base_cost, base_complete = calculate_menu_ingredients(
-        connection,
-        int(option_row["menu_item_id"]),
-    )
+    base_ingredients, base_cost, base_complete = base
     rows = select_components(connection, menu_item_option_id)
     outputs: list[MenuComponentOutput] = []
     total_cost = base_cost
@@ -479,15 +484,10 @@ def calculate_menu_option(
         line_cost: float | None = None
 
         if component_type == "ITEM":
-            conversion = get_item_conversion(
-                connection,
-                int(row["item_id"]),
-                int(row["unit_id"]),
-            )
             price = latest_item_cost(connection, int(row["item_id"]))
             current_price = price["price"]
-            if current_price is not None:
-                unit_cost = float(current_price) * float(conversion["conversion_factor"])
+            if current_price is not None and row["conversion_factor"] is not None:
+                unit_cost = float(current_price) * float(row["conversion_factor"])
                 line_cost = float(row["quantity"]) * unit_cost
         else:
             recipe = select_recipe(connection, int(row["recipe_id"]))
@@ -542,30 +542,17 @@ def open_menu_item_alert_exists(
     return row is not None
 
 
-def open_menu_alert_exists(
-    connection: sqlite3.Connection,
-    menu_item_option_id: int,
-) -> bool:
-    row = connection.execute(
-        """
-        SELECT id
-        FROM menu_cost_alerts
-        WHERE menu_item_option_id = ? AND status = 'OPEN'
-        LIMIT 1
-        """,
-        (menu_item_option_id,),
-    ).fetchone()
-    return row is not None
-
-
 def option_to_output(
     connection: sqlite3.Connection,
     row: sqlite3.Row,
     base_price: int,
+    base: tuple[list[MenuIngredientOutput], float, bool],
+    open_threshold: float | None,
 ) -> MenuItemOptionOutput:
     components, current_cost, complete = calculate_menu_option(
         connection,
         int(row["id"]),
+        base,
     )
     reference = row["reference_cost"]
     change_percent = None
@@ -600,7 +587,11 @@ def option_to_output(
         change_percent=change_percent,
         cost_percent=cost_percent,
         cost_complete=complete,
-        has_open_alert=False,
+        # Current alerts are grouped by dish. Older databases also have option alerts.
+        has_open_alert=bool(row["option_alert"]) or (
+            bool(row["is_active"]) and open_threshold is not None
+            and change_percent is not None and change_percent >= open_threshold
+        ),
         components=components,
     )
 
@@ -619,7 +610,11 @@ def select_options(
             mio.alert_threshold_percent,
             mio.reference_cost,
             mio.display_order,
-            mio.is_active
+            mio.is_active,
+            EXISTS (
+                SELECT 1 FROM menu_cost_alerts a
+                WHERE a.menu_item_option_id = mio.id AND a.status = 'OPEN'
+            ) AS option_alert
         FROM menu_item_options AS mio
         JOIN service_options AS so ON so.id = mio.service_option_id
         WHERE mio.menu_item_id = ?
@@ -633,10 +628,14 @@ def menu_item_to_output(
     connection: sqlite3.Connection,
     row: sqlite3.Row,
 ) -> MenuItemOutput:
+    base = calculate_menu_ingredients(connection, int(row["id"]))
+    has_alert = open_menu_item_alert_exists(connection, int(row["id"]))
+    threshold = row["alert_threshold_percent"] if has_alert else None
     options = [
-        option_to_output(connection, option, int(row["base_price"]))
+        option_to_output(connection, option, int(row["base_price"]), base, threshold)
         for option in select_options(connection, int(row["id"]))
     ]
+    active = [opt for opt in options if opt.is_active]
     return MenuItemOutput(
         id=int(row["id"]),
         name=row["name"],
@@ -651,47 +650,42 @@ def menu_item_to_output(
             if row["reference_cost"] is not None
             else None
         ),
-        has_open_alert=open_menu_item_alert_exists(
-            connection,
-            int(row["id"]),
-        ),
+        has_open_alert=has_alert,
         display_order=int(row["display_order"]),
         is_active=bool(row["is_active"]),
         note=row["note"],
-        ingredients=calculate_menu_ingredients(
-            connection,
-            int(row["id"]),
-        )[0],
+        ingredients=base[0],
+        cost_complete=base[2] and bool(base[0] or active) and all(opt.cost_complete for opt in active),
         options=options,
     )
 
 
 def ingredient_signature_from_rows(rows: list[sqlite3.Row]) -> tuple:
-    return tuple(
+    return tuple(sorted(
         (
             int(row["item_id"]),
             int(row["unit_id"]),
             round(float(row["quantity"]), 9),
         )
         for row in rows
-    )
+    ))
 
 
 def ingredient_signature_from_payload(
     ingredients: list[MenuIngredientInput],
 ) -> tuple:
-    return tuple(
+    return tuple(sorted(
         (
             ingredient.item_id,
             ingredient.unit_id,
             round(float(ingredient.quantity), 9),
         )
         for ingredient in ingredients
-    )
+    ))
 
 
 def component_signature_from_rows(rows: list[sqlite3.Row]) -> tuple:
-    return tuple(
+    return tuple(sorted(
         (
             row["component_type"],
             int(row["item_id"]) if row["item_id"] is not None else None,
@@ -700,13 +694,13 @@ def component_signature_from_rows(rows: list[sqlite3.Row]) -> tuple:
             round(float(row["quantity"]), 9),
         )
         for row in rows
-    )
+    ))
 
 
 def component_signature_from_payload(
     components: list[MenuComponentInput],
 ) -> tuple:
-    return tuple(
+    return tuple(sorted(
         (
             component.component_type.strip().upper(),
             component.item_id,
@@ -715,7 +709,7 @@ def component_signature_from_payload(
             round(float(component.quantity), 9),
         )
         for component in components
-    )
+    ))
 
 
 def set_menu_item_base_reference_to_current(
@@ -748,7 +742,8 @@ def set_menu_item_all_references_to_current(
 ) -> None:
     set_menu_item_base_reference_to_current(connection, menu_item_id)
     for option in select_options(connection, menu_item_id):
-        set_menu_reference_to_current(connection, int(option["id"]))
+        if option["is_active"]:
+            set_menu_reference_to_current(connection, int(option["id"]))
 
 
 def menu_item_alert_candidate(
@@ -958,101 +953,6 @@ def set_menu_reference_to_current(
         (menu_item_option_id,),
     )
     return current_cost
-
-
-def refresh_menu_option_alert(
-    connection: sqlite3.Connection,
-    menu_item_option_id: int,
-) -> None:
-    row = connection.execute(
-        """
-        SELECT id, reference_cost, alert_threshold_percent, is_active
-        FROM menu_item_options
-        WHERE id = ?
-        """,
-        (menu_item_option_id,),
-    ).fetchone()
-    if row is None:
-        return
-
-    if not bool(row["is_active"]):
-        connection.execute(
-            """
-            UPDATE menu_cost_alerts
-            SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
-            WHERE menu_item_option_id = ? AND status = 'OPEN'
-            """,
-            (menu_item_option_id,),
-        )
-        return
-
-    _, current_cost, complete = calculate_menu_option(
-        connection,
-        menu_item_option_id,
-    )
-    if not complete or current_cost is None:
-        return
-
-    reference = row["reference_cost"]
-    if reference is None or float(reference) <= 0:
-        connection.execute(
-            "UPDATE menu_item_options SET reference_cost = ? WHERE id = ?",
-            (current_cost, menu_item_option_id),
-        )
-        return
-
-    reference_value = float(reference)
-    change_percent = (current_cost - reference_value) / reference_value * 100
-    threshold = float(row["alert_threshold_percent"])
-    open_alert = connection.execute(
-        """
-        SELECT id
-        FROM menu_cost_alerts
-        WHERE menu_item_option_id = ? AND status = 'OPEN'
-        LIMIT 1
-        """,
-        (menu_item_option_id,),
-    ).fetchone()
-
-    if change_percent >= threshold:
-        if open_alert is None:
-            connection.execute(
-                """
-                INSERT INTO menu_cost_alerts (
-                    menu_item_option_id,
-                    reference_cost,
-                    current_cost,
-                    change_percent,
-                    status,
-                    detected_at
-                )
-                VALUES (?, ?, ?, ?, 'OPEN', CURRENT_TIMESTAMP)
-                """,
-                (
-                    menu_item_option_id,
-                    reference_value,
-                    current_cost,
-                    change_percent,
-                ),
-            )
-        else:
-            connection.execute(
-                """
-                UPDATE menu_cost_alerts
-                SET current_cost = ?, change_percent = ?
-                WHERE id = ?
-                """,
-                (current_cost, change_percent, int(open_alert["id"])),
-            )
-    elif open_alert is not None:
-        connection.execute(
-            """
-            UPDATE menu_cost_alerts
-            SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """,
-            (int(open_alert["id"]),),
-        )
 
 
 def refresh_menu_cost_alerts_for_items(
@@ -1432,8 +1332,8 @@ def save_kitchen_print_items(payload: KitchenPrintBatch) -> list[KitchenPrintIte
 
 @router.get("/items", response_model=list[MenuItemOutput])
 def list_menu_items() -> list[MenuItemOutput]:
-    refresh_menu_cost_alerts_for_items()
     with connect() as connection:
+        connection.execute("BEGIN")
         rows = connection.execute(
             """
             SELECT
@@ -1465,6 +1365,7 @@ def list_menu_items() -> list[MenuItemOutput]:
 @router.get("/items/{menu_item_id}", response_model=MenuItemOutput)
 def get_menu_item(menu_item_id: int) -> MenuItemOutput:
     with connect() as connection:
+        connection.execute("BEGIN")
         row = select_menu_item(connection, menu_item_id)
         if row is None:
             raise HTTPException(
@@ -1488,6 +1389,7 @@ def create_menu_item(payload: MenuItemInput) -> MenuItemOutput:
         )
 
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         ensure_group(connection, payload.menu_group_id)
         ensure_unit(connection, payload.sale_unit_id)
         ensure_menu_item_name_unique(
@@ -1548,6 +1450,7 @@ def update_menu_item(
         )
 
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = select_menu_item(connection, menu_item_id)
         if existing is None:
             raise HTTPException(
@@ -1616,8 +1519,6 @@ def update_menu_item(
 def list_menu_cost_alerts(
     include_resolved: bool = False,
 ) -> list[MenuCostAlertOutput]:
-    refresh_menu_cost_alerts_for_items()
-
     with connect() as connection:
         where = "" if include_resolved else "WHERE a.status = 'OPEN'"
         rows = connection.execute(
@@ -1668,6 +1569,7 @@ def accept_menu_item_current_cost(
     menu_item_id: int,
 ) -> MenuItemOutput:
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         row = select_menu_item(connection, menu_item_id)
         if row is None:
             raise HTTPException(
@@ -1675,15 +1577,10 @@ def accept_menu_item_current_cost(
                 detail="Không tìm thấy món.",
             )
 
+        if not menu_item_to_output(connection, row).cost_complete:
+            raise HTTPException(409, "Chưa đủ giá nguyên liệu để cập nhật mốc Cost món.")
+
         set_menu_item_all_references_to_current(connection, menu_item_id)
-        connection.execute(
-            """
-            UPDATE menu_item_cost_alerts
-            SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
-            WHERE menu_item_id = ? AND status = 'OPEN'
-            """,
-            (menu_item_id,),
-        )
         connection.commit()
 
         updated = select_menu_item(connection, menu_item_id)
@@ -1702,25 +1599,9 @@ def accept_menu_option_current_cost(
     menu_item_option_id: int,
 ) -> MenuItemOptionOutput:
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
-            """
-            SELECT
-                mio.id,
-                mio.menu_item_id,
-                mio.service_option_id,
-                so.name AS service_option_name,
-                mio.extra_price,
-                mio.alert_threshold_percent,
-                mio.reference_cost,
-                mio.display_order,
-                mio.is_active,
-                mi.base_price
-            FROM menu_item_options AS mio
-            JOIN service_options AS so
-              ON so.id = mio.service_option_id
-            JOIN menu_items AS mi ON mi.id = mio.menu_item_id
-            WHERE mio.id = ?
-            """,
+            "SELECT menu_item_id FROM menu_item_options WHERE id = ?",
             (menu_item_option_id,),
         ).fetchone()
         if row is None:
@@ -1740,31 +1621,13 @@ def accept_menu_option_current_cost(
             )
 
         set_menu_reference_to_current(connection, menu_item_option_id)
+        refresh_menu_item_alert(connection, row["menu_item_id"])
         connection.commit()
 
-        updated = connection.execute(
-            """
-            SELECT
-                mio.id,
-                mio.service_option_id,
-                so.name AS service_option_name,
-                mio.extra_price,
-                mio.alert_threshold_percent,
-                mio.reference_cost,
-                mio.display_order,
-                mio.is_active
-            FROM menu_item_options AS mio
-            JOIN service_options AS so
-              ON so.id = mio.service_option_id
-            WHERE mio.id = ?
-            """,
-            (menu_item_option_id,),
-        ).fetchone()
-        assert updated is not None
-        output = option_to_output(
-            connection,
-            updated,
-            int(row["base_price"]),
+        updated = select_menu_item(connection, row["menu_item_id"])
+        output = next(
+            option for option in menu_item_to_output(connection, updated).options
+            if option.id == menu_item_option_id
         )
 
     backup_database(reason="menu-cost-reference-updated")
