@@ -278,6 +278,77 @@ def list_attendance(work_date: date) -> dict:
         }
 
 
+@router.get("/attendance/month")
+def list_attendance_month(
+    month: Annotated[str, Query(pattern=r"^\d{4}-(?:0[1-9]|1[0-2])$")],
+) -> dict:
+    try:
+        month_start = date.fromisoformat(month + "-01")
+        month_end = next_month(month_start)
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(422, "Tháng chấm công không hợp lệ.") from error
+
+    today = shop_now().date()
+    with closing(connect()) as connection:
+        shift_start = get_shift_start(connection)
+        employees = connection.execute("SELECT * FROM employees").fetchall()
+        records = connection.execute(
+            """
+            SELECT work_date, employee_id, state, paid_minutes
+            FROM employee_attendance
+            WHERE work_date >= ? AND work_date < ?
+            """,
+            (month_start.isoformat(), month_end.isoformat()),
+        ).fetchall()
+
+    by_day: dict[str, dict[str, sqlite3.Row]] = {}
+    for row in records:
+        by_day.setdefault(row["work_date"], {})[row["employee_id"]] = row
+
+    days = []
+    cursor = month_start
+    while cursor < month_end:
+        day_iso = cursor.isoformat()
+        day_records = by_day.get(day_iso, {})
+        total_staff = 0
+        present_count = 0
+        pending_count = 0
+        absent_count = 0
+        total_minutes = 0
+        for employee in employees:
+            record = day_records.get(employee["id"])
+            if record is None and not employed_on(employee, cursor):
+                continue
+            total_staff += 1
+            if record is None or record["state"] == "UNRECORDED":
+                continue
+            if record["state"] == "ABSENT":
+                absent_count += 1
+            elif record["state"] == "PRESENT":
+                present_count += 1
+                if record["paid_minutes"] is None:
+                    pending_count += 1
+                else:
+                    total_minutes += int(record["paid_minutes"])
+        days.append({
+            "date": day_iso,
+            "total_staff": total_staff,
+            "present_count": present_count,
+            "pending_count": pending_count,
+            "absent_count": absent_count,
+            "unrecorded_count": total_staff - present_count - absent_count,
+            "total_minutes": total_minutes,
+        })
+        cursor += timedelta(days=1)
+
+    return {
+        "today": today.isoformat(),
+        "shift_start": shift_start,
+        "month": month,
+        "days": days,
+    }
+
+
 @router.put("/attendance/settings")
 def update_shift_settings(payload: ShiftSettings) -> ShiftSettings:
     with closing(connect()) as connection, connection:
