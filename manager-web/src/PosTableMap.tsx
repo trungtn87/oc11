@@ -59,7 +59,7 @@ function Route({ order, target }: { order: SaleOrder; target?: RestaurantTable }
       <b>{order.table_name}</b><small>{order.area_name}</small>
     </div>
     <span className="arrow"><ArrowRightOutlined aria-hidden="true" /></span>
-    <div className={"box " + (target ? "free" : "blank")}><span>Bàn mới</span>
+    <div className={"box " + (target ? "to" : "blank")}><span>Bàn mới</span>
       <b>{target?.name ?? "Chưa chọn"}</b><small>{target?.area_name ?? "—"}</small>
     </div>
   </div>;

@@ -334,16 +334,16 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .pos-floor .free {
-  --face: #e8f6ff;
-  --edge: #97ccec;
-  --seat: #b9def6;
-  --label: #075c90;
+  --face: #f8fafc;
+  --edge: #9eb2c2;
+  --seat: #c5d3de;
+  --label: #2f4558;
 }
 .pos-floor .busy {
-  --face: #f0f3f6;
-  --edge: #d1dbe3;
-  --seat: #dae2e9;
-  --label: #566b7c;
+  --face: #065884;
+  --edge: #043e5d;
+  --seat: #4b98c3;
+  --label: #ffffff;
 }
 .pos-floor .from {
   --face: #fff5df;
@@ -352,10 +352,10 @@
   --label: #8c5002;
 }
 .pos-floor .to {
-  --face: #087bbb;
-  --edge: #046ba4;
-  --seat: #55afe1;
-  --label: white;
+  --face: #0f7a56;
+  --edge: #0a573d;
+  --seat: #4bb893;
+  --label: #ffffff;
 }
 .pos-floor .desk {
   position: relative;
@@ -377,10 +377,16 @@
     0 2px 0 var(--edge);
   border-color: var(--blue);
 }
+.pos-floor .desk.busy:not(:disabled):hover {
+  border-color: var(--edge);
+  box-shadow:
+    0 0 0 3px #087abb3d,
+    0 2px 0 var(--edge);
+}
 .pos-floor .desk.to {
   box-shadow:
     0 3px 0 var(--edge),
-    0 6px 16px #087bbb24;
+    0 6px 16px #0f7a5633;
 }
 .pos-floor .desk b {
   font-size: clamp(18px, 1.45vw, 23px);
@@ -425,7 +431,7 @@
   width: 23px;
   height: 23px;
   background: white;
-  color: var(--blue);
+  color: var(--face);
   position: absolute;
   right: 9px;
   top: 9px;
@@ -881,7 +887,7 @@
   .pos-floor .desk.to .tick {
     top: -6px;
     right: -4px;
-    border: 1px solid var(--blue);
+    border: 1px solid var(--face);
   }
   .pos-floor .legend {
     padding: 14px;
