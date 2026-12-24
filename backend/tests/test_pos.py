@@ -651,12 +651,11 @@ def test_pos_debt_checkout_releases_table_and_collects_once(tmp_path, monkeypatc
 
 
 def test_pos_invoice_request_is_draft_after_cash_payment(tmp_path, monkeypatch):
-    from backend.app import einvoice_policy
-
-    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
+    from backend.tests.test_einvoice import enable, local_client
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
-    with TestClient(app) as client:
+    with local_client() as client:
+        enable(client)
         item_id = seed_menu(db_path)
         order = client.post("/api/sales/orders", json={
             "items": [{"menu_item_id": item_id, "quantity": 1}],

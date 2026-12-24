@@ -28,7 +28,7 @@ Tám truy vấn đọc chạy trong một giao dịch SQLite. `as_of` trả gi�
 - Hai đường vào tải module riêng. Manager còn tải theo nhu cầu các trang hàng hóa, món thực đơn, cost, nhập hàng và sao lưu. Lỗi tải module có thao tác tải lại. Bản sửa đơn đang mở được giữ khi đi qua sidebar, chọn sửa đơn khác dùng form mới. Hoàn tất hoặc thoát qua nút Đơn bán hàng kết thúc phiên sửa.
 - Đơn bán lấy theo kỳ (mặc định hôm nay), nạp header, dòng món và phụ thu theo lô. Sổ tiền lấy theo khoảng ngày (mặc định tháng), vẫn có tổng cả kỳ và số dư chạy của từng dòng. Các khoảng tra cứu rất rộng có thể trả response lớn.
 - Phiếu nhập dùng `/api/purchase-receipts/page` với `page`, `page_size` (mặc định 30, tối đa 100), cùng bộ lọc tìm kiếm, nhà cung cấp và trạng thái. Trả `items`, `page`, `total_count`. API mảng cũ và endpoint mở chứng từ theo ID vẫn hoạt động. Trang tồn kho đầy đủ dùng truy vấn tập hợp riêng.
-- Hai cờ HĐĐT tiếp tục ở trạng thái tạm dừng. Các thay đổi schema chỉ thêm index. Tạo/chốt/hủy đơn, thu nợ, sửa/đảo phiếu, cập nhật kho/quỹ, định giá, in và đồng bộ sử dụng nghiệp vụ hiện hành.
+- HĐĐT dùng [cấu hình riêng](einvoice.md). Thay đổi schema của Dashboard chỉ thêm index. Tạo/chốt/hủy đơn, thu nợ, sửa/đảo phiếu, cập nhật kho/quỹ, định giá, in và đồng bộ sử dụng nghiệp vụ hiện hành.
 
 ## Kiểm thử và tái lập phép đo
 

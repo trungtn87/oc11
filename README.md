@@ -16,14 +16,14 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Bán hàng | POS, đơn bán hàng, khách hàng, [sơ đồ và chuyển bàn](docs/features/pos-table-transfer.md), phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |
 | In ấn POS | [Tự lưu và sao chép ảnh phiếu thanh toán](docs/features/receipt-image.md). Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, tùy chọn QR chuyển khoản trên phiếu tạm tính, cấu hình máy in Windows và mẫu in. |
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
-| Hóa đơn điện tử | **Tạm dừng.** Ẩn lựa chọn HĐĐT trên POS, menu HĐĐT và cấu hình MISA; backend chặn tạo yêu cầu mới. Bản nháp, lịch sử và cấu hình đã lưu được giữ nguyên. |
+| Hóa đơn điện tử | [Bật/tắt nhận yêu cầu, lưu nháp khi chốt đơn, tra cứu lịch sử và quản lý kết nối riêng](docs/features/einvoice.md). Mặc định tắt. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
-| Cài đặt | Khu vực/bàn, sao lưu; các cấu hình in được cung cấp trong giao diện quản lý/POS. Cấu hình HĐĐT tạm ẩn. |
+| Cài đặt | Khu vực/bàn, Android, sao lưu, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
 ### Giới hạn cần giữ khi phát hành
 
-- HĐĐT đang tạm dừng trong OC11: không tạo thêm bản nháp (`DRAFT`) khi thanh toán hoặc qua API riêng; không thay đổi cấu hình MISA. Thanh toán tiền mặt/chuyển khoản, ghi nợ và in phiếu POS vẫn hoạt động. CUKCUK tiếp tục là nguồn phát hành thật; OC11 không gọi API phát hành thật hoặc sandbox. Xem [trạng thái tạm dừng và kế hoạch chuyển giao](docs/features/meinvoice-handoff.md).
+- HĐĐT giai đoạn 1 chỉ lưu bản nháp. OC11 chưa gọi API nhà cung cấp, chưa lưu thông tin xác thực và chưa phát hành hóa đơn. [Hướng dẫn sử dụng](docs/features/einvoice.md).
 - Android: làm việc offline sau lần đồng bộ dữ liệu nền đầu tiên. Không tự đồng bộ nền; chỉ gửi dữ liệu khi người dùng bấm **Đồng bộ**.
 - Nghiệm thu thực tế trên Windows, máy in, LAN và Android phải thực hiện riêng; CI không thay thế kiểm thử tại quán.
 
@@ -217,6 +217,6 @@ IDEA -> DATABASE -> UI -> IMPLEMENT -> TEST -> LOCK
 - [04 — Hàng hóa](docs/features/04-items.md)
 - [Kiểm kho offline](docs/features/stocktake-offline.md)
 - [QR chuyển khoản trên phiếu tạm tính](docs/features/payment-qr.md)
-- [Bàn giao MISA meInvoice](docs/features/meinvoice-handoff.md)
+- [Hóa đơn điện tử và cấu hình kết nối](docs/features/einvoice.md)
 
 README là bản tổng quan kỹ thuật và vận hành; quy tắc chi tiết và trạng thái nghiệm thu theo tài liệu từng feature, mã nguồn và kết quả kiểm thử tương ứng.

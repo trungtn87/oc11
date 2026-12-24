@@ -1117,7 +1117,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS electronic_invoices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 sales_order_id INTEGER NOT NULL,
-                provider TEXT NOT NULL DEFAULT 'MISA_MEINVOICE',
+                provider TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'DRAFT'
                     CHECK (
                         status IN (
@@ -1166,6 +1166,51 @@ def init_db() -> None:
             VALUES (1, 'SANDBOX', '', '')
             """
         )
+
+        # Existing OC11 databases retain all historical drafts and legacy metadata.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS einvoice_connections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                provider TEXT NOT NULL,
+                environment TEXT NOT NULL CHECK(environment IN ('SANDBOX','PRODUCTION')),
+                company_tax_code TEXT NOT NULL,
+                invoice_type TEXT NOT NULL,
+                template TEXT NOT NULL,
+                invoice_series TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        for table, additions in {
+            "einvoice_integration_settings": {
+                "enabled": "INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))",
+                "seller_name": "TEXT NOT NULL DEFAULT ''",
+                "seller_address": "TEXT NOT NULL DEFAULT ''",
+                "connection_id": "INTEGER REFERENCES einvoice_connections(id)",
+            },
+            "electronic_invoices": {
+                "snapshot": "TEXT", "request_id": "TEXT", "request_hash": "TEXT",
+                "connection_id": "INTEGER REFERENCES einvoice_connections(id)",
+                "needs_review": "INTEGER NOT NULL DEFAULT 0",
+            },
+        }.items():
+            columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+            for column, definition in additions.items():
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_request
+            ON electronic_invoices(request_id) WHERE request_id IS NOT NULL
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS einvoice_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_id INTEGER REFERENCES electronic_invoices(id),
+                action TEXT NOT NULL, details TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
         connection.execute(
             """

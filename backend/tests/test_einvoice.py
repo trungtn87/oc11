@@ -1,12 +1,25 @@
-"""Cover the HĐĐT pause and the retained local-only draft workflow."""
+"""Runtime invoice settings, connection profiles and atomic local-only drafts."""
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import einvoice_policy
 from backend.app.main import app
 from backend.tests.test_sales import seed_sale_data
+
+
+def local_client():
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234),
+                      headers={"X-OC11-Local": "1"})
+
+
+def enable(client):
+    result = client.put("/api/einvoice/settings", json={
+        "enabled": True, "seller_name": "Ốc 11", "company_tax_code": "4800123456",
+        "seller_address": "Cao Bằng",
+    })
+    assert result.status_code == 200, result.text
+    return result.json()
 
 
 def _create_paid_order(client, ids, *, customer_id=None, request_einvoice=False):
@@ -40,7 +53,7 @@ def test_paused_einvoice_preserves_history_and_settings_and_rejects_writes(tmp_p
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
     monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
-    with TestClient(app) as client:
+    with local_client() as client:
         ids = seed_sale_data(db_path)
         customer = client.post("/api/pos/customers", json={"name": "Khách cũ"}).json()
         historical_order = _create_paid_order(client, ids, customer_id=customer["id"])
@@ -83,8 +96,7 @@ def test_paused_einvoice_preserves_history_and_settings_and_rejects_writes(tmp_p
             "company_tax_code": "9999999999",
             "invoice_series": "1C26TBB",
         })
-        assert update.status_code == 409
-        assert "tạm dừng" in update.json()["detail"]
+        assert update.status_code == 422
         for order in (historical_order, new_order):
             rejected = client.post(f"/api/einvoice/orders/{order['id']}/request")
             assert rejected.status_code == 409
@@ -102,7 +114,7 @@ def test_paused_invoice_payment_has_no_side_effects_and_normal_retry_succeeds(
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
     monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
-    with TestClient(app) as client:
+    with local_client() as client:
         ids = seed_sale_data(db_path)
         customer = client.post("/api/pos/customers", json={"name": "Khách thanh toán"}).json()
         created = client.post("/api/sales/orders", json={
@@ -150,28 +162,15 @@ def test_paused_invoice_payment_has_no_side_effects_and_normal_retry_succeeds(
 
 
 def test_einvoice_settings_are_nonsecret_and_never_activate_issuer(tmp_path, monkeypatch):
-    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
-    with TestClient(app) as client:
-        initial = client.get("/api/einvoice/settings")
-        assert initial.status_code == 200
-        assert initial.json()["enabled"] is True
-        assert initial.json()["issuance_source"] == "CUKCUK"
-        assert initial.json()["live_enabled"] is False
-        update = client.put(
-            "/api/einvoice/settings",
-            json={
-                "environment": "PRODUCTION",
-                "company_tax_code": "4800123456",
-                "invoice_series": "1C26TAA",
-            },
-        )
-        assert update.status_code == 200
-        assert update.json()["environment"] == "PRODUCTION"
-        assert update.json()["issuance_source"] == "CUKCUK"
-        assert update.json()["live_enabled"] is False
-        assert "access_token" not in update.json()
+    with local_client() as client:
+        initial = enable(client)
+        assert initial["enabled"] is True
+        assert initial["issuance_source"] == "MANUAL"
+        assert initial["connection_id"] is None
+        assert initial["live_enabled"] is False
+        assert "access_token" not in initial
         assert client.put(
             "/api/einvoice/settings",
             json={"issuance_source": "OC11", "live_enabled": True},
@@ -184,10 +183,10 @@ def test_einvoice_settings_are_nonsecret_and_never_activate_issuer(tmp_path, mon
 
 
 def test_einvoice_draft_created_once_after_paid_sale_and_preview(tmp_path, monkeypatch):
-    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
-    with TestClient(app) as client:
+    with local_client() as client:
+        enable(client)
         ids = seed_sale_data(db_path)
         customer = client.post(
             "/api/pos/customers",
@@ -206,7 +205,7 @@ def test_einvoice_draft_created_once_after_paid_sale_and_preview(tmp_path, monke
 
         first = client.post(f"/api/einvoice/orders/{order['id']}/request")
         assert first.status_code == 201, first.text
-        assert first.json()["sent_to_misa"] is False
+        assert first.json()["can_publish"] is False
         duplicate = client.post(f"/api/einvoice/orders/{order['id']}/request")
         assert duplicate.status_code == 409
         preview = client.get(f"/api/einvoice/orders/{order['id']}/preview")
@@ -216,7 +215,7 @@ def test_einvoice_draft_created_once_after_paid_sale_and_preview(tmp_path, monke
         assert data["total_amount"] == order["total_amount"]
         assert data["items"][0]["item_name_snapshot"] == "Mực hấp"
         assert data["can_publish"] is False
-        assert data["warnings"]
+        assert data["warnings"] == []
         rows_after = client.get("/api/einvoice/orders").json()
         assert rows_after[0]["invoice_status"] == "DRAFT"
 
@@ -229,10 +228,10 @@ def test_einvoice_draft_created_once_after_paid_sale_and_preview(tmp_path, monke
 
 
 def test_order_without_customer_cannot_be_requested(tmp_path, monkeypatch):
-    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
-    with TestClient(app) as client:
+    with local_client() as client:
+        enable(client)
         ids = seed_sale_data(db_path)
         order = _create_paid_order(client, ids)
         assert client.post(f"/api/einvoice/orders/{order['id']}/request").status_code == 422
@@ -242,10 +241,10 @@ def test_order_without_customer_cannot_be_requested(tmp_path, monkeypatch):
 
 
 def test_pos_invoice_draft_appears_in_web_and_no_duplicate(tmp_path, monkeypatch):
-    monkeypatch.setattr(einvoice_policy, "EINVOICE_ENABLED", True)
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
-    with TestClient(app) as client:
+    with local_client() as client:
+        enable(client)
         ids = seed_sale_data(db_path)
         customer = client.post("/api/pos/customers", json={"name": "Khách lẻ"}).json()
         order = _create_paid_order(
@@ -255,3 +254,203 @@ def test_pos_invoice_draft_appears_in_web_and_no_duplicate(tmp_path, monkeypatch
         assert result[0]["sales_order_id"] == order["id"]
         assert result[0]["invoice_status"] == "DRAFT"
         assert client.post(f"/api/einvoice/orders/{order['id']}/request").status_code == 409
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch):
+    path = tmp_path / "oc11.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    with local_client() as client:
+        ids = seed_sale_data(path)
+        assert client.get("/api/einvoice/availability").json() == {"enabled": False}
+        enable(client)
+        yield client, path, ids
+
+
+def new_order(client, ids):
+    result = client.post("/api/sales/orders", json={
+        "items": [{"menu_item_id": ids["menu_item_id"], "quantity": 1,
+                   "surcharges": [{"name": "Sốt", "amount": 3000}]}],
+        "surcharges": [{"name": "Dịch vụ", "amount": 7000}],
+    })
+    assert result.status_code == 201
+    return result.json()["id"]
+
+
+def profile(client, name, environment="PRODUCTION"):
+    result = client.post("/api/einvoice/connections", json={
+        "provider": name, "name": "Quán " + name, "company_tax_code": "4800123456",
+        "template": "1", "invoice_series": "1C26TAA", "invoice_type": "CASH_REGISTER",
+        "environment": environment,
+    })
+    assert result.status_code == 201, result.text
+    return {"connection_id": result.json()["id"], "revision": result.json()["revision"]}
+
+
+def test_connections_frozen_snapshot_and_history_when_disabled(shop):
+    client, path, ids = shop
+    sandbox = profile(client, "Thử", "SANDBOX")
+    assert client.put("/api/einvoice/selection", json=sandbox).status_code == 409
+    first = profile(client, "A")
+    second = profile(client, "B")
+    assert client.put("/api/einvoice/selection", json=first).status_code == 200
+    order_id = new_order(client, ids)
+    url = f"/api/sales/orders/{order_id}"
+    buyer = {"name": "  An  ", "email": "an@example.com"}
+    payload = {"fund_account_id": ids["fund_account_id"], "request_einvoice": True,
+               "invoice_buyer": buyer, "invoice_request_id": "request-000001"}
+    paid = client.post(url + "/pay", json=payload)
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["customer_id"] is None
+    assert client.post(url + "/pay", json=payload).status_code == 200
+    assert client.post(url + "/pay", json={**payload, "actual_received_amount": 100}).status_code == 409
+    assert client.put("/api/einvoice/selection", json=second).status_code == 200
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM electronic_invoices").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE source_type='SALE'").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0
+    edited = client.put(url, json={
+        "fund_account_id": ids["fund_account_id"], "actual_received_amount": 300000,
+        "items": [{"menu_item_id": ids["menu_item_id"], "quantity": 2}],
+    })
+    assert edited.status_code == 200, edited.text
+    other = _create_paid_order(client, ids)
+    assert client.post(f"/api/einvoice/orders/{other['id']}/request", json=buyer).status_code == 201
+    assert client.put("/api/einvoice/settings", json={
+        "enabled": False, "company_tax_code": "4800123456", "seller_name": "", "seller_address": ""
+    }).status_code == 200
+    from backend.app.database import init_db
+    init_db()
+    assert client.get("/api/einvoice/availability").json() == {"enabled": False}
+    result = client.get("/api/einvoice/records?provider=A&q=An").json()
+    assert result["total"] == 1
+    assert result["rows"][0]["needs_review"]
+    assert result["providers"] == ["A", "B"]
+    assert client.get("/api/einvoice/records?day=2000-01-01").json()["total"] == 0
+    assert client.get("/api/einvoice/records?day=invalid").status_code == 422
+    data = client.get(f"/api/einvoice/orders/{order_id}/preview").json()
+    assert data["seller"]["name"] == "Ốc 11"
+    assert data["customer"]["name"] == "An"
+    assert data["connection"]["provider"] == "A"
+    assert data["total_amount"] == 160000
+    assert data["items"][0]["surcharges"] == [{"name": "Sốt", "amount": 3000}]
+    assert data["order_surcharges"][0]["amount"] == 7000
+    assert data["invoice"]["status"] == "DRAFT"
+    assert data["can_publish"] is False
+
+
+@pytest.mark.parametrize("method", ["CASH", "BANK", "DEBT"])
+def test_independent_buyer_and_unchecked_flow(shop, method):
+    client, path, ids = shop
+    customer = client.post("/api/pos/customers", json={"name": "Khách nợ"}).json()
+    account = ids["fund_account_id"]
+    if method == "BANK":
+        account = client.post("/api/fund-accounts", json={"name": "Chuyển khoản", "type": "BANK"}).json()["id"]
+    for checked in [False, True]:
+        order_id = new_order(client, ids)
+        payload = {"payment_method": method, "request_einvoice": checked}
+        if checked:
+            payload["invoice_buyer"] = {"name": "Người nhận hóa đơn"}
+        if method == "DEBT":
+            payload["customer_id"] = customer["id"]
+        else:
+            payload["fund_account_id"] = account
+        result = client.post(f"/api/sales/orders/{order_id}/pay", json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["einvoice_requested"] is checked
+        if method == "DEBT":
+            assert result.json()["customer_id"] == customer["id"]
+            assert client.post(f"/api/sales/orders/{order_id}/pay",
+                               json={"fund_account_id": account}).status_code == 200
+        preview = client.get(f"/api/einvoice/orders/{order_id}/preview").json()
+        if checked:
+            assert preview["customer"]["name"] == "Người nhận hóa đơn"
+            assert preview["payment_method"] == method
+            assert preview["connection"] is None
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM electronic_invoices").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE source_type='SALE'").fetchone()[0] == 2
+
+
+def test_failure_to_save_draft_rolls_back_sale(shop, monkeypatch):
+    client, path, ids = shop
+    order_id = new_order(client, ids)
+    payload = {"request_einvoice": True, "fund_account_id": ids["fund_account_id"],
+               "invoice_buyer": {"name": "ABC", "customer_type": "ORGANIZATION"}}
+    before = _database_snapshot(path)
+    assert client.post(f"/api/sales/orders/{order_id}/pay", json=payload).status_code == 422
+    assert _database_snapshot(path) == before
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TRIGGER reject_draft BEFORE INSERT ON electronic_invoices
+                      BEGIN SELECT RAISE(ABORT, 'draft unavailable'); END""")
+    before = _database_snapshot(path)
+    payload["invoice_buyer"] = {"name": "ABC"}
+    assert client.post(f"/api/sales/orders/{order_id}/pay", json=payload).status_code == 503
+    assert _database_snapshot(path) == before
+
+
+def test_admin_only_and_no_credentials(shop):
+    client, path, ids = shop
+    other = TestClient(app)
+    assert other.get("/api/einvoice/availability").json() == {"enabled": True}
+    for route in ["settings", "connections", "records"]:
+        assert other.get("/api/einvoice/" + route).status_code == 403
+    assert other.put("/api/einvoice/settings", json={}).status_code == 403
+    config = profile(client, "B")
+    row = client.get("/api/einvoice/connections").json()[0]
+    fields = {k: v for k, v in row.items() if k not in ("id", "updated_at")}
+    url = f"/api/einvoice/connections/{row['id']}"
+    assert client.put(url, json={**fields, "token": "test"}).status_code == 422
+    assert client.put(url, json={**fields, "name": "Mới"}).json()["revision"] == 2
+    assert client.put("/api/einvoice/selection", json=config).status_code == 409
+    assert client.put(url, json=fields).status_code == 409
+    assert client.post("/api/einvoice/publish", json={}).status_code == 404
+
+
+def test_upgrade_keeps_pre_v2_metadata_and_drafts(tmp_path, monkeypatch):
+    from backend.app.database import init_db
+
+    path = tmp_path / "old.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE einvoice_integration_settings (
+                id INTEGER PRIMARY KEY, environment TEXT, company_tax_code TEXT,
+                invoice_series TEXT, updated_at TEXT
+            );
+            INSERT INTO einvoice_integration_settings VALUES
+                (1, 'PRODUCTION', '0100000000', '1C26TAA', '2026-01-01');
+            CREATE TABLE electronic_invoices (
+                id INTEGER PRIMARY KEY, sales_order_id INTEGER,
+                provider TEXT NOT NULL DEFAULT 'MISA_MEINVOICE', status TEXT,
+                invoice_series TEXT, invoice_number TEXT, external_id TEXT,
+                issued_at TEXT, created_at TEXT, updated_at TEXT
+            );
+            INSERT INTO electronic_invoices(id,sales_order_id,status) VALUES(9,99,'DRAFT');
+        """)
+    init_db()
+    init_db()
+    with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT enabled, company_tax_code, invoice_series, connection_id FROM einvoice_integration_settings"
+        ).fetchone() == (0, "0100000000", "1C26TAA", None)
+        assert db.execute("SELECT id, status, snapshot FROM electronic_invoices").fetchall() == [(9, "DRAFT", None)]
+        assert db.execute("SELECT COUNT(*) FROM einvoice_connections").fetchone()[0] == 0
+
+
+def test_disabled_between_checkout_and_confirmation(shop):
+    client, path, ids = shop
+    order_id = new_order(client, ids)
+    assert client.put("/api/einvoice/settings", json={
+        "enabled": False, "company_tax_code": "", "seller_name": "", "seller_address": ""
+    }).status_code == 200
+    url = f"/api/sales/orders/{order_id}/pay"
+    before = _database_snapshot(path)
+    blocked = client.post(url, json={"request_einvoice": True, "invoice_buyer": {"name": "An"},
+                                     "fund_account_id": ids["fund_account_id"]})
+    assert blocked.status_code == 409
+    assert _database_snapshot(path) == before
+    assert client.post(url, json={"fund_account_id": ids["fund_account_id"]}).status_code == 200
+    assert client.get("/api/einvoice/records").json()["total"] == 0

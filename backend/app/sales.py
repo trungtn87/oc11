@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 from collections import defaultdict, deque
@@ -16,7 +17,7 @@ from .consumption import record_sale_consumption
 from .daily_close import ensure_business_day_open
 from .database import connect
 from .numeric_inputs import PositiveQuantity
-from .einvoice_policy import ensure_einvoice_enabled
+from .einvoice_policy import InvoiceBuyer, create_draft, ensure_einvoice_enabled, log_event
 from .fund_transactions import next_reference_code
 from .menu import (
     calculate_menu_ingredients,
@@ -71,6 +72,8 @@ class SalePaymentInput(BaseModel):
     expected_total_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
     customer_id: int | None = None
     request_einvoice: bool = False
+    invoice_buyer: InvoiceBuyer | None = None
+    invoice_request_id: str | None = Field(default=None, min_length=12, max_length=80)
 
 
 class SaleSurchargeOutput(BaseModel):
@@ -1528,6 +1531,12 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 paid_at=paid_at,
             )
 
+        if existing["einvoice_requested"]:
+            connection.execute(
+                """UPDATE electronic_invoices SET needs_review=1, updated_at=?
+                   WHERE sales_order_id=? AND status='DRAFT'""", (changed_at, order_id),
+            )
+            log_event(connection, "ORDER_EDITED", details={"order_id": order_id})
         connection.commit()
 
         row = select_order(connection, order_id)
@@ -1543,8 +1552,6 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
 @router.post("/orders/{order_id}/pay", response_model=SaleOrderOutput)
 def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
     """Close a table with cash, bank, or debt; invoice request remains a draft."""
-    if payload.request_einvoice:
-        ensure_einvoice_enabled()
     paid_at = normalize_datetime(None)
 
     with connect() as connection:
@@ -1552,6 +1559,21 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
+        request_hash = None
+        if payload.request_einvoice:
+            if payload.invoice_request_id:
+                request_hash = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+                previous = connection.execute(
+                    "SELECT sales_order_id, snapshot, request_hash FROM electronic_invoices WHERE request_id=?",
+                    (payload.invoice_request_id,),
+                ).fetchone()
+                if previous:
+                    if (previous["sales_order_id"] == order_id and order["status"] == "PAID"
+                            and previous["request_hash"] == request_hash
+                            and json.loads(previous["snapshot"])["version"] == order["version"]):
+                        return order_to_output(connection, order)
+                    raise HTTPException(409, "Yêu cầu đã xử lý. Kiểm tra lại đơn bán.")
+            ensure_einvoice_enabled(connection)
         check_order_version(order, payload.expected_version)
         if (payload.expected_total_amount is not None and
                 payload.expected_total_amount != int(order["total_amount"])):
@@ -1590,7 +1612,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
             ensure_customer(connection, customer_id)
         if method == "DEBT" and customer_id is None:
             raise HTTPException(status_code=422, detail="Ghi nợ cần chọn khách hàng.")
-        if payload.request_einvoice and customer_id is None:
+        if payload.request_einvoice and customer_id is None and not payload.invoice_buyer:
             raise HTTPException(status_code=422, detail="Xuất HĐĐT cần chọn khách hàng.")
 
         if method != "DEBT":
@@ -1618,13 +1640,6 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                     "UPDATE sales_orders SET customer_id = ? WHERE id = ?",
                     (customer_id, order_id),
                 )
-            if payload.request_einvoice:
-                if bool(order["has_einvoice"]) or bool(order["einvoice_requested"]):
-                    raise HTTPException(status_code=409, detail="Đơn đã có yêu cầu HĐĐT.")
-                connection.execute(
-                    "INSERT INTO electronic_invoices (sales_order_id, status) VALUES (?, 'DRAFT')",
-                    (order_id,),
-                )
 
         if method == "DEBT":
             connection.execute(
@@ -1648,6 +1663,12 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                 ),
                 paid_at=paid_at,
             )
+        if payload.request_einvoice:
+            try:
+                create_draft(connection, order_id, payload.invoice_buyer,
+                             payload.invoice_request_id, request_hash)
+            except sqlite3.DatabaseError as exc:
+                raise HTTPException(503, "Không lưu được hồ sơ HĐĐT. Đơn chưa chốt.") from exc
         connection.commit()
         row = select_order(connection, order_id)
         assert row is not None
@@ -1694,6 +1715,7 @@ def void_order(
         )
 
         if order["einvoice_requested"]:
+            log_event(connection, "CANCELLED", details={"order_id": order_id, "reason": reason})
             connection.execute(
                 """UPDATE electronic_invoices SET status = 'CANCELLED', updated_at = ?
                    WHERE sales_order_id = ? AND status = 'DRAFT' AND issued_at IS NULL""",

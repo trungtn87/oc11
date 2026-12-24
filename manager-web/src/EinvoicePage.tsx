@@ -1,201 +1,165 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
-import {
-  getEinvoiceOrders, getEinvoicePreview, getEinvoiceSettings, requestEinvoice,
-  updateEinvoiceSettings
-} from "./api";
-import type { EinvoiceOrder, EinvoicePreview, EinvoiceSettings } from "./api";
-import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
+import { Alert, Button, Card, Descriptions, Input, Modal, Select, Space, Table, Tag, message } from "antd";
+import { request } from "./api";
+import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
+import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
 
-const { Title, Text } = Typography;
+type RecordRow = {
+  id: number; sales_order_id: number; order_code: string; status: string; created_at: string;
+  provider: string; invoice_number: string | null; needs_review: number; buyer: string;
+  tax_code: string; total_amount: number;
+};
+type Result = { rows: RecordRow[]; total: number; providers: string[] };
+type Preview = {
+  sales_order_id: number; order_code: string; total_amount: number; warnings: string[];
+  customer: Partial<PosCustomerInput>; seller?: { name: string; address: string; tax_code: string };
+  payment_method: string; actual_received_amount: number | null;
+  connection?: { name: string; invoice_series: string; template: string; provider: string };
+  items: Pick<SaleOrderItem, "id" | "quantity" | "item_name_snapshot" | "option_name_snapshot" |
+    "unit_name_snapshot" | "unit_price" | "surcharges" | "line_total" | "surcharge_total">[];
+  order_surcharges: Pick<SaleSurcharge, "name" | "amount">[];
+  invoice: { status: string; id: number; invoice_series: string; invoice_number: string; issued_at: string };
+};
+type Paid = { sales_order_id: number; order_code: string; total_amount: number;
+  invoice_status: string; customer_name: string | null };
 
-function formatMoney(value: number) {
-  return new Intl.NumberFormat("vi-VN").format(value) + " đ";
-}
+const labels: Record<string, string> = {
+  DRAFT: "Chờ phát hành", CANCELLED: "Đã hủy", ISSUED: "Đã phát hành",
+  ADJUSTED: "Đã điều chỉnh", REPLACED: "Đã thay thế"
+};
+const money = (n: number) => n.toLocaleString("vi-VN") + " đ";
+const errorText = (err: unknown) => err instanceof Error ? err.message : "Không tải được dữ liệu.";
 
-function invoiceLabel(value: string) {
-  if (value === "DRAFT") return EINVOICE_DRAFT_LABEL;
-  if (value === "ISSUED") return "Đã phát hành";
-  if (value === "NOT_REQUESTED") return "Chưa yêu cầu";
-  if (value === "CANCELLED") return "Đã hủy";
-  return value;
-}
-
-export function EinvoiceRequestsPage() {
-  return EINVOICE_ENABLED ? <ActiveEinvoiceRequestsPage /> : <EinvoicePausedNotice />;
-}
-
-function EinvoicePausedNotice() {
-  return <Alert type="info" showIcon
-    message="Chức năng hóa đơn điện tử đang tạm dừng"
-    description="Các bản nháp, hóa đơn và cấu hình đã lưu vẫn được giữ lại. Thanh toán và in phiếu bán hàng tiếp tục hoạt động bình thường." />;
-}
-
-function ActiveEinvoiceRequestsPage() {
-  const [rows, setRows] = useState<EinvoiceOrder[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<EinvoicePreview | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [messageApi, contextHolder] = message.useMessage();
-
-  async function load() {
-    setBusy(true);
-    try {
-      setRows(await getEinvoiceOrders());
-    } catch (error) {
-      messageApi.error(error instanceof Error ? error.message : "Không tải được danh sách HĐĐT.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => { void load(); }, []);
-
-  async function openPreview(id: number) {
-    setPreviewBusy(true);
-    try {
-      setPreview(await getEinvoicePreview(id));
-    } catch (error) {
-      messageApi.error(error instanceof Error ? error.message : "Không xem được đơn.");
-    } finally {
-      setPreviewBusy(false);
-    }
-  }
-
-  async function request(id: number) {
-    try {
-      await requestEinvoice(id);
-      messageApi.success("Đã tạo yêu cầu HĐĐT. Chưa gửi MISA.");
-      await load();
-    } catch (error) {
-      messageApi.error(error instanceof Error ? error.message : "Không tạo được yêu cầu.");
-    }
-  }
-
-  return <>
-    {contextHolder}
-    <div className="page-heading"><Title level={3}>Hóa đơn điện tử</Title></div>
-    <Alert type="warning" showIcon style={{ marginBottom: 16 }}
-      message="CUKCUK vẫn là hệ thống phát hành hóa đơn thật"
-      description="POS Ốc 11 chỉ lập yêu cầu và kiểm tra dữ liệu. Không có thao tác phát hành MISA trong giai đoạn này. Đối chiếu hóa đơn đã phát hành trên CUKCUK để tránh xuất trùng."
-    />
-    <Card>
-      <Space style={{ marginBottom: 12 }}>
-        <Button onClick={() => void load()} loading={busy}>Làm mới</Button>
-        <Text type="secondary">Hiển thị tối đa 500 đơn đã chốt gần nhất.</Text>
-      </Space>
-      <Table<EinvoiceOrder> rowKey="sales_order_id" dataSource={rows} loading={busy}
-        size="middle" scroll={{ x: 850 }} pagination={{ pageSize: 15 }}
-        columns={[
-          { title: "Đơn bán", dataIndex: "order_code", width: 155 },
-          { title: "Thời gian", dataIndex: "order_time", width: 165,
-            render: (value: string) => value.slice(0, 16).replace("T", " ") },
-          { title: "Khách hàng", dataIndex: "customer_name",
-            render: (value: string | null) => value || "Chưa chọn" },
-          { title: "Số tiền", dataIndex: "total_amount", align: "right", width: 140,
-            render: (value: number) => formatMoney(value) },
-          { title: "HĐĐT", dataIndex: "invoice_status", width: 150,
-            render: (value: string) => <Tag color={value === "ISSUED" ? "green" : "default"}>{invoiceLabel(value)}</Tag> },
-          { title: "Thao tác", key: "actions", width: 240,
-            render: (_, row) => <Space>
-              <Button onClick={() => void openPreview(row.sales_order_id)} loading={previewBusy}>Xem dữ liệu</Button>
-              <Button type="primary"
-                disabled={row.invoice_status !== "NOT_REQUESTED" || !row.customer_name}
-                onClick={() => Modal.confirm({
-                  title: "Tạo yêu cầu HĐĐT?",
-                  content: "Chức năng này chỉ lưu bản nháp trên POS Ốc 11; chưa gửi MISA.",
-                  okText: "Tạo yêu cầu",
-                  cancelText: "Đóng",
-                  onOk: async () => { await request(row.sales_order_id); }
-                })}
-              >Tạo yêu cầu</Button>
-            </Space> }
-        ]}
-      />
-    </Card>
-    <Modal open={!!preview} title={preview ? "Kiểm tra dữ liệu · " + preview.order_code : ""}
-      onCancel={() => setPreview(null)} footer={<Button onClick={() => setPreview(null)}>Đóng</Button>}
-      width={750}>
-      {preview && <>
-        <p><b>Khách hàng:</b> {preview.customer.name || "Chưa chọn"} · MST: {preview.customer.tax_code || "—"}</p>
-        <p><b>Địa chỉ:</b> {preview.customer.address || "—"}</p>
-        <Table size="small" rowKey="id" pagination={false} dataSource={preview.items}
-          columns={[
-            { title: "Món", key: "name", render: (_, row) =>
-              row.item_name_snapshot + (row.option_name_snapshot ? " · " + row.option_name_snapshot : "") },
-            { title: "SL", dataIndex: "quantity", width: 55 },
-            { title: "Đơn giá", dataIndex: "unit_price", align: "right", render: formatMoney },
-            { title: "Thành tiền", key: "total", align: "right",
-              render: (_, row) => formatMoney(row.line_total + row.surcharge_total) }
-          ]}/>
-        {preview.order_surcharges.length > 0 && <p>
-          Phụ thu đơn: {preview.order_surcharges.map(item => item.name + ": " + formatMoney(item.amount)).join("; ")}
-        </p>}
-        <p style={{ textAlign: "right" }}><b>Tổng đơn: {formatMoney(preview.total_amount)}</b></p>
-        <Alert showIcon type="warning" message="Chưa đủ điều kiện phát hành từ POS"
-          description={<ul style={{ marginBottom: 0 }}>{preview.warnings.map((text, index) =>
-            <li key={index}>{text}</li>)}</ul>} />
-      </>}
-    </Modal>
-  </>;
-}
-
-export function EinvoiceSettingsPanel() {
-  return EINVOICE_ENABLED ? <ActiveEinvoiceSettingsPanel /> : <EinvoicePausedNotice />;
-}
-
-function ActiveEinvoiceSettingsPanel() {
-  const [data, setData] = useState<EinvoiceSettings | null>(null);
+export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
+  const [filters, setFilters] = useState({ page: 1, q: "", status: "", provider: "", day: "" });
+  const [result, setResult] = useState<Result>({ rows: [], providers: [], total: 0 });
+  const [enabled, setEnabled] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [orders, setOrders] = useState<Paid[]>();
+  const [orderId, setOrderId] = useState<number>();
+  const [buyer, setBuyer] = useState(emptyBuyer);
   const [saving, setSaving] = useState(false);
-  const [messageApi, contextHolder] = message.useMessage();
+  const [api, holder] = message.useMessage();
 
   useEffect(() => {
-    void getEinvoiceSettings().then(setData).catch(() => messageApi.error("Không tải được cấu hình MISA."));
-  }, []);
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const query = new URLSearchParams({ ...filters, page: String(filters.page) });
+    setLoading(true);
+    Promise.all([request<Result>("/api/einvoice/records?" + query, options),
+      request<{ enabled: boolean }>("/api/einvoice/availability", options)])
+      .then(([data, settings]) => {
+        if (controller.signal.aborted) return;
+        setResult(data);
+        setEnabled(settings.enabled);
+        setError("");
+      }).catch(err => { if (!controller.signal.aborted) setError(errorText(err)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [filters]);
 
-  async function save() {
-    if (!data) return;
+  async function show(row: RecordRow) {
+    try {
+      setPreview(await request<Preview>(`/api/einvoice/orders/${row.sales_order_id}/preview?invoice_id=${row.id}`));
+    } catch (err) { api.error(errorText(err)); }
+  }
+  async function start() {
+    try {
+      const data = await request<Paid[]>("/api/einvoice/orders");
+      setOrderId(undefined);
+      setBuyer(emptyBuyer);
+      setOrders(data.filter(row => row.invoice_status === "NOT_REQUESTED"));
+    } catch (err) { api.error(errorText(err)); }
+  }
+  async function create() {
+    if (!orderId) return;
+    const error = buyerError(buyer);
+    if (error) { api.warning(error); return; }
     setSaving(true);
     try {
-      const saved = await updateEinvoiceSettings({
-        environment: data.environment, company_tax_code: data.company_tax_code,
-        invoice_series: data.invoice_series
-      });
-      setData(saved);
-      messageApi.success("Đã lưu thông tin MISA. Nguồn phát hành vẫn là CUKCUK.");
-    } catch (error) {
-      messageApi.error(error instanceof Error ? error.message : "Không lưu được cấu hình.");
-    } finally {
-      setSaving(false);
-    }
+      await request(`/api/einvoice/orders/${orderId}/request`, { method: "POST", body: JSON.stringify(buyer) });
+      api.success("Đã lưu yêu cầu HĐĐT. Chưa phát hành.");
+      setOrders(undefined);
+      setFilters({ page: 1, q: "", status: "", provider: "", day: "" });
+    } catch (err) { api.error(errorText(err)); }
+    finally { setSaving(false); }
   }
-
-  return <>
-    {contextHolder}
-    <Card title="Kết nối MISA meInvoice" loading={!data}>
-      <Alert type="warning" showIcon style={{ marginBottom: 16 }}
-        message="Chế độ an toàn: CUKCUK vẫn phát hành thật"
-        description="Không nhập AppID, mật khẩu hay Access Token vào màn hình này. Chưa cho phép kích hoạt phát hành trực tiếp khi chưa hoàn thành nghiệm thu."/>
-      {data && <Space direction="vertical" size="middle" style={{ width: "100%", maxWidth: 520 }}>
-        <div><Text strong>Nhà cung cấp</Text><Input readOnly value="MISA meInvoice"/></div>
-        <div><Text strong>Nguồn phát hành thực tế</Text><Input readOnly value="CUKCUK"/></div>
-        <div><Text strong>Môi trường chuẩn bị</Text>
-          <Select style={{ width: "100%" }} value={data.environment}
-            onChange={value => setData({ ...data, environment: value })}
-            options={[{ value: "SANDBOX", label: "Thử nghiệm (Sandbox)" },
-              { value: "PRODUCTION", label: "Chính thức (chỉ lưu cấu hình, không kích hoạt)" }]}/>
-        </div>
-        <div><Text strong>Mã số thuế người bán</Text>
-          <Input maxLength={32} value={data.company_tax_code}
-            onChange={event => setData({ ...data, company_tax_code: event.target.value })}/>
-        </div>
-        <div><Text strong>Ký hiệu mẫu hóa đơn MISA</Text>
-          <Input maxLength={32} value={data.invoice_series}
-            onChange={event => setData({ ...data, invoice_series: event.target.value })}
-            placeholder="Nhập đúng ký hiệu đã đăng ký với MISA"/>
-        </div>
-        <Button type="primary" loading={saving} onClick={() => void save()}>Lưu cấu hình</Button>
+  return <Card title="Hóa đơn điện tử">
+    {holder}
+    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+      {error ? <Alert type="error" message={error} /> :
+        <Alert type="info" showIcon message={enabled
+          ? "Chế độ thủ công. OC11 chỉ lưu yêu cầu, chưa gửi hóa đơn đến nhà cung cấp."
+          : "Đang tắt nhận yêu cầu mới. Bạn vẫn có thể tra cứu lịch sử."} />}
+      <Space wrap>
+        <Input.Search key={filters.q} defaultValue={filters.q} allowClear placeholder="Mã đơn, khách, MST, số HĐ" style={{ width: 260 }}
+          maxLength={120} onSearch={q => setFilters({ ...filters, page: 1, q })} />
+        <Select style={{ width: 190 }} value={filters.status}
+          options={[{ value: "", label: "Tất cả trạng thái" }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]}
+          onChange={status => setFilters({ ...filters, page: 1, status })} />
+        <Select style={{ width: 210 }} value={filters.provider}
+          options={[{ value: "", label: "Tất cả nhà cung cấp" }, ...result.providers.map(value => ({ value, label: value }))]}
+          onChange={provider => setFilters({ ...filters, page: 1, provider })} />
+        <label>Ngày tạo <Input type="date" style={{ width: 157 }} value={filters.day}
+          onChange={e => setFilters({ ...filters, day: e.target.value, page: 1 })} /></label>
+        <Button onClick={() => setFilters({ ...filters })}>Tải lại</Button>
+        {enabled && !error && <Button type="primary" onClick={start}>Tạo yêu cầu từ đơn đã chốt</Button>}
+      </Space>
+      <Table<RecordRow> rowKey="id" loading={loading} dataSource={result.rows} size="middle" scroll={{ x: 1060 }}
+        locale={{ emptyText: "Chưa có hồ sơ HĐĐT" }}
+        pagination={{ current: filters.page, total: result.total, pageSize: 25, showSizeChanger: false,
+          onChange: page => setFilters({ ...filters, page }) }}
+        columns={[
+          { title: "Hồ sơ", render: (_, r) => <Button type="link" onClick={() => show(r)}>HĐ-{r.id}</Button> },
+          { title: "Đơn bán", render: (_, r) => <Button type="link" onClick={() => onOpenOrder(r.sales_order_id)}>{r.order_code}</Button> },
+          { title: "Ngày tạo", render: (_, r) => new Date(r.created_at.replace(" ", "T") + "Z").toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) },
+          { title: "Người mua", render: (_, r) => <>{r.buyer || "—"}<br />{r.tax_code}</> },
+          { title: "Tổng tiền", align: "right", render: (_, r) => money(r.total_amount) },
+          { title: "Nhà cung cấp", render: (_, r) => r.provider || "—" },
+          { title: "Trạng thái", render: (_, r) => <>
+            <Tag color={r.status === "DRAFT" ? "orange" : r.status === "ISSUED" ? "green" : undefined}>{labels[r.status]}</Tag>
+            {!!r.needs_review && <Tag color="red">Cần kiểm tra</Tag>}
+          </> },
+          { title: "Số HĐ", render: (_, r) => r.invoice_number || "—" },
+          { title: "", render: (_, r) => <Button onClick={() => show(r)}>Chi tiết</Button> }
+        ]} />
+    </Space>
+    <Modal open={!!orders} title="Tạo yêu cầu từ đơn đã chốt" okText="Lưu yêu cầu" cancelText="Đóng"
+      okButtonProps={{ disabled: !orderId }} confirmLoading={saving} onOk={create} onCancel={() => !saving && setOrders(undefined)}>
+      <Select showSearch optionFilterProp="label" style={{ width: "100%", marginBottom: 14 }}
+        placeholder="Chọn trong 500 đơn đã chốt gần nhất" value={orderId} disabled={saving}
+        options={orders?.map(row => ({ value: row.sales_order_id,
+          label: [row.order_code, row.customer_name, money(row.total_amount)].filter(Boolean).join(" · ") }))}
+        onChange={id => { setOrderId(id); setBuyer(emptyBuyer); }} />
+      <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
+    </Modal>
+    <Modal width={840} open={!!preview} title={preview && `HĐ-${preview.invoice.id} · ${preview.order_code} · ${labels[preview.invoice.status]}`}
+      onCancel={() => setPreview(undefined)} footer={<Button onClick={() => setPreview(undefined)}>Đóng</Button>}>
+      {preview && <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+        {preview.warnings.map(w => <Alert key={w} type="warning" message={w} />)}
+        <Descriptions bordered size="small" column={1} items={[
+          { key: "seller", label: "Người bán", children: [preview.seller?.name, preview.seller?.tax_code, preview.seller?.address].filter(Boolean).join(" · ") || "—" },
+          { key: "buyer", label: "Người mua", children: [preview.customer.name, preview.customer.tax_code, preview.customer.address,
+            preview.customer.contact_name, preview.customer.phone, preview.customer.email].filter(Boolean).join(" · ") || "—" },
+          { key: "profile", label: "Cấu hình khi lập", children: [preview.connection?.name, preview.connection?.provider,
+            preview.connection?.template, preview.connection?.invoice_series].filter(Boolean).join(" · ") || "—" },
+          { key: "pay", label: "Thanh toán", children: ({ CASH: "Tiền mặt", BANK: "Chuyển khoản", DEBT: "Ghi nợ" } as Record<string,string>)[preview.payment_method] },
+          { key: "number", label: "Hóa đơn", children: [preview.invoice.invoice_series, preview.invoice.invoice_number, preview.invoice.issued_at].filter(Boolean).join(" · ") || "—" }
+        ]} />
+        <Table rowKey="id" size="small" dataSource={preview.items} pagination={false}
+          columns={[
+            { title: "Món", render: (_, r) => <>{r.item_name_snapshot} {r.option_name_snapshot}
+              {r.surcharges.map((s, i) => <div key={i}>{s.name} +{money(s.amount)}</div>)}</> },
+            { title: "SL", render: (_, r) => r.quantity + " " + r.unit_name_snapshot },
+            { title: "Đơn giá", render: (_, r) => money(r.unit_price) },
+            { title: "Thành tiền", render: (_, r) => money(r.line_total + r.surcharge_total) }
+          ]} />
+        {preview.order_surcharges.map((s, i) => <div key={i}>{s.name} +{money(s.amount)}</div>)}
+        <strong>Tổng đơn {money(preview.total_amount)}</strong>
+        <Button onClick={() => onOpenOrder(preview.sales_order_id)}>Mở đơn bán gốc</Button>
       </Space>}
-    </Card>
-  </>;
+    </Modal>
+  </Card>;
 }

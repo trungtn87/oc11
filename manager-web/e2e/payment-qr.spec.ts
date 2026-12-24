@@ -200,3 +200,43 @@ test("a failed print still allows a PNG download without another payment", async
   expect(state.payments).toHaveLength(1);
   expect(state.prints).toHaveLength(1);
 });
+
+for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
+  test("POS invoice " + mode + " keeps a single cash payment", async ({ page }, testInfo) => {
+    const state = await mockPos(page);
+    state.accounts.push({ ...state.accounts[0], id: 7, name: "Quỹ thu ngân", type: "CASH" });
+    await page.route("**/api/einvoice/availability", route => mode === "unavailable"
+      ? route.abort() : route.fulfill({ json: { enabled: mode !== "off" } }));
+    await openCheckout(page);
+    await page.locator(".pos-checkout-actions").getByRole("button", { name: "Thanh toán", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Thanh toán · BH000001" });
+    await dialog.getByRole("button", { name: /Tiền mặt/ }).click();
+    const checkbox = dialog.getByRole("checkbox", { name: "Xuất HĐĐT" });
+    if (mode === "off" || mode === "unavailable") {
+      await expect(checkbox).toHaveCount(0);
+    } else {
+      await expect(checkbox).toBeVisible();
+      await expect(checkbox).not.toBeChecked();
+      await checkbox.check();
+      await dialog.getByLabel("Tên người mua").fill("Nguyễn An");
+      if (mode === "unchecked") await checkbox.uncheck();
+    }
+    await dialog.screenshot({ path: testInfo.outputPath("cash-" + mode + ".png") });
+    if (mode === "checked") {
+      await dialog.getByRole("button", { name: "Kiểm tra thông tin" }).click();
+      await expect(dialog.getByText("Nguyễn An")).toBeVisible();
+      expect(state.payments).toHaveLength(0);
+      await dialog.getByRole("button", { name: "Thanh toán và lưu yêu cầu HĐĐT" }).click();
+    } else {
+      await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
+    }
+    await expect.poll(() => state.payments.length).toBe(1);
+    expect(state.payments[0]).toMatchObject({ request_einvoice: mode === "checked", payment_method: "CASH" });
+    if (mode === "checked") {
+      expect(state.payments[0].invoice_buyer).toMatchObject({ name: "Nguyễn An" });
+      expect(state.payments[0].invoice_request_id).toBeTruthy();
+    } else {
+      expect(state.payments[0]).not.toHaveProperty("invoice_buyer");
+    }
+  });
+}

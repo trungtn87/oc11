@@ -15,7 +15,6 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import ReceiptImageButton from "./ReceiptImageButton";
-import { EINVOICE_DRAFT_LABEL, EINVOICE_ENABLED } from "./features";
 
 import {
   createSaleOrder,
@@ -1599,15 +1598,15 @@ export function SalesOrdersPage({
     {
       title: "HĐĐT",
       dataIndex: "has_einvoice",
-      width: EINVOICE_ENABLED ? 95 : 175,
+      width: 145,
       responsive: ["xl"],
       render: (value: boolean, row) =>
         value ? (
           <Tag color="blue">Đã xuất</Tag>
         ) : row.einvoice_requested ? (
-          <Tag color={EINVOICE_ENABLED ? "processing" : "default"}>{EINVOICE_DRAFT_LABEL}</Tag>
+          <Tag color="processing">Chờ phát hành</Tag>
         ) : (
-          <Tag>Chưa xuất</Tag>
+          <Tag>Chưa ghi nhận</Tag>
         )
     },
     {
@@ -1781,7 +1780,7 @@ export function SalesOrdersPage({
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>
                   {selected.has_einvoice ? "Đã phát hành" :
-                    selected.einvoice_requested ? EINVOICE_DRAFT_LABEL : "Chưa phát hành"}
+                    selected.einvoice_requested ? "Chờ phát hành" : "Chưa ghi nhận"}
                 </strong>
               </div>
               <div>
