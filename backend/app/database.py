@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def get_db_path() -> Path:
@@ -1566,6 +1566,18 @@ def init_db() -> None:
         """)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_reconciliation_day ON daily_reconciliations(business_day,id)"
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS daily_reopenings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_day TEXT NOT NULL,
+                reconciliation_id INTEGER NOT NULL UNIQUE REFERENCES daily_reconciliations(id),
+                reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+                reopened_at TEXT NOT NULL
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reopening_day ON daily_reopenings(business_day,id)"
         )
         connection.execute("""
             CREATE TABLE IF NOT EXISTS closed_day_overrides (

@@ -398,3 +398,30 @@ def test_failed_migration_does_not_mark_version(monkeypatch):
     assert_legacy_db(database.get_db_path())
     snapshot, = settings.default_backup_folder().glob("oc11_before-upgrade_*.db")
     assert_legacy_db(snapshot)
+
+
+def test_upgrade_v1_keeps_closed_days_and_reopenings_across_restarts(tmp_path, cashier_client):
+    folder = tmp_path / "drive"
+    settings.update_settings(lambda data: data.update(backup_folder=str(folder)))
+    day = "2025-11-12"
+    record = (7, day, day + "T22:30", '{"day":"2025-11-12"}', '{"1":50000}', "Đã đếm")
+    database.init_db()
+    with closing(database.connect()) as db, db:
+        db.execute("DROP TABLE daily_reopenings")
+        db.execute("PRAGMA user_version = 1")
+        db.execute("INSERT INTO daily_reconciliations VALUES (?,?,?,?,?,?)", record)
+    url = "/api/reports/closing"
+    with cashier_client(app) as client:
+        assert client.get(url, params={"day": day}).json()["is_closed"]
+        assert client.post(url + "/reopen", json={
+            "day": day, "reconciliation_id": 7, "reason": "Còn bàn mở",
+        }).status_code == 201
+    with cashier_client(app) as client:
+        result = client.get(url, params={"day": day}).json()
+        assert not result["is_closed"] and result["history"][0]["reopen_reason"] == "Còn bàn mở"
+    snapshot, = folder.glob(f"oc11_before-upgrade_v1-v{database.SCHEMA_VERSION}_*.db")
+    with closing(sqlite3.connect(snapshot)) as before, closing(database.connect()) as after:
+        assert before.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert not before.execute("SELECT 1 FROM sqlite_master WHERE name='daily_reopenings'").fetchone()
+        for db in (before, after):
+            assert tuple(db.execute("SELECT * FROM daily_reconciliations").fetchone()) == record

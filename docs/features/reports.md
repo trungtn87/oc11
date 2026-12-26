@@ -4,11 +4,17 @@ Mở **OC11.exe**, vào [web quản lý tại quán](http://127.0.0.1:8000/) r�
 
 ## Chốt ngày
 
-1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Xem cảnh báo đơn đang mở. Chỉ đơn đã chốt mới vào doanh thu. Gửi hết phiếu từ điện thoại nếu có.
+1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Gửi hết phiếu từ điện thoại. Nếu còn đơn mở đến hết ngày đã chọn, kể cả đơn từ hôm trước hoặc đơn mang về, nút lưu sẽ bị khóa. Xem mã đơn, bàn, khu vực và giờ mở trong cảnh báo. Thanh toán hoặc hủy từng đơn trên POS rồi chọn **Tải lại**.
 2. Đối chiếu doanh thu theo ngày bán với tiền thực vào quỹ. Khoản thu nợ cũ đã nằm trong tiền bán thu trong ngày. Tương tự, tiền thực chi có thể là thanh toán cho phiếu nhập ngày trước.
 3. Đếm từng quỹ tiền mặt đang dùng, nhập cả số 0 nếu quỹ trống. Các tài khoản ngân hàng có thể để trống nếu chưa đối chiếu. Số cuối ngày bằng đầu ngày cộng thu, trừ chi, cộng chuyển ròng và các bút toán đầu kỳ hoặc cân đối trong ngày. Số lệch bằng thực tế trừ cuối ngày.
-4. Xem **Sổ thu chi trong ngày** để tìm chứng từ. Khi có lệch, ghi lý do trước khi lưu. Chọn **Lưu chốt ngày** rồi xác nhận. Lưu chỉ thêm một biên bản, không điều chỉnh số dư, tạo phiếu hoặc khóa giao dịch.
+4. Xem **Sổ thu chi trong ngày** để tìm chứng từ. Khi có lệch, ghi lý do trước khi lưu. Chọn **Lưu chốt ngày** rồi xác nhận. Ngày chuyển sang trạng thái **Đang chốt** và giao dịch của ngày đó bị khóa. Việc lưu biên bản giữ nguyên số dư và không tạo phiếu.
 5. Mở **Lịch sử chốt** để đối chiếu các bản đã lưu. Nếu số tổng hợp thay đổi, tải lại, kiểm đếm lại và lưu bản mới. Các khoản nợ của đơn hoặc phiếu trong ngày được tính theo tình trạng lúc xem, nên việc thu hoặc trả nợ muộn cũng có thể làm thay đổi bản đối chiếu.
+
+### Mở lại ngày đã chốt
+
+1. Vào **Báo cáo → Chốt ngày**, chọn đúng ngày ghi trong thông báo khóa sổ. Chọn **Mở lại ngày**, nhập lý do rồi chọn **Xác nhận mở lại**. Nếu một người khác đã thay đổi trạng thái, tải lại để kiểm tra biên bản mới nhất.
+2. Khi thấy **Đã mở lại**, thực hiện giao dịch còn thiếu. Với bàn bị kẹt qua đêm, mở lại ngày bắt đầu đơn rồi thanh toán trên POS. Với phiếu nhập bị từ chối, đồng bộ lại chính phiếu đang chờ trên điện thoại để tránh nhập trùng.
+3. Chọn **Tải lại**, kiểm đếm lại và **Lưu lần chốt mới** để khóa lại ngày. Trong **Lịch sử chốt**, chọn biên bản có nhãn **Đã mở lại** để xem thời điểm và lý do. Các biên bản cũ được giữ nguyên.
 
 ## Xem báo cáo theo kỳ
 

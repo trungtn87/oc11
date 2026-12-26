@@ -201,3 +201,39 @@ def test_failed_hub_start_is_logged(monkeypatch, caplog):
     sync_service.start()
     assert sync_service.active is None
     assert any(record.exc_info and "Android sync" in record.message for record in caplog.records)
+
+
+def test_closed_day_purchase_can_retry_once_after_reopening(services, tmp_path):
+    pc, hub, mobile = services
+    connect(hub, mobile)
+    supplier = create_supplier(pc)
+    item, unit = create_item(pc)
+    fund = create_cash_account(pc)
+    doc = receipt_payload(
+        supplier["id"], item["id"], unit["id"], quantity=3, unit_price=10000,
+        payment_status="PAID", payment={"account_type": "CASH", "fund_account_id": fund["id"]},
+    )
+    doc["client_sync_id"] = "test-purchase-reopen"
+    day = doc["receipt_time"][:10]
+    url = "/api/reports/closing"
+    data = pc.get(url, params={"day": day}).json()
+    counts = {a["id"]: a["closing"] for a in data["accounts"]}
+    saved = pc.post(url, json=dict(day=day, token=data["token"], counts=counts)).json()["id"]
+    send = BASE + "purchase/send"
+    check = BASE + "purchase/check"
+    refused = mobile.post(send, json=doc)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "DAY_CLOSED"
+    assert not mobile.post(check, json=doc).json()["received"]
+    with sqlite3.connect(tmp_path / "oc11.db") as db:
+        assert db.execute("SELECT COUNT(*) FROM purchase_receipts").fetchone()[0] == 0
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (fund["id"],)).fetchone()[0] == 1000000
+    assert pc.post(url + "/reopen", json={
+        "day": day, "reconciliation_id": saved, "reason": "Nhận phiếu từ điện thoại",
+    }).status_code == 201
+    received = mobile.post(send, json=doc)
+    assert received.status_code == 200 and received.json()["received"]
+    assert mobile.post(send, json=doc).json() == mobile.post(check, json=doc).json() == received.json()
+    with sqlite3.connect(tmp_path / "oc11.db") as db:
+        assert db.execute("SELECT COUNT(*) FROM purchase_receipts").fetchone()[0] == 1
+        assert db.execute("SELECT SUM(quantity_delta) FROM inventory_movements").fetchone()[0] == 3
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (fund["id"],)).fetchone()[0] == 970000
