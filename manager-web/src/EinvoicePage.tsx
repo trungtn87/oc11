@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Descriptions, Input, Modal, Select, Space, Table, Tag, message } from "antd";
+import { SePayTest } from "./SePayTest";
 import { request } from "./api";
 import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
 import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
@@ -33,6 +34,7 @@ const errorText = (err: unknown) => err instanceof Error ? err.message : "Không
 export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
   const [filters, setFilters] = useState({ page: 1, q: "", status: "", provider: "", day: "" });
   const [result, setResult] = useState<Result>({ rows: [], providers: [], total: 0 });
+  const [sandbox, setSandbox] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -91,7 +93,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {error ? <Alert type="error" message={error} /> :
         <Alert type="info" showIcon message={enabled
-          ? "Chế độ thủ công. OC11 chỉ lưu yêu cầu, chưa gửi hóa đơn đến nhà cung cấp."
+          ? "Hồ sơ chính thức xử lý thủ công. Thử SePay trên sandbox không làm thay đổi trạng thái hồ sơ."
           : "Đang tắt nhận yêu cầu mới. Bạn vẫn có thể tra cứu lịch sử."} />}
       <Space wrap>
         <Input.Search key={filters.q} defaultValue={filters.q} allowClear placeholder="Mã đơn, khách, MST, số HĐ" style={{ width: 260 }}
@@ -105,6 +107,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         <label>Ngày tạo <Input type="date" style={{ width: 157 }} value={filters.day}
           onChange={e => setFilters({ ...filters, day: e.target.value, page: 1 })} /></label>
         <Button onClick={() => setFilters({ ...filters })}>Tải lại</Button>
+        <Button onClick={() => setSandbox(true)}>Thử SePay từ đơn bán</Button>
+        {sandbox && <SePayTest fromOrders onClose={() => setSandbox(false)} />}
         {enabled && !error && <Button type="primary" onClick={start}>Tạo yêu cầu từ đơn đã chốt</Button>}
       </Space>
       <Table<RecordRow> rowKey="id" loading={loading} dataSource={result.rows} size="middle" scroll={{ x: 1060 }}

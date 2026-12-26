@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message } from "antd";
+import { SePayTest } from "./SePayTest";
 import { request } from "./api";
 
 type Settings = {
@@ -69,6 +70,7 @@ export function EinvoiceSettingsPanel() {
 }
 
 export function EinvoiceConnections() {
+  const [testing, setTesting] = useState(false);
   const [rows, setRows] = useState<Connection[]>([]);
   const [settings, setSettings] = useState<Settings>();
   const [edit, setEdit] = useState<Connection | "new" | null>(null);
@@ -125,8 +127,10 @@ export function EinvoiceConnections() {
     {holder}{context}
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" message={error} />}
-      <Alert type="info" showIcon message="Chế độ thủ công · Chưa tích hợp API"
-        description="Cấu hình chỉ dùng để lưu thông tin vào bản nháp. Không nhập mật khẩu, token hoặc khóa API." />
+      <Alert type="info" showIcon message="Đơn bán thật chỉ lưu bản nháp"
+        description="Thử API SePay bằng dữ liệu giả. Không nhập khóa vào hồ sơ kết nối bên dưới." />
+      <Button type="primary" disabled={!settings} onClick={() => setTesting(true)}>Thử SePay eInvoice</Button>
+      {testing && <SePayTest onClose={() => setTesting(false)} />}
       <Typography.Text strong>Hồ sơ mới dùng {current ? current.name : "thông tin người bán, chưa chọn nhà cung cấp"}</Typography.Text>
       <Table<Connection> rowKey="id" dataSource={rows} scroll={{ x: 950 }} size="middle"
         locale={{ emptyText: "Chưa có cấu hình kết nối" }} columns={[
