@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Button, Drawer, Input, InputNumber, Modal, Select, Spin, message } from "antd";
+import { Alert, Button, Drawer, Input, InputNumber, Modal, Select, Spin, Tag, message } from "antd";
 import { CheckCircleOutlined, DownloadOutlined, HistoryOutlined } from "@ant-design/icons";
 import { request } from "../api";
 import { dateText, exportCSV, money, n, query, Row, Target, useRead } from "./model";
@@ -27,8 +27,20 @@ type Entry = {
   snapshot: Snapshot;
   note: string;
   changed: boolean;
+  reopened_at: string | null;
+  reopen_reason: string | null;
 };
-type ClosingData = Snapshot & { token: string; history: Entry[] };
+type ClosingData = Snapshot & {
+  token: string;
+  history: Entry[];
+  is_closed: boolean;
+  open_orders: {
+    order_code: string;
+    order_time: string;
+    table_name: string | null;
+    area_name: string | null;
+  }[];
+};
 const keys = ["opening", "income", "expense", "transfer", "adjustment", "closing"] as const;
 const names = [
   "Quỹ / tài khoản",
@@ -168,31 +180,59 @@ export default function Closing({
   const { data, error } = useRead<ClosingData>(query("closing", { day }), revision);
   const [edit, setEdit] = useState<{ token: string; counts: Counts; note: string }>();
   const [history, setHistory] = useState<Entry>();
+  const [reopenId, setReopenId] = useState<number>();
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [stack, push] = useState<Target[]>([]);
   const [msg, context] = message.useMessage();
   const [modal, modalContext] = Modal.useModal();
   const [ledger, setLedger] = useState(false);
   if (error) return <Alert type="error" message={error} action={<Button onClick={reload}>Thử lại</Button>} />;
-  if (!data) return <Spin />;
+  if (!data) return (
+    <>
+      {context}
+      <Spin />
+    </>
+  );
   const latest = data.history[0];
+  const unchanged = data.is_closed && latest && !latest.changed;
   const draft =
     edit?.token === data.token
       ? edit
       : {
           token: data.token,
-          counts: latest && !latest.changed ? latest.counts : {},
-          note: latest && !latest.changed ? latest.note : "",
+          counts: unchanged ? latest.counts : {},
+          note: unchanged ? latest.note : "",
         };
   const counts = draft.counts;
   const changed = data.accounts.filter((a) => diff(a, counts));
   const missing = data.accounts.filter((a) => a.type === "CASH" && a.is_active && counts[a.id] == null);
   const counted = data.accounts.filter((a) => counts[a.id] != null);
-  const valid = Boolean(counted.length && !missing.length && (!changed.length || draft.note.trim()));
+  const valid = Boolean(
+    !data.totals.open_orders && counted.length && !missing.length && (!changed.length || draft.note.trim()),
+  );
+  async function reopen() {
+    if (!reopenId || !reason.trim() || busy) return;
+    setBusy(true);
+    try {
+      await request("/api/reports/closing/reopen", {
+        method: "POST",
+        body: JSON.stringify({ day, reconciliation_id: reopenId, reason: reason.trim() }),
+      });
+      msg.success("Đã mở lại ngày " + dateText(day) + ".");
+      setEdit(undefined);
+    } catch (e) {
+      msg.error((e as Error).message);
+    } finally {
+      setReopenId(undefined);
+      setBusy(false);
+      reload();
+    }
+  }
   async function save() {
     const ok = await modal.confirm({
       title: "Lưu biên bản ngày " + dateText(day) + "?",
-      content: `Đã đối chiếu ${counted.length}/${data!.accounts.length} quỹ, ${changed.length} quỹ có chênh lệch. Số dư và chứng từ giữ nguyên. Biên bản trước vẫn xem được.`,
+      content: `Đã đối chiếu ${counted.length}/${data!.accounts.length} quỹ, ${changed.length} quỹ có chênh lệch. Lưu sẽ khóa giao dịch của ngày này và giữ nguyên các biên bản trước.`,
       okText: "Lưu biên bản",
       cancelText: "Quay lại",
     });
@@ -213,6 +253,7 @@ export default function Closing({
       reload();
     } catch (e) {
       msg.error((e as Error).message);
+      reload();
     } finally {
       setBusy(false);
     }
@@ -224,15 +265,51 @@ export default function Closing({
       {modalContext}
       <div className="rp-flex rp-statusline">
         <span>
-          {latest ? "Đã lưu lúc " + dateText(latest.recorded_at) + " · Bản #" + latest.id : "Chưa lưu biên bản"}
+          <Tag color={data.is_closed ? "blue" : latest ? "orange" : undefined}>
+            {data.is_closed ? "Đang chốt" : latest ? "Đã mở lại" : "Chưa chốt"}
+          </Tag>
+          {latest && "Bản #" + latest.id + " · " + dateText(latest.reopened_at ?? latest.recorded_at)}
           {edit?.token === data.token ? " · Đang sửa" : ""}
         </span>
         {latest && (
-          <Button icon={<HistoryOutlined />} onClick={() => setHistory(latest)}>
-            Lịch sử chốt ({data.history.length})
-          </Button>
+          <div className="rp-flex">
+            <Button icon={<HistoryOutlined />} onClick={() => setHistory(latest)}>
+              Lịch sử chốt ({data.history.length})
+            </Button>
+            {data.is_closed && (
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setReason("");
+                  setReopenId(latest.id);
+                }}
+              >
+                Mở lại ngày
+              </Button>
+            )}
+          </div>
         )}
       </div>
+      <Modal
+        title={"Mở lại ngày " + dateText(day) + " · Bản #" + (reopenId ?? latest?.id)}
+        open={reopenId !== undefined}
+        okText="Xác nhận mở lại"
+        cancelText="Hủy"
+        confirmLoading={busy}
+        okButtonProps={{ disabled: !reason.trim() }}
+        onOk={reopen}
+        onCancel={() => !busy && setReopenId(undefined)}
+      >
+        <p>Giao dịch của ngày này có thể thay đổi cho đến khi bạn lưu biên bản mới.</p>
+        <label htmlFor="reopen-reason">Lý do mở lại ngày (bắt buộc)</label>
+        <Input.TextArea
+          id="reopen-reason"
+          rows={3}
+          maxLength={1000}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </Modal>
       {latest?.changed && (
         <Alert
           type="warning"
@@ -244,7 +321,18 @@ export default function Closing({
         <Alert
           type="warning"
           showIcon
-          message={`Còn ${t.open_orders} đơn đang mở đến ngày này, chưa tính vào doanh thu.`}
+          message={`Còn ${t.open_orders} đơn đang mở. Thanh toán hoặc hủy trước khi chốt ngày.`}
+          description={
+            <ul>
+              {data.open_orders.map((order) => (
+                <li key={order.order_code}>
+                  <strong>{order.table_name ?? "Mang về"}</strong>
+                  {order.area_name && " · " + order.area_name}
+                  {" · " + order.order_code + " · Mở lúc " + dateText(order.order_time)}
+                </li>
+              ))}
+            </ul>
+          }
         />
       )}
       <div className="rp-metrics">
@@ -304,7 +392,7 @@ export default function Closing({
         />
         <div className="rp-onlyprint">{draft.note}</div>
         <div className="rp-flex rp-save">
-          <span>Biên bản chỉ lưu kết quả đối chiếu, không khóa sổ hoặc sửa quỹ.</span>
+          <span>Lưu biên bản sẽ khóa giao dịch của ngày này. Số dư quỹ giữ nguyên.</span>
           <Button type="primary" icon={<CheckCircleOutlined />} loading={busy} disabled={!valid} onClick={save}>
             {latest ? "Lưu lần chốt mới" : "Lưu chốt ngày"}
           </Button>
@@ -349,9 +437,17 @@ export default function Closing({
               onChange={(id) => setHistory(data.history.find((r) => r.id === id))}
               options={data.history.map((h) => ({
                 value: h.id,
-                label: "#" + h.id + " · " + dateText(h.recorded_at),
+                label: "#" + h.id + " · " + dateText(h.recorded_at) + (h.reopened_at ? " · Đã mở lại" : ""),
               }))}
             />
+            {history.reopened_at && (
+              <Alert
+                type="info"
+                showIcon
+                message={"Đã mở lại lúc " + dateText(history.reopened_at)}
+                description={history.reopen_reason}
+              />
+            )}
             <Overview totals={history.snapshot.totals} />
             <FundTable accounts={history.snapshot.accounts} counts={history.counts} />
             <p>Ghi chú · {history.note || "Không có"}</p>

@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -230,6 +231,72 @@ def test_filters_and_dates(client):
     )
 
 
+def resolve_open_order(client):
+    assert client.post("/api/sales/orders/5/void").status_code == 200
+
+
+def test_close_rechecks_open_orders_including_earlier_days(client):
+    url = REPORTS + "/closing"
+    token = client.get(url, params={"day": DAY}).json()["token"]
+    with connect() as db:
+        db.execute("INSERT INTO restaurant_areas(name) VALUES ('Sân')")
+        db.execute("INSERT INTO restaurant_tables(area_id,name) VALUES (1,'Bàn 7')")
+        db.execute(
+            """INSERT INTO sales_orders(order_code,order_time,order_type,table_id)
+               VALUES ('BH06',?,'DINE_IN',1),('BH07','2025-11-13T01:00','TAKEAWAY',NULL)""",
+            (YESTERDAY + "T22:50",),
+        )
+    blocked = client.post(url, json=dict(day=DAY, token=token, counts={"1": 1240000}))
+    assert blocked.status_code == 409
+    detail = blocked.json()["detail"]
+    assert detail["code"] == "OPEN_ORDERS"
+    current = client.get(url, params={"day": DAY}).json()
+    assert current["history"] == [] and not current["is_closed"]
+    assert current["totals"]["open_orders"] == 2
+    assert current["open_orders"] == detail["open_orders"] == [
+        dict(order_code="BH06", order_time=YESTERDAY + "T22:50", table_name="Bàn 7", area_name="Sân"),
+        dict(order_code="BH05", order_time=DAY + "T20:00", table_name=None, area_name=None),
+    ]
+
+
+def test_reopen_requires_reason_latest_record_and_invalidates_token(client):
+    resolve_open_order(client)
+    url = REPORTS + "/closing"
+
+    def read():
+        return client.get(url, params={"day": DAY}).json()
+
+    form = dict(day=DAY, token=read()["token"], counts={"1": 1240000})
+    saved = client.post(url, json=form).json()["id"]
+    with connect() as db:
+        original = tuple(db.execute("SELECT * FROM daily_reconciliations").fetchone())
+    locked = read()
+    assert locked["is_closed"]
+    reopen = dict(day=DAY, reconciliation_id=saved)
+    assert client.post(url + "/reopen", json=reopen).status_code == 422
+    assert client.post(url + "/reopen", json=dict(reopen, reason="  ")).status_code == 422
+    reopen["reason"] = "  Bổ sung phiếu nhập  "
+    assert client.post(url + "/reopen", json=dict(reopen, day=YESTERDAY)).status_code == 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: client.post(url + "/reopen", json=reopen), range(2)))
+    assert sorted(r.status_code for r in results) == [201, 409]
+    init_db()
+    opened = read()
+    assert not opened["is_closed"] and opened["token"] != locked["token"]
+    entry, = opened["history"]
+    assert entry["reopened_at"] and entry["reopen_reason"] == "Bổ sung phiếu nhập"
+    assert not entry["changed"]
+    assert client.post(url, json=dict(form, token=locked["token"])).status_code == 409
+    assert client.post(url, json=dict(form, token=opened["token"])).status_code == 201
+    assert client.post(url + "/reopen", json=reopen).status_code == 409
+    again = read()
+    assert again["is_closed"] and again["history"][1] == entry
+    assert again["history"][0]["reopened_at"] is None
+    with connect() as db:
+        assert tuple(db.execute("SELECT * FROM daily_reconciliations WHERE id=?", (saved,)).fetchone()) == original
+        assert db.execute("SELECT COUNT(*) FROM daily_reopenings").fetchone()[0] == 1
+
+
 def test_close_cash_check_history_and_conflicts(client):
     url = REPORTS + "/closing"
 
@@ -246,7 +313,8 @@ def test_close_cash_check_history_and_conflicts(client):
         1,
     )
     assert t["cash_sales"] == 390000 and t["bank_sales"] == 500000 and t["buying"] == 230000
-    data = dict(day=DAY, token=original["token"], counts={"2": 400000})
+    resolve_open_order(client)
+    data = dict(day=DAY, token=read()["token"], counts={"2": 400000})
     assert client.post(url, json=data).status_code == 422
     data["counts"] = {"1": 1200000}
     assert client.post(url, json=data).status_code == 422
@@ -282,8 +350,7 @@ def test_empty_order_and_empty_period(client):
 
 
 def test_concurrent_close(client):
-    from concurrent.futures import ThreadPoolExecutor
-
+    resolve_open_order(client)
     url = REPORTS + "/closing"
     token = client.get(url, params=dict(day=DAY)).json()["token"]
     form = dict(day=DAY, token=token, counts={"1": 1240000})
@@ -351,6 +418,7 @@ def test_linked_goods_take_precedence_over_reused_operating_code(client):
 
 
 def test_close_uses_vietnam_calendar_day(client, monkeypatch):
+    resolve_open_order(client)
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -365,6 +433,7 @@ def test_close_uses_vietnam_calendar_day(client, monkeypatch):
 
 
 def test_closed_day_requires_confirmation_and_audits_only_committed_changes(client):
+    resolve_open_order(client)
     url = REPORTS + "/closing"
     token = client.get(url, params={"day": DAY}).json()["token"]
     form = {"day": DAY, "token": token, "counts": {"1": 1_240_000}}
@@ -380,7 +449,7 @@ def test_closed_day_requires_confirmation_and_audits_only_committed_changes(clie
     assert locked.status_code == 409
     assert locked.json()["detail"] == {
         "code": "DAY_CLOSED", "day": DAY,
-        "message": f"Ngày {DAY} đã chốt sổ. Cần xác nhận và nhập lý do để thay đổi.",
+        "message": f"Ngày {DAY} đã chốt sổ. Vào Web quản lý → Báo cáo → Chốt ngày → Mở lại ngày để thay đổi.",
     }
     override = {"allow_closed_day": True, "closed_day_reason": "  Sửa phiếu  "}
     blank = {**payload, **override, "closed_day_reason": "  "}
