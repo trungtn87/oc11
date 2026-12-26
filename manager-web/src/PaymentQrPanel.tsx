@@ -149,7 +149,7 @@ export default function PaymentQrPanel({
     {qr && <>
       <div className="pos-payment-qr-code" role="img" aria-label={`QR chuyển khoản ${money(qr.amount)} tới ${qr.bank_name}, tài khoản ${qr.account_number}`}>
         <QRCode value={qr.qr_payload} type="svg" size={240} errorLevel="M"
-          color="#000000" bgColor="#ffffff" bordered={false} style={{ padding: 24 }} />
+          color="var(--print-ink)" bgColor="var(--paper)" bordered={false} style={{ padding: 24 }} />
       </div>
       <dl className="pos-payment-qr-details">
         <div><dt>Ngân hàng</dt><dd>{qr.bank_name}</dd></div>
