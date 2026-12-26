@@ -1,4 +1,4 @@
-"""Manual invoice requests and non-secret connection profiles. No provider calls."""
+"""Manual invoice requests and non-secret connection profiles. SePay test runs use a separate local router."""
 import json
 import sqlite3
 from typing import Literal
@@ -10,6 +10,7 @@ from .backup import backup_database
 from .database import connect
 from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
+from .sepay_test import router as sepay_router
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
 admin = APIRouter(dependencies=[Depends(local_only)])
@@ -241,4 +242,5 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
 
 
+admin.include_router(sepay_router)
 router.include_router(admin)
