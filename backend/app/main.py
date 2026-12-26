@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
+from .api_access import api_request_allowed
 from .backup import backup_before_upgrade, backup_database
 from .backup_restore import initialize_database
 from .backup_routes import router as backup_router
@@ -66,12 +68,16 @@ app = FastAPI(
 
 
 @app.middleware("http")
-async def disable_frontend_cache(request: Request, call_next):
+async def apply_request_policy(request: Request, call_next):
+    if request.scope["path"].startswith("/api/"):
+        if not api_request_allowed(request):
+            return JSONResponse({"detail": "Nguồn gọi API không hợp lệ."}, status_code=403)
+        return await call_next(request)
+
     response = await call_next(request)
-    if not request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     return response
 
 app.include_router(sync_service.admin)

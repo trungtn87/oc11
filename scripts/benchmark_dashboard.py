@@ -94,7 +94,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             os.environ["OC11_DB_PATH"] = str(Path(temp) / "bench.db")
             seed(size)
-            client = TestClient(app)
+            client = TestClient(app, base_url="http://127.0.0.1:8000", headers={"X-OC11-Local": "1"})
             groups = {"manager": MANAGER, "pos": POS} if args.legacy else {"summary": SUMMARY}
             results = {url: measure(client, url, args.repeat, args.plans)
                        for url in dict.fromkeys(url for urls in groups.values() for url in urls)}

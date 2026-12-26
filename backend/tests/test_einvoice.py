@@ -390,9 +390,9 @@ def test_failure_to_save_draft_rolls_back_sale(shop, monkeypatch):
     assert _database_snapshot(path) == before
 
 
-def test_admin_only_and_no_credentials(shop):
+def test_admin_only_and_no_credentials(shop, cashier_client):
     client, path, ids = shop
-    other = TestClient(app)
+    other = cashier_client(app, client=("192.168.1.42", 50000))
     assert other.get("/api/einvoice/availability").json() == {"enabled": True}
     for route in ["settings", "connections", "records"]:
         assert other.get("/api/einvoice/" + route).status_code == 403

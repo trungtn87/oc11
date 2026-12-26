@@ -52,6 +52,20 @@ Manager Web, POS và Android giao tiếp qua backend chung, không mở trực t
 
 Máy chủ Portable mặc định chỉ lắng nghe tại `127.0.0.1:8000`. Mở giao diện quản lý tại `http://127.0.0.1:8000` và POS tại `http://127.0.0.1:8000/?mode=pos`. Chỉ đặt `OC11_BIND_HOST` khi cần đổi địa chỉ lắng nghe. Android đồng bộ qua HTTPS riêng trên cổng 8443. Bản Portable chỉ mở tài liệu API khi đặt `OC11_ENABLE_DOCS=1`.
 
+### Truy cập API từ mạng nội bộ
+
+Nếu chỉ dùng trên máy thu ngân, giữ cấu hình mặc định. OC11 luôn chấp nhận `localhost`, `127.0.0.1` và `::1`. Để mở bản Portable trong mạng nội bộ, đặt cả `OC11_BIND_HOST` và `OC11_ALLOWED_HOSTS` trước khi khởi động. Ví dụ chạy trong Command Prompt tại thư mục Portable của máy thu ngân có địa chỉ `192.168.1.10` và tên `may-thu-ngan`.
+
+```bat
+set "OC11_BIND_HOST=0.0.0.0"
+set "OC11_ALLOWED_HOSTS=192.168.1.10,may-thu-ngan"
+OC11.exe
+```
+
+Thay địa chỉ và tên máy bằng giá trị thực tế dùng trong URL của máy chủ. Phân cách các tên bằng dấu phẩy, bỏ giao thức, cổng và đường dẫn. Ví dụ máy khác trong mạng có thể mở `http://192.168.1.10:8000/`. Giới hạn cổng 8000 trong mạng tin cậy bằng tường lửa. Kiểm tra tên máy và header không xác thực người dùng. Các chức năng nhạy cảm như sao lưu, sổ thuế và ghép Android vẫn chỉ dùng được trên máy thu ngân.
+
+Các yêu cầu đến `/api/` phải có `X-OC11-Local: 1` và nếu có `Sec-Fetch-Site` thì giá trị phải là `same-origin`. Hai đường dẫn `/api/health` và `/api/runtime` của launcher chỉ kiểm tra `Host`. Khi phát triển, gọi đường dẫn tương đối `/api/...` qua proxy Vite ở cổng 5173. Ứng dụng đồng bộ Android trên cổng 8443 dùng cơ chế xác thực riêng.
+
 ## 3. Sử dụng trên Windows
 
 ### Tải bản Portable

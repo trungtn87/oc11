@@ -10,6 +10,7 @@ def isolate_data(tmp_path, monkeypatch):
     monkeypatch.setenv("OC11_DATA_DIR", str(data))
     monkeypatch.setenv("OC11_DB_PATH", str(data / "oc11.db"))
     monkeypatch.delenv("OC11_ANDROID_SYNC", raising=False)
+    monkeypatch.delenv("OC11_ALLOWED_HOSTS", raising=False)
 
 
 @pytest.fixture
@@ -24,10 +25,9 @@ def cashier_client():
 
 @pytest.fixture(autouse=True)
 def cashier_requests(request, monkeypatch, cashier_client):
-    # Existing cashier tests use TestClient(app). Keep the raw client for
-    # Android pairing and security tests that exercise untrusted requests.
-    if request.path.stem in {
-        "test_employees", "test_menu_kitchen_print", "test_payment_qr",
-        "test_pos", "test_pos_kitchen_incremental", "test_pos_templates", "test_table_moves",
-    }:
+    # Use the normal OC11 client for business tests. Tests that distinguish
+    # phones, remote browsers or untrusted requests construct their own clients.
+    if request.path.stem in {"test_android_sync", "test_core_hardening", "test_einvoice", "test_tax_ledger"}:
+        return
+    if getattr(request.module, "TestClient", None) is TestClient:
         monkeypatch.setattr(request.module, "TestClient", cashier_client)

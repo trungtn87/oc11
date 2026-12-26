@@ -48,6 +48,7 @@ function ReceiptPreview({ order, close }: { order: Receipt; close: () => void })
     setError("");
     async function load() {
       const response = await fetch("/api/sales/orders/" + order.id + "/receipt.png", {
+        headers: { "X-OC11-Local": "1" },
         signal: controller.signal,
         cache: "no-store",
       });

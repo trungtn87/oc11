@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -10,13 +11,14 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
+from fastapi import routing
 from fastapi.testclient import TestClient
 
 from backend.app import backup, database, settings
 from backend.app.main import app
 
 
-def test_startup_uses_only_temporary_data(tmp_path):
+def test_startup_uses_only_temporary_data(tmp_path, cashier_client):
     repo_data = Path(__file__).resolve().parents[1] / "data"
 
     def snapshot():
@@ -25,7 +27,7 @@ def test_startup_uses_only_temporary_data(tmp_path):
     before = snapshot()
     assert database.get_db_path().is_relative_to(tmp_path)
     assert settings.get_data_dir().is_relative_to(tmp_path)
-    with TestClient(app) as client:
+    with cashier_client(app) as client:
         assert client.get("/api/health").status_code == 200
     assert database.get_db_path().is_file()
     assert settings.get_settings_path().is_file()
@@ -175,6 +177,94 @@ def test_local_checks_and_runtime(monkeypatch, cashier_client):
         assert client.get("/api/backup/status").status_code == 200
         for headers in ({"Host": "other.example"}, {"Sec-Fetch-Site": "cross-site"}, {"X-OC11-Local": ""}):
             assert client.get("/api/backup/status", headers=headers).status_code == 403
+
+
+def test_every_api_route_checks_source_before_database():
+    # Recent FastAPI versions keep included routers nested in app.routes.
+    routes = getattr(routing, "iter_route_contexts", iter)(app.routes)
+    protected = {
+        (method, route.path)
+        for route in routes
+        if getattr(route, "path", "").startswith("/api/")
+        and route.path not in {"/api/health", "/api/runtime"}
+        for method in getattr(route, "methods", None) or ()
+    }
+    assert {("POST", "/api/sales/orders"), ("GET", "/api/backup/files")} <= protected
+    invalid_headers = [
+        {},
+        {"X-OC11-Local": "1", "Host": "outside.example"},
+        {"X-OC11-Local": "1", "Sec-Fetch-Site": "cross-site"},
+    ]
+    with TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 50000)) as client:
+        with patch.object(sqlite3, "connect", side_effect=AssertionError("unexpected database access")):
+            for method, template in sorted(protected):
+                path = re.sub(r"\{[^}]+\}", "1", template)
+                for headers in invalid_headers:
+                    response = client.request(method, path, headers=headers)
+                    assert response.status_code == 403, (method, path, headers, response.text)
+                    assert "access-control-allow-origin" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/api/health", "/api/runtime"])
+def test_launcher_only_needs_allowed_host(path):
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        for host in ("localhost", "LOCALHOST:8000", "127.0.0.1:8000", "[::1]:8000"):
+            reply = client.get(path, headers={"Host": host})
+            assert reply.status_code == 200
+            if path == "/api/health":
+                assert reply.json() == {"status": "ok"}
+            else:
+                assert set(reply.json()) == {"app", "pid", "executable", "build_version"}
+        for host in ("testserver", "localhost.example", "localhost:abc", "localhost:65536", ""):
+            assert client.get(path, headers={"Host": host}).status_code == 403
+        assert client.get(path + "/").status_code == 403
+
+
+def test_lan_requires_explicit_hosts_and_keeps_cashier_routes_local(monkeypatch, cashier_client):
+    with cashier_client(app, client=("192.168.1.42", 50000)) as client:
+        headers = {"Host": "oc11.lan:8000", "Sec-Fetch-Site": "same-origin"}
+        assert client.get("/api/items", headers=headers).status_code == 403
+        monkeypatch.setenv("OC11_ALLOWED_HOSTS", "192.168.1.10, OC11.LAN , ")
+        assert client.get("/api/items", headers=headers).status_code == 200
+        assert client.get("/api/items", headers={"Host": "192.168.1.10:8000"}).status_code == 200
+        assert client.get("/api/health", headers=headers).status_code == 200
+        assert client.get("/api/backup/status", headers=headers).status_code == 403
+        assert client.get("/api/items", headers={"Host": "other.oc11.lan"}).status_code == 403
+
+
+def test_invalid_source_headers_are_rejected(cashier_client):
+    with cashier_client(app) as client:
+        for headers in (
+            {"X-OC11-Local": "0"}, {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "none"},
+            [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site")],
+            [("X-OC11-Local", "1"), ("X-OC11-Local", "0")],
+            [("Host", "localhost"), ("Host", "outside.example")],
+        ):
+            assert client.get("/api/items", headers=headers).status_code == 403
+        assert client.get("/api/not-registered", headers={"X-OC11-Local": ""}).status_code == 403
+        assert client.get("/api/not-registered").status_code == 404
+
+
+def test_rejected_order_and_payment_leave_sales_stock_and_funds_intact(cashier_client):
+    from backend.tests.test_sales import seed_sale_data
+
+    def snapshot():
+        with closing(database.connect()) as db:
+            return tuple(db.iterdump())
+
+    with cashier_client(app) as client:
+        ids = seed_sale_data(database.get_db_path())
+        payload = {"items": [{"menu_item_id": ids["menu_item_id"], "quantity": 1}]}
+        order = client.post("/api/sales/orders", json=payload)
+        assert order.status_code == 201
+        pay = f"/api/sales/orders/{order.json()['id']}/pay"
+        payment = {"fund_account_id": ids["fund_account_id"], "actual_received_amount": 150_000}
+        before = snapshot()
+        assert client.post("/api/sales/orders", json=payload, headers={"Host": "bad.example"}).status_code == 403
+        assert client.post(pay, json=payment, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        assert client.post(pay, json=payment, headers={"X-OC11-Local": ""}).status_code == 403
+        assert snapshot() == before
+        assert client.post(pay, json=payment).status_code == 200
 
 
 def load_module(name, path):
