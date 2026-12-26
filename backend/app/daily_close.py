@@ -97,7 +97,7 @@ def daily_snapshot(db, day):
                 f"""
         SELECT COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='CASH' THEN income END),0) cash_sales,
                COALESCE(SUM(CASE WHEN source_type='SALE' AND fund_type='BANK' THEN income END),0) bank_sales,
-               COALESCE(SUM(CASE WHEN kind='Thu nợ bán hàng' THEN income END),0) old_debt,
+               COALESCE(SUM(CASE WHEN source_type='SALE' AND kind='Thu nợ bán hàng' THEN income END),0) old_debt,
                COALESCE(SUM(CASE WHEN source_type IN ('PURCHASE_RECEIPT','PURCHASE_RECEIPT_BATCH') THEN expense END),0) buying,
                COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense
                    WHEN kind='Chi gộp nhập hàng' AND source_component IS NULL THEN purchase_shipping_fee

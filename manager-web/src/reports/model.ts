@@ -51,7 +51,7 @@ export const reports: Record<
     lines: ["income", "expense"],
     ring: "Cơ cấu chi",
     views: ["flows", "funds", "cashDay"],
-    hint: "Thu, chi theo ngày giao dịch trên sổ quỹ. Bỏ qua phiếu hủy, chuyển nội bộ, số dư đầu kỳ và cân đối. Thu nợ cũ nằm ở ngày thu tiền. Xem Chốt ngày để đối chiếu số dư từng quỹ.",
+    hint: "Thu, chi theo ngày giao dịch trên sổ quỹ. Bỏ qua phiếu hủy, chuyển nội bộ, số dư đầu kỳ và cân đối. Thu nợ bán hàng tính vào ngày thu tiền, kể cả khi khách trả ngay trong ngày ghi nợ. Xem Chốt ngày để đối chiếu số dư từng quỹ.",
   },
   profit: {
     kpis: ["revenue", "profit", "cost", "margin"],

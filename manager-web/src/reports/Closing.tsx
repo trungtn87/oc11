@@ -154,7 +154,7 @@ function Overview({ totals: t }: { totals: Row }) {
         <h3>Tiền bán thu trong ngày</h3>
         {show("Tiền mặt", "cash_sales")}
         {show("Chuyển khoản", "bank_sales")}
-        {show("Trong đó thu nợ ngày trước", "old_debt")}
+        {show("Trong đó thu nợ bán hàng", "old_debt")}
         {show("Tổng thu trừ tổng chi", "net")}
       </div>
       <div className="rp-panel">
