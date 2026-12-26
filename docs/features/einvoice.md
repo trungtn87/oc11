@@ -1,6 +1,23 @@
-# Hóa đơn điện tử V2, giai đoạn 1
+# Hóa đơn điện tử V2, bản nháp và mô phỏng ngoại tuyến
 
 OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. OC11 chưa gửi dữ liệu, tra cứu hay xác nhận phát hành với bất kỳ nhà cung cấp nào. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+
+## Thử hóa đơn máy tính tiền trên máy thu ngân
+
+1. Trong Web quản lý, chọn **Cài đặt → Kết nối HĐĐT → Thử eHoaDon Online**. Không cần bật tiếp nhận HĐĐT, thêm nhà cung cấp hay nhập thông tin thật.
+2. Chọn **Thành công → Kiểm tra kết nối mẫu**. Lần đầu thành công, OC11 tạo hồ sơ mô phỏng riêng có MST `MST-MAU`. Không thể sửa hoặc chọn hồ sơ này cho đơn bán.
+3. Chọn một trong hai ký hiệu, khách lẻ hoặc công ty mẫu rồi **Tạo hóa đơn mẫu**. Đối chiếu 145.455 đ trước thuế + 14.545 đ thuế = 160.000 đ. Giá và thuế suất 10% chỉ là dữ liệu kiểm thử.
+4. Chọn **Gửi thử một hóa đơn**, đối chiếu ID `TEST-…` rồi xác nhận. Bấm **Tra trạng thái**. Khi mô phỏng tiếp nhận thành công, tải PDF hoặc XML mẫu. Các tệp không có giá trị pháp lý.
+5. Chọn **Lượt mới** để đổi tình huống. Đóng rồi mở lại cửa sổ để tiếp tục một trong 20 lượt gần nhất. Nếu một tab khác vừa thay đổi lượt thử, bấm **Tải lại**.
+
+| Tình huống khác | Kết quả cần thấy |
+|---|---|
+| Sai tài khoản hoặc thiếu ký hiệu máy tính tiền | Dừng tại bước kiểm tra, không tạo lượt mới. |
+| Mất phản hồi khi tạo | Bấm **Đối soát** để lấy lại ID mẫu trước khi gửi. |
+| Mất phản hồi khi gửi | Chỉ đối soát, không gửi lần hai. |
+| Cơ quan thuế từ chối | Trạng thái cần kiểm tra, mã 9. Không cho tải chứng từ hoặc gửi lại. |
+
+OC11 lưu lịch sử thử ngay trên máy. Mô phỏng không kết nối ra ngoài, không đọc đơn để lập mẫu và không đổi quỹ, kho hay hồ sơ đang dùng. Tài khoản sandbox của nhà cung cấp, ký số và phát hành từ đơn bán nằm ngoài bản này. Xem [thiết kế và các điểm cần kiểm chứng](einvoice-ehoadon-mtt.md).
 
 ## Cài đặt trên máy thu ngân
 

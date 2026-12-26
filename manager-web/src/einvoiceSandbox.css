@@ -1,0 +1,34 @@
+.einvoice-demo .ant-modal-body {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 16px;
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+.einvoice-demo .demo-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.einvoice-demo .demo-row .ant-select {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.einvoice-demo p { margin: 0; }
+.einvoice-demo .demo-actions { text-align: right; }
+.einvoice-demo-table { overflow-x: auto; }
+.einvoice-demo-table table {
+  width: 100%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.einvoice-demo-table :is(td, th) { padding: 8px; white-space: nowrap; }
+.einvoice-demo-table th { background: #f2f6fb; }
+.einvoice-demo-table tr > :first-child { text-align: left; }
+@media (max-width: 550px) {
+  .einvoice-demo .ant-modal-content { padding: 14px; }
+  .einvoice-demo .ant-steps.ant-steps-horizontal { display: none; }
+  .einvoice-demo-table :is(td, th) { padding: 6px 4px; font-size: 12px; }
+  .einvoice-demo-table tr > :first-child { white-space: normal; }
+}

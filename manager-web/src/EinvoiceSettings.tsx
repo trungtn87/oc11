@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message } from "antd";
+import { EinvoiceSandbox } from "./EinvoiceSandbox";
 import { request } from "./api";
 
 type Settings = {
@@ -19,7 +20,7 @@ type Profile = {
   invoice_type: "CASH_REGISTER" | "STANDARD";
   environment: "PRODUCTION" | "SANDBOX";
 };
-type Connection = Profile & { id: number; revision: number };
+type Connection = Profile & { id: number; revision: number; adapter_code: string };
 
 const settingsUrl = "/api/einvoice/settings";
 const profilesUrl = "/api/einvoice/connections";
@@ -69,6 +70,7 @@ export function EinvoiceSettingsPanel() {
 }
 
 export function EinvoiceConnections() {
+  const [sandbox, setSandbox] = useState(false);
   const [rows, setRows] = useState<Connection[]>([]);
   const [settings, setSettings] = useState<Settings>();
   const [edit, setEdit] = useState<Connection | "new" | null>(null);
@@ -125,8 +127,10 @@ export function EinvoiceConnections() {
     {holder}{context}
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" message={error} />}
-      <Alert type="info" showIcon message="Chế độ thủ công · Chưa tích hợp API"
-        description="Cấu hình chỉ dùng để lưu thông tin vào bản nháp. Không nhập mật khẩu, token hoặc khóa API." />
+      <Alert type="info" showIcon message="Đơn bán thật chỉ lưu bản nháp"
+        description="Có thể thử eHoaDon Online bằng dữ liệu giả trên máy này. Không nhập mật khẩu hoặc khóa API."
+        action={<Button disabled={!settings} onClick={() => setSandbox(true)}>Thử eHoaDon Online</Button>} />
+      {sandbox && <EinvoiceSandbox onChecked={() => void load()} onClose={() => setSandbox(false)} />}
       <Typography.Text strong>Hồ sơ mới dùng {current ? current.name : "thông tin người bán, chưa chọn nhà cung cấp"}</Typography.Text>
       <Table<Connection> rowKey="id" dataSource={rows} scroll={{ x: 950 }} size="middle"
         locale={{ emptyText: "Chưa có cấu hình kết nối" }} columns={[
@@ -135,12 +139,14 @@ export function EinvoiceConnections() {
           { title: "Môi trường", render: (_, row) => row.environment === "PRODUCTION" ? "Chính thức" : "Thử nghiệm" },
           { title: "MST", dataIndex: "company_tax_code" },
           { title: "Mẫu / Ký hiệu", render: (_, row) => [row.template, row.invoice_series].filter(Boolean).join(" / ") || "—" },
-          { title: "Thao tác", render: (_, row) => row.id === settings?.connection_id
+          { title: "Thao tác", render: (_, row) => row.adapter_code === "EHOADON_ONLINE_MOCK"
+            ? <Button onClick={() => setSandbox(true)}>Mở mô phỏng</Button>
+            : row.id === settings?.connection_id
             ? <Space><Tag color="green">Đã chọn</Tag><Button onClick={() => select(null)}>Bỏ chọn</Button></Space>
             : <Space><Button onClick={() => setEdit(row)}>Sửa</Button>
               <Button disabled={row.environment !== "PRODUCTION"} onClick={() => select(row)}>Chọn sử dụng</Button></Space> }
         ]} />
-      <Typography.Text type="secondary">Chỉ chọn cấu hình chính thức trùng MST người bán. Cấu hình thử nghiệm chỉ dùng để chuẩn bị.</Typography.Text>
+      <Typography.Text type="secondary">Chỉ chọn cấu hình chính thức trùng MST người bán. Hồ sơ mô phỏng không thể dùng cho đơn bán.</Typography.Text>
     </Space>
     <Modal open={edit !== null} title={edit === "new" ? "Thêm kết nối" : "Sửa cấu hình"} destroyOnHidden
       onCancel={() => !saving && setEdit(null)} footer={null}>

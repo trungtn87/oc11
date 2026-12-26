@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .backup import backup_database
 from .database import connect
-from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
+from .einvoice_sandbox import router as sandbox_router
+from .einvoice_policy import PROFILE_COLUMNS, InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
@@ -27,6 +28,7 @@ class Settings(Input):
 
 
 class Profile(Input):
+    adapter_code: Literal["MANUAL"] = "MANUAL"
     name: str = Field(min_length=1, max_length=100)
     provider: str = Field(min_length=1, max_length=100)
     environment: Literal["SANDBOX", "PRODUCTION"]
@@ -91,7 +93,7 @@ def update_settings(payload: Settings):
 @admin.get("/connections")
 def profiles():
     with connect() as db:
-        return [dict(row) for row in db.execute("SELECT * FROM einvoice_connections ORDER BY id")]
+        return [dict(row) for row in db.execute(f"SELECT {PROFILE_COLUMNS} FROM einvoice_connections ORDER BY id")]
 
 
 def save_profile(payload: Profile, profile_id: int | None = None):
@@ -113,13 +115,13 @@ def save_profile(payload: Profile, profile_id: int | None = None):
                        environment=:environment, company_tax_code=:company_tax_code,
                        invoice_type=:invoice_type, template=:template, invoice_series=:invoice_series,
                        revision=revision+1, updated_at=CURRENT_TIMESTAMP
-                       WHERE id=:id AND revision=:revision""",
+                       WHERE id=:id AND revision=:revision AND adapter_code='MANUAL'""",
                     {**payload.model_dump(), "id": profile_id},
                 ).rowcount:
                     raise HTTPException(409, "Cấu hình đã thay đổi. Vui lòng tải lại.")
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Tên kết nối đã tồn tại.") from exc
-        result = dict(db.execute("SELECT * FROM einvoice_connections WHERE id=?", (profile_id,)).fetchone())
+        result = dict(db.execute(f"SELECT {PROFILE_COLUMNS} FROM einvoice_connections WHERE id=?", (profile_id,)).fetchone())
         log_event(db, "PROFILE_SAVED", details=result)
     backup_database(reason="einvoice-profile")
     return result
@@ -141,11 +143,11 @@ def select_profile(payload: Selection):
         db.execute("BEGIN IMMEDIATE")
         current = _settings(db)
         if payload.connection_id is not None:
-            row = db.execute("SELECT * FROM einvoice_connections WHERE id=?",
+            row = db.execute(f"SELECT {PROFILE_COLUMNS} FROM einvoice_connections WHERE id=?",
                              (payload.connection_id,)).fetchone()
             if not row or row["revision"] != payload.revision:
                 raise HTTPException(409, "Cấu hình đã thay đổi. Vui lòng tải lại.")
-            if row["environment"] != "PRODUCTION":
+            if row["environment"] != "PRODUCTION" or row["adapter_code"] != "MANUAL":
                 raise HTTPException(409, "Không dùng cấu hình thử nghiệm cho đơn bán.")
             if current["company_tax_code"] != row["company_tax_code"]:
                 raise HTTPException(409, "Cần khai báo cùng MST người bán trong tab Hóa đơn điện tử.")
@@ -241,4 +243,5 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
 
 
+admin.include_router(sandbox_router)
 router.include_router(admin)

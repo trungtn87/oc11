@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def get_db_path() -> Path:
@@ -1189,6 +1189,9 @@ def init_db() -> None:
             )
         """)
         for table, additions in {
+            "einvoice_connections": {
+                "adapter_code": "TEXT NOT NULL DEFAULT 'MANUAL'",
+            },
             "einvoice_integration_settings": {
                 "enabled": "INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))",
                 "seller_name": "TEXT NOT NULL DEFAULT ''",
@@ -1215,6 +1218,34 @@ def init_db() -> None:
                 invoice_id INTEGER REFERENCES electronic_invoices(id),
                 action TEXT NOT NULL, details TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Phase 2A is offline only. No sales-order or invoice reference is
+        # accepted, and a provider name on a legacy profile is never an opt-in.
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_einvoice_mock_connection
+            ON einvoice_connections(adapter_code) WHERE adapter_code='EHOADON_ONLINE_MOCK'
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS einvoice_dispatches (
+                id INTEGER PRIMARY KEY,
+                connection_id INTEGER NOT NULL REFERENCES einvoice_connections(id),
+                connection_revision INTEGER NOT NULL,
+                environment TEXT NOT NULL DEFAULT 'SANDBOX' CHECK(environment='SANDBOX'),
+                guid TEXT NOT NULL UNIQUE,
+                scenario TEXT NOT NULL,
+                phase TEXT NOT NULL CHECK(phase IN (
+                    'READY','CREATE_UNKNOWN','CREATED','SEND_UNKNOWN','SENT','REVIEW','DONE'
+                )),
+                payload TEXT,
+                test_external_id TEXT UNIQUE,
+                provider_status INTEGER,
+                tax_result TEXT NOT NULL DEFAULT 'UNKNOWN'
+                    CHECK(tax_result IN ('UNKNOWN','ACCEPTED','REJECTED')),
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
