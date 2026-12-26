@@ -1,8 +1,12 @@
 import platform
+import sqlite3
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
+from . import backup_restore
 from .backup import backup_database, get_backup_status
 from .pos_reports import export_pos
 from .settings import default_backup_folder, update_settings
@@ -24,7 +28,45 @@ def _set_backup_folder(folder: Path, *, google_drive: bool) -> None:
 
 @router.get("/status")
 def backup_status() -> dict:
-    return get_backup_status()
+    status = get_backup_status()
+    try:
+        status.update(backup_restore.restore_status())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        status["restore_error"] = f"Không đọc được trạng thái khôi phục. {exc}"
+    return status
+
+
+@router.get("/files")
+def backup_files() -> list[dict]:
+    try:
+        return backup_restore.list_backups()
+    except OSError as exc:
+        raise HTTPException(500, f"Không đọc được thư mục sao lưu. {exc}") from exc
+
+
+class RestoreRequest(BaseModel):
+    file: str
+    confirm: Literal["KHOI PHUC"]
+
+
+@router.post("/restore")
+def restore_backup(body: RestoreRequest) -> dict:
+    try:
+        backup_restore.request_restore(body.file)
+    except (ValueError, sqlite3.Error) as exc:
+        raise HTTPException(400, f"Bản sao lưu không hợp lệ. {exc}") from exc
+    except OSError as exc:
+        raise HTTPException(500, f"Không thể tạo yêu cầu khôi phục. {exc}") from exc
+    return {"message": "Đóng và mở lại OC11 để hoàn tất", "pending_restore": body.file}
+
+
+@router.delete("/restore")
+def cancel_restore() -> dict:
+    try:
+        backup_restore.cancel_restore()
+    except OSError as exc:
+        raise HTTPException(500, f"Không thể hủy yêu cầu khôi phục. {exc}") from exc
+    return {"pending_restore": None}
 
 
 @router.post("/pos-reports")

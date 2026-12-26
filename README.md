@@ -85,7 +85,9 @@ Máy sử dụng Portable không cần cài Python hay Node.js. POS sẽ gọi E
 
 **Không xóa `data/oc11.db`, `data/settings.json` hoặc bản sao lưu khi cập nhật.** Không dùng database thật để thử nghiệm thay đổi schema chưa được kiểm chứng.
 
-### Sao lưu
+### Sao lưu và khôi phục
+
+Để khôi phục trên máy chạy OC11, vào **Cài đặt → Sao lưu dữ liệu → Khôi phục dữ liệu**. Xem [hướng dẫn xác nhận, hủy yêu cầu và khôi phục thủ công](docs/features/backup-restore.md) trước khi thực hiện. Sao lưu riêng thư mục ảnh hóa đơn `data/hoa-don/`.
 
 Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghiệp vụ có gọi backup; có thể sao lưu thủ công trong **Cài đặt > Sao lưu dữ liệu**.
 

@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
 from .backup import backup_before_upgrade, backup_database
+from .backup_restore import initialize_database
 from .backup_routes import router as backup_router
 from .database import init_db
 from .dashboard import router as dashboard_router
@@ -35,10 +36,14 @@ from .surcharge_presets import router as surcharge_presets_router
 from .units import router as units_router
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
+def _upgrade_and_initialize() -> None:
     backup_before_upgrade()
     init_db()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    initialize_database(_upgrade_and_initialize)
     backup_database(reason="startup")
     sync_service.start()
     try:
