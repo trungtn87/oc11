@@ -947,6 +947,8 @@ export type SalePaymentInput = {
   expected_total_amount?: number;
   customer_id?: number | null;
   request_einvoice?: boolean;
+  invoice_buyer?: PosCustomerInput;
+  invoice_request_id?: string;
 };
 
 export type DashboardSummary = {

@@ -1079,3 +1079,36 @@
   .pos-dashboard-heading { align-items: flex-start; }
   .pos-dashboard h1 { font-size: 20px; }
 }
+
+.pos-checkout-payment .invoice-choice {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #edf7ff;
+  color: #075c90;
+  font-size: 17px;
+  font-weight: 600;
+}
+.pos-checkout-payment.invoice-expanded {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  align-items: start;
+}
+.invoice-expanded > .pos-checkout-total { grid-column: 1 / -1; }
+.invoice-buyer, .invoice-review {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 8px;
+  background: #f1f6fa;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.invoice-buyer > label { display: grid; gap: 4px; }
+.invoice-buyer > .ant-select { width: 100%; min-width: 0; }
+.invoice-review-line { display: flex; justify-content: space-between; gap: 10px; }
+.invoice-review-line > :last-child { white-space: nowrap; }
+@media (max-width: 780px) {
+  .pos-checkout-payment.invoice-expanded { grid-template-columns: minmax(0, 1fr); }
+  .pos-invoice-dialog .ant-modal-footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+  .pos-invoice-dialog .ant-modal-footer .ant-btn { height: auto; white-space: normal; }
+}

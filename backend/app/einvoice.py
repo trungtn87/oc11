@@ -1,230 +1,244 @@
-"""Paused local electronic-invoice handoff for OC11.
-
-No endpoint in this module publishes invoices. CUKCUK remains the sole real issuer
-until the owner has tested the MISA sandbox, verified taxes and approved cutover.
-Credentials and bearer tokens must never be sent to this local unauthenticated API.
-"""
+"""Manual invoice requests and non-secret connection profiles. No provider calls."""
+import json
 import sqlite3
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from . import einvoice_policy
 from .backup import backup_database
 from .database import connect
+from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
+from .sync_service import local_only
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
+admin = APIRouter(dependencies=[Depends(local_only)])
 
 
-class EinvoiceSettingsInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    environment: Literal["SANDBOX", "PRODUCTION"] = "SANDBOX"
-    company_tax_code: str = Field(default="", max_length=32)
-    invoice_series: str = Field(default="", max_length=32)
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-def _settings(connection: sqlite3.Connection) -> dict:
-    row = connection.execute(
-        "SELECT environment, company_tax_code, invoice_series "
-        "FROM einvoice_integration_settings WHERE id = 1"
-    ).fetchone()
-    assert row is not None
+class Settings(Input):
+    enabled: StrictBool
+    seller_name: str = Field(max_length=200)
+    company_tax_code: str = Field(max_length=40)
+    seller_address: str = Field(max_length=500)
+
+
+class Profile(Input):
+    name: str = Field(min_length=1, max_length=100)
+    provider: str = Field(min_length=1, max_length=100)
+    environment: Literal["SANDBOX", "PRODUCTION"]
+    company_tax_code: str = Field(min_length=1, max_length=40)
+    invoice_type: Literal["CASH_REGISTER", "STANDARD"]
+    template: str = Field(max_length=40)
+    invoice_series: str = Field(max_length=40)
+
+
+class ProfileEdit(Profile):
+    revision: int = Field(ge=1)
+
+
+class Selection(Input):
+    connection_id: int | None
+    revision: int | None = None
+
+
+def _settings(db):
+    row = db.execute("SELECT * FROM einvoice_integration_settings WHERE id=1").fetchone()
     return {
-        "provider": "MISA_MEINVOICE",
-        "issuance_source": "CUKCUK",
-        "environment": row["environment"],
-        "company_tax_code": row["company_tax_code"],
-        "invoice_series": row["invoice_series"],
-        "enabled": einvoice_policy.EINVOICE_ENABLED,
-        "live_enabled": False,
-        "sandbox_publish_enabled": False,
+        **dict(row), "enabled": bool(row["enabled"]), "issuance_source": "MANUAL",
+        "live_enabled": False, "sandbox_publish_enabled": False,
         "credential_storage": "NOT_CONFIGURED",
-        "message": (
-            "CUKCUK tiếp tục phát hành hóa đơn thật. "
-            "POS Ốc 11 chỉ chuẩn bị yêu cầu, không gửi hóa đơn đến MISA."
-        ) if einvoice_policy.EINVOICE_ENABLED else einvoice_policy.EINVOICE_PAUSED_MESSAGE,
+        "message": "Chỉ lưu yêu cầu." if row["enabled"] else "HĐĐT đang tạm dừng.",
     }
 
 
-@router.get("/settings")
-def read_settings() -> dict:
-    with connect() as connection:
-        return _settings(connection)
+@router.get("/availability")
+def availability():
+    with connect() as db:
+        return {"enabled": bool(db.execute(
+            "SELECT enabled FROM einvoice_integration_settings WHERE id=1"
+        ).fetchone()[0])}
 
 
-@router.put("/settings")
-def update_settings(payload: EinvoiceSettingsInput) -> dict:
-    einvoice_policy.ensure_einvoice_enabled()
-    tax_code = payload.company_tax_code.strip()
-    series = payload.invoice_series.strip()
-    with connect() as connection:
-        connection.execute(
-            """
-            UPDATE einvoice_integration_settings
-            SET environment = ?, company_tax_code = ?, invoice_series = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = 1
-            """,
-            (payload.environment, tax_code, series),
+@admin.get("/settings")
+def read_settings():
+    with connect() as db:
+        return _settings(db)
+
+
+@admin.put("/settings")
+def update_settings(payload: Settings):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        old = _settings(db)
+        if old["connection_id"] and old["company_tax_code"] != payload.company_tax_code:
+            raise HTTPException(409, "Bỏ chọn cấu hình kết nối trước khi thay đổi MST.")
+        db.execute(
+            """UPDATE einvoice_integration_settings SET enabled=:enabled,
+               seller_name=:seller_name, company_tax_code=:company_tax_code,
+               seller_address=:seller_address, updated_at=CURRENT_TIMESTAMP WHERE id=1""",
+            payload.model_dump(),
         )
-        result = _settings(connection)
+        log_event(db, "SETTINGS", details={"from": old["enabled"], "to": payload.enabled})
+        result = _settings(db)
     backup_database(reason="einvoice-settings-updated")
     return result
 
 
-@router.get("/orders")
-def list_invoice_orders() -> list[dict]:
-    with connect() as connection:
-        rows = connection.execute(
-            """
+@admin.get("/connections")
+def profiles():
+    with connect() as db:
+        return [dict(row) for row in db.execute("SELECT * FROM einvoice_connections ORDER BY id")]
+
+
+def save_profile(payload: Profile, profile_id: int | None = None):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if profile_id is None:
+                profile_id = db.execute(
+                    """INSERT INTO einvoice_connections
+                       (name, provider, environment, company_tax_code, invoice_type, template, invoice_series)
+                       VALUES (:name,:provider,:environment,:company_tax_code,:invoice_type,:template,:invoice_series)""",
+                    payload.model_dump(),
+                ).lastrowid
+            else:
+                if _settings(db)["connection_id"] == profile_id:
+                    raise HTTPException(409, "Bỏ chọn cấu hình trước khi sửa.")
+                if not db.execute(
+                    """UPDATE einvoice_connections SET name=:name, provider=:provider,
+                       environment=:environment, company_tax_code=:company_tax_code,
+                       invoice_type=:invoice_type, template=:template, invoice_series=:invoice_series,
+                       revision=revision+1, updated_at=CURRENT_TIMESTAMP
+                       WHERE id=:id AND revision=:revision""",
+                    {**payload.model_dump(), "id": profile_id},
+                ).rowcount:
+                    raise HTTPException(409, "Cấu hình đã thay đổi. Vui lòng tải lại.")
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, "Tên kết nối đã tồn tại.") from exc
+        result = dict(db.execute("SELECT * FROM einvoice_connections WHERE id=?", (profile_id,)).fetchone())
+        log_event(db, "PROFILE_SAVED", details=result)
+    backup_database(reason="einvoice-profile")
+    return result
+
+
+@admin.post("/connections", status_code=201)
+def add_profile(payload: Profile):
+    return save_profile(payload)
+
+
+@admin.put("/connections/{profile_id}")
+def edit_profile(profile_id: int, payload: ProfileEdit):
+    return save_profile(payload, profile_id)
+
+
+@admin.put("/selection")
+def select_profile(payload: Selection):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = _settings(db)
+        if payload.connection_id is not None:
+            row = db.execute("SELECT * FROM einvoice_connections WHERE id=?",
+                             (payload.connection_id,)).fetchone()
+            if not row or row["revision"] != payload.revision:
+                raise HTTPException(409, "Cấu hình đã thay đổi. Vui lòng tải lại.")
+            if row["environment"] != "PRODUCTION":
+                raise HTTPException(409, "Không dùng cấu hình thử nghiệm cho đơn bán.")
+            if current["company_tax_code"] != row["company_tax_code"]:
+                raise HTTPException(409, "Cần khai báo cùng MST người bán trong tab Hóa đơn điện tử.")
+        db.execute("""UPDATE einvoice_integration_settings SET connection_id=?,
+                   updated_at=CURRENT_TIMESTAMP WHERE id=1""", (payload.connection_id,))
+        log_event(db, "SELECTION", details={"from": current["connection_id"], **payload.model_dump()})
+        result = _settings(db)
+    backup_database(reason="einvoice-selection")
+    return result
+
+
+@admin.get("/records")
+def records(q: str = Query("", max_length=120), status: str = "", provider: str = "",
+            day: str = Query("", pattern=r"^(?:\d{4}-\d{2}-\d{2})?$"),
+            page: int = Query(1, ge=1, le=100000000)):
+    # Use frozen buyer/totals, including cancelled drafts. Never infer the
+    # issuer of a legacy draft from the old hard-coded provider default.
+    sql = """
+        WITH records AS (
+          SELECT i.id, i.sales_order_id, s.order_code, i.created_at, i.status,
+                 CASE WHEN i.snapshot IS NULL AND i.issued_at IS NULL THEN '' ELSE i.provider END provider,
+                 i.invoice_number, i.needs_review OR i.snapshot IS NULL AS needs_review,
+                 COALESCE(json_extract(i.snapshot,'$.total_amount'),s.total_amount) total_amount,
+                 COALESCE(json_extract(i.snapshot,'$.customer.name'),c.name,'') buyer,
+                 COALESCE(json_extract(i.snapshot,'$.customer.tax_code'),'') tax_code
+          FROM electronic_invoices i JOIN sales_orders s ON s.id=i.sales_order_id
+          LEFT JOIN customers c ON c.id=s.customer_id
+        ) SELECT * FROM records
+          WHERE (:status='' OR status=:status) AND (:provider='' OR provider=:provider)
+          AND (:day='' OR date(created_at,'+7 hours')=:day)
+          AND (instr(lower(order_code || ' ' || buyer || ' ' || tax_code || ' ' ||
+               COALESCE(invoice_number,'') || ' ' || id),lower(:query))>0)
+    """
+    params = {"day": day, "query": q.strip(), "status": status, "provider": provider, "offset": (page-1)*25}
+    with connect() as db:
+        total = db.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+        rows = db.execute(sql + " ORDER BY id DESC LIMIT 25 OFFSET :offset", params)
+        return {"rows": [dict(row) for row in rows], "total": total,
+                "providers": [r[0] for r in db.execute(
+                    """SELECT DISTINCT provider FROM electronic_invoices WHERE provider!=''
+                       AND (snapshot IS NOT NULL OR issued_at IS NOT NULL) ORDER BY provider""")]}
+
+
+@admin.get("/orders")
+def list_invoice_orders():
+    with connect() as db:
+        rows = db.execute("""
             SELECT so.id AS sales_order_id, so.order_code, so.order_time,
-                   so.total_amount, so.status AS sale_status,
-                   so.settlement_status, c.name AS customer_name,
-                   c.tax_code AS customer_tax_code, ei.id AS invoice_id,
-                   ei.status AS invoice_status, ei.invoice_series,
-                   ei.invoice_number, ei.issued_at, ei.created_at AS requested_at
-            FROM sales_orders AS so
-            LEFT JOIN customers AS c ON c.id = so.customer_id
-            LEFT JOIN electronic_invoices AS ei ON ei.id = (
-                SELECT id FROM electronic_invoices
-                WHERE sales_order_id = so.id ORDER BY id DESC LIMIT 1
-            )
-            WHERE so.status = 'PAID'
-            ORDER BY COALESCE(so.paid_at, so.order_time) DESC, so.id DESC
-            LIMIT 500
-            """
-        ).fetchall()
-    return [
-        {
-            **dict(row),
-            "invoice_status": row["invoice_status"] or "NOT_REQUESTED",
-        }
-        for row in rows
-    ]
+                   so.total_amount, so.status AS sale_status, so.settlement_status,
+                   c.name AS customer_name, c.tax_code AS customer_tax_code,
+                   ei.id AS invoice_id, COALESCE(ei.status,'NOT_REQUESTED') AS invoice_status,
+                   ei.invoice_series, ei.invoice_number, ei.issued_at, ei.created_at AS requested_at
+            FROM sales_orders so LEFT JOIN customers c ON c.id=so.customer_id
+            LEFT JOIN electronic_invoices ei ON ei.id=(
+                SELECT id FROM electronic_invoices WHERE sales_order_id=so.id ORDER BY id DESC LIMIT 1)
+            WHERE so.status='PAID'
+            ORDER BY COALESCE(so.paid_at,so.order_time) DESC, so.id DESC LIMIT 500
+        """)
+        return [dict(row) for row in rows]
 
 
-def _load_order(connection: sqlite3.Connection, order_id: int) -> sqlite3.Row:
-    order = connection.execute(
-        """
-        SELECT so.*, c.name AS customer_name, c.customer_type,
-               c.tax_code AS customer_tax_code, c.address AS customer_address,
-               c.email AS customer_email, c.contact_name AS customer_contact
-        FROM sales_orders AS so
-        LEFT JOIN customers AS c ON c.id = so.customer_id
-        WHERE so.id = ?
-        """,
-        (order_id,),
-    ).fetchone()
-    if order is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
-    return order
-
-
-@router.get("/orders/{order_id}/preview")
-def preview_invoice(order_id: int) -> dict:
-    with connect() as connection:
-        order = _load_order(connection, order_id)
-        details = connection.execute(
-            """
-            SELECT soi.id, soi.item_name_snapshot, soi.option_name_snapshot,
-                   soi.unit_name_snapshot, soi.quantity, soi.unit_price,
-                   soi.line_total,
-                   COALESCE((
-                       SELECT SUM(s.amount) FROM sales_order_item_surcharges s
-                       WHERE s.sales_order_item_id = soi.id
-                   ), 0) AS surcharge_total
-            FROM sales_order_items soi WHERE soi.sales_order_id = ?
-            ORDER BY soi.id
-            """,
-            (order_id,),
-        ).fetchall()
-        order_surcharges = connection.execute(
-            """
-            SELECT name, amount
-            FROM sales_order_surcharges
-            WHERE sales_order_id = ? ORDER BY id
-            """,
-            (order_id,),
-        ).fetchall()
-        invoice = connection.execute(
-            """
-            SELECT id, status, invoice_series, invoice_number, external_id, issued_at
-            FROM electronic_invoices
-            WHERE sales_order_id = ? ORDER BY id DESC LIMIT 1
-            """,
-            (order_id,),
+@admin.get("/orders/{order_id}/preview")
+def preview_invoice(order_id: int, invoice_id: int | None = None):
+    with connect() as db:
+        row = db.execute(
+            """SELECT * FROM electronic_invoices WHERE sales_order_id=?
+               AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1""",
+            (order_id, invoice_id, invoice_id),
         ).fetchone()
-        settings = _settings(connection)
-
-    warnings = [
-        "Chưa cấu hình thuế suất theo từng món/phụ thu nên không thể lập dữ liệu thuế MISA.",
-        "Cần đối chiếu các HĐĐT CUKCUK đã phát hành trước khi chuyển hệ thống.",
-    ]
-    if not settings["enabled"]:
-        warnings.insert(0, einvoice_policy.EINVOICE_PAUSED_MESSAGE)
-    if not order["customer_id"]:
-        warnings.append("Đơn chưa chọn thông tin khách hàng xuất hóa đơn.")
-    if order["status"] != "PAID":
-        warnings.append("Đơn chưa chốt thanh toán/ghi nợ.")
-    if not settings["company_tax_code"] or not settings["invoice_series"]:
-        warnings.append("Chưa khai báo đầy đủ MST người bán và ký hiệu hóa đơn.")
-
-    return {
-        "sales_order_id": order["id"],
-        "order_code": order["order_code"],
-        "order_time": order["order_time"],
-        "sale_status": order["status"],
-        "settlement_status": order["settlement_status"],
-        "total_amount": order["total_amount"],
-        "customer": {
-            "id": order["customer_id"],
-            "name": order["customer_name"],
-            "type": order["customer_type"],
-            "tax_code": order["customer_tax_code"],
-            "address": order["customer_address"],
-            "email": order["customer_email"],
-            "contact_name": order["customer_contact"],
-        },
-        "items": [dict(row) for row in details],
-        "order_surcharges": [dict(row) for row in order_surcharges],
-        "invoice": dict(invoice) if invoice else None,
-        "settings": settings,
-        "can_publish": False,
-        "warnings": warnings,
-    }
+        if invoice_id is not None and not row:
+            raise HTTPException(404, "Không tìm thấy hồ sơ.")
+        invoice = dict(row) if row else {}
+        snapshot = invoice.pop("snapshot", None)
+        invoice.pop("request_id", None)
+        invoice.pop("request_hash", None)
+        data = json.loads(snapshot) if snapshot else order_snapshot(db, order_id)
+        warnings = []
+        if not _settings(db)["enabled"]:
+            warnings.append("HĐĐT đang tạm dừng.")
+        if row and not snapshot:
+            warnings.append("Hồ sơ cũ chưa có bản chụp. Dữ liệu hiển thị từ đơn hiện tại, cần kiểm tra.")
+        if invoice.get("needs_review"):
+            warnings.append("Đơn đã sửa sau khi lập nháp. Cần đối chiếu với đơn gốc.")
+        return {**data, "invoice": invoice or None, "can_publish": False, "warnings": warnings}
 
 
-@router.post("/orders/{order_id}/request", status_code=status.HTTP_201_CREATED)
-def request_invoice(order_id: int) -> dict:
-    """Create exactly one local DRAFT; does not contact MISA or CUKCUK."""
-    einvoice_policy.ensure_einvoice_enabled()
-    with connect() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        order = _load_order(connection, order_id)
-        if order["status"] != "PAID":
-            raise HTTPException(status_code=409, detail="Chỉ lập yêu cầu cho đơn đã chốt.")
-        if order["customer_id"] is None:
-            raise HTTPException(status_code=422, detail="Cần chọn khách hàng trước khi lập HĐĐT.")
-        existing = connection.execute(
-            "SELECT id, status FROM electronic_invoices WHERE sales_order_id = ? LIMIT 1",
-            (order_id,),
-        ).fetchone()
-        if existing:
-            raise HTTPException(
-                status_code=409,
-                detail="Đơn đã có yêu cầu hoặc hóa đơn điện tử; không thể tạo trùng.",
-            )
-        cursor = connection.execute(
-            "INSERT INTO electronic_invoices (sales_order_id, status) VALUES (?, 'DRAFT')",
-            (order_id,),
-        )
-        invoice_id = cursor.lastrowid
+@admin.post("/orders/{order_id}/request", status_code=201)
+def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        invoice_id = create_draft(db, order_id, buyer)
     backup_database(reason="einvoice-draft-created")
-    return {
-        "id": invoice_id,
-        "sales_order_id": order_id,
-        "status": "DRAFT",
-        "sent_to_misa": False,
-    }
+    return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
+
+
+router.include_router(admin)

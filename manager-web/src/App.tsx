@@ -6,8 +6,8 @@ import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
 import { BankLedgerPage, CashLedgerPage } from "./MoneyLedgerPage";
 import FundVouchersPage from "./FundVouchersPage";
 import { SalesOrdersPage, SalesPosPage } from "./SalesPage";
-import { EinvoiceRequestsPage, EinvoiceSettingsPanel } from "./EinvoicePage";
-import { EINVOICE_ENABLED } from "./features";
+import { EinvoiceRequestsPage } from "./EinvoicePage";
+import { EinvoiceConnections, EinvoiceSettingsPanel } from "./EinvoiceSettings";
 import { RestaurantTablesSettings } from "./RestaurantSettingsPage";
 import { oc11LogoDataUri } from "./oc11LogoData";
 import type { SaleOrder, VoucherPrefill } from "./types";
@@ -56,9 +56,7 @@ const menuItems: NonNullable<MenuProps["items"]> = [
     children: [
       pageItem("sales-pos", <ShoppingCartOutlined />),
       pageItem("sales-orders", <FileTextOutlined />),
-      ...(EINVOICE_ENABLED
-        ? [pageItem("sales-einvoice", <FileTextOutlined />)]
-        : []),
+      pageItem("sales-einvoice", <FileTextOutlined />),
       pageItem("sales-surcharges", <TagsOutlined />)
     ]
   },
@@ -229,7 +227,10 @@ function App() {
     }
 
     if (page === "sales-einvoice") {
-      return <EinvoiceRequestsPage />;
+      return <EinvoiceRequestsPage onOpenOrder={(id) => {
+        setLinkedSaleOrderId(id);
+        setPage("sales-orders");
+      }} />;
     }
 
     if (page === "menu-items") {
@@ -385,11 +386,18 @@ function App() {
               label: "Sao lưu dữ liệu",
               children: <BackupSettingsPage />
             },
-            ...(EINVOICE_ENABLED ? [{
+            {
               key: "einvoice",
-              label: "Kết nối MISA meInvoice",
+              destroyOnHidden: true,
+              label: "Hóa đơn điện tử",
               children: <EinvoiceSettingsPanel />
-            }] : [])
+            },
+            {
+              key: "einvoice-connections",
+              destroyOnHidden: true,
+              label: "Kết nối HĐĐT",
+              children: <EinvoiceConnections />
+            }
           ]}
         />
       );
