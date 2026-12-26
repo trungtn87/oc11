@@ -23,7 +23,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 
 ### Giới hạn cần giữ khi phát hành
 
-- HĐĐT giai đoạn 1 chỉ lưu bản nháp. OC11 chưa gọi API nhà cung cấp, chưa lưu thông tin xác thực và chưa phát hành hóa đơn. [Hướng dẫn sử dụng](docs/features/einvoice.md).
+- HĐĐT cho đơn bán chỉ lưu bản nháp. Giai đoạn 2A cho phép mô phỏng ngoại tuyến bằng dữ liệu giả tại **Cài đặt → Kết nối HĐĐT → Thử eHoaDon Online**. OC11 chưa gọi API nhà cung cấp, chưa lưu thông tin xác thực và chưa phát hành hóa đơn. [Hướng dẫn sử dụng](docs/features/einvoice.md).
 - Android: làm việc offline sau lần đồng bộ dữ liệu nền đầu tiên. Không tự đồng bộ nền; chỉ gửi dữ liệu khi người dùng bấm **Đồng bộ**.
 - Nghiệm thu thực tế trên Windows, máy in, LAN và Android phải thực hiện riêng; CI không thay thế kiểm thử tại quán.
 
@@ -236,5 +236,6 @@ IDEA -> DATABASE -> UI -> IMPLEMENT -> TEST -> LOCK
 - [Kiểm kho offline](docs/features/stocktake-offline.md)
 - [QR chuyển khoản trên phiếu tạm tính](docs/features/payment-qr.md)
 - [Hóa đơn điện tử và cấu hình kết nối](docs/features/einvoice.md)
+- [HĐĐT máy tính tiền — Mô phỏng 2A và thiết kế tích hợp](docs/features/einvoice-ehoadon-mtt.md)
 
 README là bản tổng quan kỹ thuật và vận hành; quy tắc chi tiết và trạng thái nghiệm thu theo tài liệu từng feature, mã nguồn và kết quả kiểm thử tương ứng.

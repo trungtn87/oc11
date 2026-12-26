@@ -7,6 +7,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+# Only these non-secret fields may reach profiles, logs or invoice snapshots.
+PROFILE_COLUMNS = (
+    "id, name, provider, environment, company_tax_code, invoice_type, template, "
+    "invoice_series, revision, updated_at, adapter_code"
+)
+
+
 class InvoiceBuyer(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     customer_type: Literal["PERSON", "ORGANIZATION"] = "PERSON"
@@ -98,8 +105,10 @@ def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=Non
     elif not data["customer"]["id"]:
         raise HTTPException(422, "Cần nhập thông tin người nhận hóa đơn.")
     profile = db.execute(
-        "SELECT * FROM einvoice_connections WHERE id=?", (settings["connection_id"],),
+        f"SELECT {PROFILE_COLUMNS} FROM einvoice_connections WHERE id=?", (settings["connection_id"],),
     ).fetchone()
+    if profile and (profile["environment"] != "PRODUCTION" or profile["adapter_code"] != "MANUAL"):
+        raise HTTPException(409, "Không dùng cấu hình thử nghiệm cho đơn bán.")
     data["connection"] = dict(profile) if profile else None
     data["seller"] = {
         "name": settings["seller_name"], "address": settings["seller_address"],
