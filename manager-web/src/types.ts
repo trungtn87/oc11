@@ -7,7 +7,20 @@ export type ItemGroup = {
 
 export type ItemGroupInput = Omit<ItemGroup, "id">;
 
+export type BackupFile = {
+  name: string;
+  modified_at: string;
+  size_bytes: number;
+  quick_check: string | null;
+  latest_order_date: string | null;
+  order_count: number | null;
+  user_version: number | null;
+  error: string | null;
+};
+
 export type BackupStatus = {
+  pending_restore?: string | null;
+  restore_error?: string | null;
   enabled: boolean;
   folder: string;
   google_drive_configured: boolean;

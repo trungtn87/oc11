@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, message, Space, Tag, Typography } from "antd";
 import { getBackupStatus, runBackup, selectBackupFolder, useLocalBackupFolder } from "./api";
+import BackupRestorePanel from "./BackupRestorePanel";
 import type { BackupStatus } from "./types";
 
 const { Title, Text } = Typography;
@@ -35,7 +36,7 @@ export default function BackupSettingsPage() {
     try {
       setWorking(true);
       const next = await action();
-      setStatus(next);
+      setStatus((previous) => ({ ...previous, ...next }));
       if (next.last_error?.trim()) {
         messageApi.error(next.last_error);
       } else if (action !== selectBackupFolder || next.reason?.trim()) {
@@ -189,6 +190,16 @@ export default function BackupSettingsPage() {
           </Button>
         </Space>
       </Card>
+      {status && (
+        <BackupRestorePanel
+          status={status}
+          busy={working || loading}
+          onRefresh={loadStatus}
+          onChange={(pending) => setStatus((prev) =>
+            prev && { ...prev, pending_restore: pending, restore_error: null }
+          )}
+        />
+      )}
     </>
   );
 }

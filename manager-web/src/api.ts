@@ -4,6 +4,7 @@ import type {
 } from "./employeeTypes";
 import type {
   DashboardSummary,
+  BackupFile,
   BackupStatus,
   FundAccount,
   FundAccountInput,
@@ -150,6 +151,22 @@ export function updateItemGroup(
 
 export function getBackupStatus(): Promise<BackupStatus> {
   return request<BackupStatus>("/api/backup/status");
+}
+
+export function getBackupFiles(signal: AbortSignal) {
+  return request<BackupFile[]>("/api/backup/files", { signal, timeoutMs: null });
+}
+
+export function requestRestore(file: string, confirm: string) {
+  return request<{ message: string; pending_restore: string }>("/api/backup/restore", {
+    method: "POST",
+    timeoutMs: null,
+    body: JSON.stringify({ file, confirm })
+  });
+}
+
+export function cancelRestore() {
+  return request<{ pending_restore: null }>("/api/backup/restore", { method: "DELETE" });
 }
 
 export function runBackup(): Promise<BackupStatus> {
