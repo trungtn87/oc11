@@ -102,3 +102,32 @@ for (const [scenario, snapshot, pending] of [
     await expect(page.getByRole("button", { name: "Gửi bếp", exact: true })).toBeEnabled({ enabled: pending });
   });
 }
+
+test("POS theme persists without resetting the cart or styling the manager", async ({ page }) => {
+  await openNewOrder(page);
+  const body = page.locator("body");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const toggle = page.locator(".pos-menu-popup").getByRole("button", { name: /^Chế độ:/ });
+  await expect(body).toHaveAttribute("data-pos-theme", "light");
+  await page.getByRole("button", { name: /Chân gà sốt thái/ }).click();
+  await menu.click();
+  await expect(toggle).toHaveText("Chế độ: Sáng (chuyển sang Tối)");
+  await toggle.click();
+  await expect(body).toHaveCSS("color-scheme", "dark");
+  await expect(toggle).toHaveText("Chế độ: Tối (chuyển sang Sáng)");
+  await menu.click();
+  await expect(page.getByTitle("Bỏ món")).toBeVisible();
+  await page.getByRole("button", { name: "Huỷ", exact: true }).click();
+  await expect(page.locator(".ant-modal-content")).toHaveCSS("background-color", "rgb(17, 24, 39)");
+
+  await page.reload();
+  await expect(body).toHaveAttribute("data-pos-theme", "dark");
+  await page.goto("/");
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await expect(body).not.toHaveAttribute("data-pos-theme");
+  await page.goto("/?mode=pos");
+  await menu.click();
+  await toggle.click();
+  await expect(body).toHaveAttribute("data-pos-theme", "light");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("oc11.pos.theme"))).toBe("light");
+});

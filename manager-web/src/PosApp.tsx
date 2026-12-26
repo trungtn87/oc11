@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AutoComplete,
   Button,
   Checkbox,
+  ConfigProvider,
   Input,
   InputNumber,
   message,
   Modal,
   Select,
-  Tabs
+  Tabs,
+  theme
 } from "antd";
 import { AppstoreOutlined, DashboardOutlined, MenuOutlined, OrderedListOutlined } from "@ant-design/icons";
 
@@ -111,7 +113,95 @@ function timeSince(value: string) {
 
 let newLineSequence = 0;
 
+type PosTheme = "light" | "dark";
+const themeKey = "oc11.pos.theme";
+
+function readPosTheme(): PosTheme {
+  try {
+    return localStorage.getItem(themeKey) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
 export default function PosApp() {
+  const [posTheme, setPosTheme] = useState<PosTheme>(readPosTheme);
+  const dark = posTheme === "dark";
+
+  useLayoutEffect(() => {
+    const { body } = document;
+    if (!body.classList.contains("oc11-pos-mode")) return;
+    body.dataset.posTheme = posTheme;
+    return () => { delete body.dataset.posTheme; };
+  }, [posTheme]);
+
+  function toggleTheme() {
+    const next = dark ? "light" : "dark";
+    setPosTheme(next);
+    try {
+      localStorage.setItem(themeKey, next);
+    } catch {
+      // Storage may be disabled. Keep the active session usable.
+    }
+  }
+
+  const field = { colorBgContainer: "var(--field)" };
+  return (
+    <ConfigProvider theme={{
+      algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+      token: {
+        colorPrimary: dark ? "#38bdf8" : "#0369a1",
+        colorBgBase: dark ? "#0b1220" : "#fff",
+        colorTextBase: dark ? "#f8fafc" : "#0f172a",
+        colorBgContainer: "var(--panel)",
+        colorBgElevated: "var(--panel)",
+        colorBgLayout: "var(--surface)",
+        colorBorder: "var(--line)",
+        colorBorderSecondary: "var(--line)",
+        colorText: "var(--ink)",
+        colorTextHeading: "var(--ink)",
+        colorTextSecondary: "var(--secondary)",
+        colorTextTertiary: "var(--muted)",
+        colorTextQuaternary: "var(--muted)",
+        colorTextPlaceholder: "var(--placeholder)",
+        colorTextDisabled: "var(--muted)",
+        colorBgContainerDisabled: "var(--disabled)",
+        colorPrimaryText: "var(--accent)",
+        colorPrimaryHover: "var(--accent)",
+        colorErrorText: "var(--danger)",
+        colorWarningText: "var(--warning)",
+        colorSuccessText: "var(--success)",
+      },
+      components: {
+        Input: field,
+        InputNumber: field,
+        Select: {
+          ...field,
+          optionSelectedBg: "var(--selected)",
+          optionSelectedColor: "var(--ink)",
+          optionActiveBg: "var(--hover)",
+        },
+        Button: {
+          colorPrimary: "var(--primary)",
+          colorPrimaryHover: "var(--primary-hover)",
+          colorPrimaryActive: "var(--primary-hover)",
+          colorError: "var(--danger-solid)",
+          colorErrorHover: "var(--danger-solid)",
+          colorErrorActive: "var(--danger-solid)",
+          defaultHoverColor: "var(--accent)",
+          defaultActiveColor: "var(--accent)",
+          borderColorDisabled: "var(--line)",
+        },
+        Table: { headerBg: "var(--subtle)", headerColor: "var(--muted)", rowHoverBg: "var(--hover)" },
+        Tabs: { itemColor: "var(--muted)", itemSelectedColor: "var(--accent)", itemHoverColor: "var(--accent)" },
+      },
+    }}>
+      <PosWorkspace posTheme={posTheme} onToggleTheme={toggleTheme} />
+    </ConfigProvider>
+  );
+}
+
+function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggleTheme: () => void }) {
   const [view, setView] = useState<PosView>("DASHBOARD");
   const [salesRequested, setSalesRequested] = useState(false);
   const [areas, setAreas] = useState<RestaurantArea[]>([]);
@@ -757,7 +847,7 @@ export default function PosApp() {
       }
       throw new Error(printed.error_message || "Máy bếp chưa nhận được phiếu hủy.");
     } catch (error) {
-      Modal.confirm({
+      navigationModal.confirm({
         title: "Order đã hủy, nhưng phiếu hủy bếp chưa được in",
         content: error instanceof Error ? error.message : "Kiểm tra máy in bếp.",
         okText: "Thử in lại",
@@ -1159,6 +1249,9 @@ export default function PosApp() {
                 }}
               >
                 Đến Web quản lý
+              </button>
+              <button type="button" onClick={onToggleTheme}>
+                {posTheme === "dark" ? "Chế độ: Tối (chuyển sang Sáng)" : "Chế độ: Sáng (chuyển sang Tối)"}
               </button>
             </div>
           )}

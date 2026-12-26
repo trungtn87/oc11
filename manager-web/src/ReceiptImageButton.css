@@ -1,21 +1,22 @@
-.pos-topbar .pos-receipt-button {
+body.oc11-pos-mode .pos-topbar .pos-receipt-button {
+  background: transparent;
   align-self: center;
-  color: #fff;
+  color: var(--on-topbar);
   font-weight: 600;
   height: 38px;
-  border: 1px solid #ffffff66;
+  border: 1px solid var(--topbar-line);
   border-radius: 8px;
   box-shadow: none;
 }
 .pos-topbar .pos-receipt-button:hover {
-  background: #ffffff24 !important;
-  color: #fff !important;
+  background: var(--topbar-hover) !important;
+  color: var(--on-topbar) !important;
 }
 .oc11-receipt-preview .receipt-image-scroll {
   max-height: min(64vh, calc(100dvh - 222px));
   overflow-y: auto;
-  background: white;
-  border: 1px solid #d7e1ea;
+  background: var(--panel, white);
+  border: 1px solid var(--line, #d7e1ea);
   border-radius: 8px;
 }
 .receipt-image-scroll img {
@@ -24,7 +25,7 @@
 }
 .receipt-image-note {
   margin-top: 9px;
-  color: #53677b;
+  color: var(--secondary, #53677b);
   font-size: 13px;
   overflow-wrap: anywhere;
 }

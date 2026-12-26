@@ -1,10 +1,18 @@
+body.oc11-pos-mode {
+  --free-edge: #9eb2c2;
+  --free-seat: #c5d3de;
+  --busy-seat: #4b98c3;
+  --chosen-table: #0f7a56;
+  --chosen-edge: #0a573d;
+  --chosen-seat: #4bb893;
+}
+body.oc11-pos-mode[data-pos-theme="dark"] {
+  --free-edge: #64748b;
+  --free-seat: #475569;
+  --busy-seat: var(--accent);
+  --chosen-edge: var(--success);
+}
 .pos-floor {
-  --navy: #064f73;
-  --ink: #152e43;
-  --muted: #526b7e;
-  --blue: #087abb;
-  --deep: #04659e;
-  --line: #dbe5ec;
   --pad: clamp(16px, 1.75vw, 28px);
   --radius: 16px;
 }
@@ -13,7 +21,7 @@
 }
 .pos-floor {
   margin: 0;
-  background: #f1f5f9;
+  background: var(--surface);
   color: var(--ink);
   font:
     15px/1.45 "Segoe UI",
@@ -46,7 +54,7 @@
 }
 .pos-floor button:focus-visible,
 .pos-floor input:focus-visible {
-  outline: 3px solid #e18b1b;
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
 .pos-floor button:active:not(:disabled) {
@@ -112,9 +120,9 @@
 }
 .pos-floor .btn,
 .pos-floor .square {
-  border: 1px solid #ccdbe5;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: white;
+  background: var(--panel);
   box-shadow: 0 1px 2px #0c365509;
 }
 .pos-floor .btn {
@@ -126,7 +134,7 @@
 .pos-floor .btn:hover,
 .pos-floor .square:hover,
 .pos-floor .x:hover {
-  background: #eef7fd;
+  background: var(--hover);
 }
 .pos-floor .layout {
   display: grid;
@@ -178,7 +186,7 @@
   padding: 8px 16px;
 }
 .pos-floor .panel {
-  background: #fff;
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow:
@@ -198,18 +206,20 @@
   padding: var(--pad) var(--pad) 10px;
 }
 .pos-floor .search {
+  background: var(--field);
   gap: 10px;
   padding: 0 13px;
   border-radius: 10px;
-  border: 1px solid #cddbe6;
+  border: 1px solid var(--line);
   color: var(--muted);
   height: 44px;
   width: clamp(164px, 16vw, 244px);
 }
 .pos-floor .search:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
 }
 .pos-floor .search input {
+  color: var(--ink);
   outline: 0;
   width: 100%;
   min-width: 0;
@@ -217,7 +227,7 @@
   background: none;
 }
 .pos-floor .search input::placeholder {
-  color: #61788b;
+  color: var(--placeholder);
 }
 .pos-floor .area {
   flex: none;
@@ -241,12 +251,12 @@
   font-variant-numeric: tabular-nums;
 }
 .pos-floor .area button[aria-pressed="false"]:hover:enabled {
-  background: #f0f7fc;
-  color: var(--deep);
+  background: var(--hover);
+  color: var(--accent);
 }
 .pos-floor .area button[aria-pressed="true"] {
-  background: #dcefff;
-  color: var(--navy);
+  background: var(--selected);
+  color: var(--accent);
   font-weight: 700;
 }
 @media (min-width: 881px) {
@@ -277,7 +287,7 @@
     border-radius: 2px;
   }
   .pos-floor.map .area button[aria-pressed="true"]::before {
-    background: var(--blue);
+    background: var(--accent);
   }
   .pos-floor.map .area button span:first-child {
     white-space: normal;
@@ -302,7 +312,7 @@
   width: 36px;
   height: 21px;
   border-radius: 20px;
-  background: #9cabb8;
+  background: var(--muted);
   padding: 3px;
   display: flex;
 }
@@ -310,13 +320,13 @@
   content: "";
   width: 15px;
   height: 15px;
-  background: white;
+  background: var(--on-primary);
   box-shadow: 0 1px 3px #0002;
   border-radius: 50%;
   transition: transform 0.14s;
 }
 .pos-floor .switch[aria-checked="true"] i {
-  background: var(--blue);
+  background: var(--primary);
 }
 .pos-floor .switch[aria-checked="true"] i:before {
   transform: translateX(15px);
@@ -334,28 +344,28 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .pos-floor .free {
-  --face: #f8fafc;
-  --edge: #9eb2c2;
-  --seat: #c5d3de;
-  --label: #2f4558;
+  --face: var(--subtle);
+  --edge: var(--free-edge);
+  --seat: var(--free-seat);
+  --label: var(--secondary);
 }
 .pos-floor .busy {
-  --face: #065884;
-  --edge: #043e5d;
-  --seat: #4b98c3;
-  --label: #ffffff;
+  --face: var(--primary);
+  --edge: var(--primary-hover);
+  --seat: var(--busy-seat);
+  --label: var(--on-primary);
 }
 .pos-floor .from {
-  --face: #fff5df;
-  --edge: #f3b74f;
-  --seat: #ffda8b;
-  --label: #8c5002;
+  --face: var(--warning-bg);
+  --edge: var(--warning-dot);
+  --seat: var(--warning-dot);
+  --label: var(--warning);
 }
 .pos-floor .to {
-  --face: #0f7a56;
-  --edge: #0a573d;
-  --seat: #4bb893;
-  --label: #ffffff;
+  --face: var(--chosen-table);
+  --edge: var(--chosen-edge);
+  --seat: var(--chosen-seat);
+  --label: var(--on-primary);
 }
 .pos-floor .desk {
   position: relative;
@@ -375,7 +385,7 @@
   box-shadow:
     0 0 0 3px #0781c52b,
     0 2px 0 var(--edge);
-  border-color: var(--blue);
+  border-color: var(--accent);
 }
 .pos-floor .desk.busy:not(:disabled):hover {
   border-color: var(--edge);
@@ -430,7 +440,7 @@
   place-items: center;
   width: 23px;
   height: 23px;
-  background: white;
+  background: var(--on-primary);
   color: var(--face);
   position: absolute;
   right: 9px;
@@ -495,9 +505,9 @@
   font-weight: 600;
 }
 .pos-floor .box.blank {
-  border: 1.5px dashed #afc5d5;
+  border: 1.5px dashed var(--line);
   color: var(--muted);
-  background: #f8fbfd;
+  background: var(--subtle);
 }
 .pos-floor .box.blank b {
   font-size: 17px;
@@ -510,16 +520,16 @@
   display: grid;
   place-items: center;
   position: absolute;
-  background: white;
+  background: var(--panel);
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
   box-shadow: 0 2px 5px #1232;
   border-radius: 50%;
-  color: var(--deep);
+  color: var(--accent);
 }
 .pos-floor .orderHead {
-  border-top: 1px dashed #cbd9e4;
+  border-top: 1px dashed var(--line);
   padding-top: 18px;
 }
 .pos-floor .orderHead h3,
@@ -529,12 +539,12 @@
   gap: 7px;
 }
 .pos-floor .orderHead svg {
-  color: var(--deep);
+  color: var(--accent);
 }
 .pos-floor .tag {
   border-radius: 6px;
-  background: #e4f7ef;
-  color: #12724e;
+  background: var(--success-bg);
+  color: var(--success);
   padding: 4px 8px;
   font-size: 13px;
   font-weight: 600;
@@ -577,42 +587,42 @@
   font-size: 16px;
 }
 .pos-floor .total b {
-  color: var(--deep);
+  color: var(--total);
   font-size: 22px;
 }
 .pos-floor .tip {
   margin-top: auto;
   padding: 12px 14px;
   font-size: 14px;
-  background: #edf6fc;
+  background: var(--selected);
   border-radius: 10px;
   align-items: flex-start;
   gap: 10px;
-  color: #285572;
+  color: var(--secondary);
 }
 .pos-floor .tip svg {
-  color: var(--deep);
+  color: var(--accent);
   margin-top: 1px;
 }
 .pos-floor .tip.warning {
-  color: #814600;
-  background: #fff5df;
+  color: var(--warning);
+  background: var(--warning-bg);
 }
 .pos-floor .action {
   font-size: 17px;
   min-height: 54px;
   width: 100%;
-  background: #0578b8;
+  background: var(--primary);
   border-radius: 11px;
-  color: white;
+  color: var(--on-primary);
   font-weight: 700;
 }
 .pos-floor .action:hover:not(:disabled) {
-  background: #04669e;
+  background: var(--primary-hover);
 }
 .pos-floor .action:disabled {
-  background: #dce7ef;
-  color: #526d80;
+  background: var(--disabled);
+  color: var(--muted);
 }
 .pos-floor .empty {
   grid-column: 1/-1;
@@ -628,13 +638,13 @@
   border-radius: 9px;
 }
 .pos-floor .notice {
-  background: #e8f8f1;
-  color: #155f48;
+  background: var(--success-bg);
+  color: var(--success);
   display: flex;
   gap: 14px;
   align-items: center;
   padding: 12px 18px;
-  border: 1px solid #a5d9c8;
+  border: 1px solid var(--success-line);
   border-radius: 12px;
   margin-bottom: 16px;
 }
@@ -796,7 +806,7 @@
   .pos-floor .mobileBar {
     position: sticky;
     bottom: 0;
-    background: #fff;
+    background: var(--panel);
     padding: 10px 16px;
     box-shadow: 0 -4px 16px #142e4214;
     display: flex;
@@ -1006,7 +1016,7 @@
   max-width: 100%;
 }
 .pos-floor .location {
-  color: var(--deep);
+  color: var(--accent);
   font-size: 14px;
   font-weight: 500;
   margin-right: 10px;
@@ -1082,16 +1092,17 @@
   box-sizing: content-box;
 }
 .pos-floor .btn:disabled {
-  opacity: 0.65;
+  background: var(--disabled);
+  color: var(--muted);
 }
 .pos-move-log {
   padding: 14px 0;
-  border-bottom: 1px solid #dbe5ec;
+  border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
 .pos-move-log small {
   display: block;
-  color: #526b7e;
+  color: var(--secondary);
   font-size: 14px;
   margin-bottom: 5px;
 }
