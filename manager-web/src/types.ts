@@ -14,6 +14,7 @@ export type BackupStatus = {
   latest_backup: string | null;
   latest_file_exists: boolean;
   daily_backup_count: number;
+  preserved_files: { name: string; modified_at: string; size_bytes: number }[];
   last_error: string | null;
   reason: string | null;
 };

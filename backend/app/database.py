@@ -1,7 +1,13 @@
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
+
+
+# Increment when adding a migration that needs a pre-upgrade snapshot.
+SCHEMA_VERSION = 1
 
 
 def get_db_path() -> Path:
@@ -158,7 +164,7 @@ def init_employee_management(connection: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
-    with connect() as connection:
+    with closing(connect()) as connection, connection:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS employees (
@@ -1608,4 +1614,13 @@ def init_db() -> None:
             "ON tax_ledger_snapshots (period_start, period_end, id)"
         )
 
-        connection.commit()
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('database_id', ?)",
+            (str(uuid4()),),
+        )
+        # Commit the version with the final schema changes, never downgrade it.
+        if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

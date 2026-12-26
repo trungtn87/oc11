@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Card, message, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, message, Space, Tag, Typography } from "antd";
 import { getBackupStatus, runBackup, selectBackupFolder, useLocalBackupFolder } from "./api";
 import type { BackupStatus } from "./types";
 
@@ -50,12 +50,14 @@ export default function BackupSettingsPage() {
     }
   };
 
+  const dateTime = new Intl.DateTimeFormat("vi-VN", {
+    dateStyle: "short",
+    timeStyle: "medium"
+  });
   const latestText = status?.latest_backup
-    ? new Intl.DateTimeFormat("vi-VN", {
-        dateStyle: "short",
-        timeStyle: "medium"
-      }).format(new Date(status.latest_backup))
+    ? dateTime.format(new Date(status.latest_backup))
     : "Chưa có";
+  const preserved = status?.preserved_files ?? [];
 
   return (
     <>
@@ -117,6 +119,29 @@ export default function BackupSettingsPage() {
           <div className="backup-error">
             <Text type="danger">{status.last_error}</Text>
           </div>
+        )}
+
+        {preserved.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`OC11 đã giữ lại ${preserved.length} bản sao lưu cũ`}
+            description={
+              <>
+                Dữ liệu hiện tại có thể khác bản cũ. Nếu thiếu đơn hàng, hãy kiểm tra
+                các tệp trong thư mục sao lưu trước khi tiếp tục bán hàng.
+                <details>
+                  <summary>Xem các tệp đã giữ lại</summary>
+                  {preserved.map((file) => (
+                    <div key={file.name} style={{ overflowWrap: "anywhere" }}>
+                      {file.name} · {dateTime.format(new Date(file.modified_at))} ·{" "}
+                      {file.size_bytes.toLocaleString("vi-VN")} byte
+                    </div>
+                  ))}
+                </details>
+              </>
+            }
+          />
         )}
 
         <div className="backup-explain">

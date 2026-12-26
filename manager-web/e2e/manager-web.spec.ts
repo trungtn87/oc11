@@ -63,6 +63,29 @@ test("deleting from the orders table leaves order details closed", async ({ page
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("backup settings identify preserved files and refresh after a folder change", async ({ page }) => {
+  const name = "oc11_preserved_20261225-123456_latest.db";
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/backup/")) return route.fulfill({ json: [] });
+    return route.fulfill({ json: {
+      folder: "OC11",
+      preserved_files: path.endsWith("/status")
+        ? [{ name, modified_at: "2026-12-25T12:34:56", size_bytes: 512 }]
+        : []
+    } });
+  });
+  await page.goto("/");
+  await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
+  await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
+  const warning = page.getByText("OC11 đã giữ lại 1 bản sao lưu cũ");
+  await expect(warning).toBeVisible();
+  await page.getByText("Xem các tệp đã giữ lại").click();
+  await expect(page.getByText(name, { exact: false })).toContainText("512 byte");
+  await page.getByRole("button", { name: "Dùng thư mục local" }).click();
+  await expect(warning).toHaveCount(0);
+});
+
 test("cancelled folder selection stays silent and backup failures show an error", async ({ page }) => {
   await page.route("**/api/**", (route) => {
     const path = new URL(route.request().url()).pathname;

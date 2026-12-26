@@ -1,6 +1,8 @@
 import json
 import os
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, timedelta
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -102,7 +104,10 @@ def test_failed_daily_copy_preserves_previous_backup(monkeypatch):
 def test_retention_keeps_recent_days_month_ends_and_unrelated_files(tmp_path, monkeypatch):
     today = date(2026, 4, 30)
     days = [today - timedelta(days=n) for n in range(90)]
-    protected = {"oc11_latest.db", "oc11_2026-02-30.db", "oc11_2026-05-01.db", "other.db"}
+    protected = {
+        "oc11_preserved_20260401-000000_daily.db", "oc11_latest.db",
+        "oc11_2026-02-30.db", "oc11_2026-05-01.db", "other.db",
+    }
     for name in protected | {f"oc11_{day}.db" for day in days}:
         (tmp_path / name).touch()
     # An explicitly configured live database must never be pruned.
@@ -227,3 +232,79 @@ def test_launcher_binding_and_takeover(monkeypatch):
     image.return_value = "python.exe"
     assert handle(True)
     terminate.assert_called_once_with(pid)
+
+
+def create_legacy_db():
+    with closing(database.connect()) as db, db:
+        db.execute("CREATE TABLE legacy (value TEXT)")
+        db.execute("INSERT INTO legacy VALUES ('dữ liệu cũ')")
+
+
+def assert_legacy_db(path):
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert db.execute("SELECT value FROM legacy").fetchone()[0] == "dữ liệu cũ"
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='app_meta'").fetchone()
+
+
+def test_upgrade_snapshots_legacy_database_once_and_keeps_id(tmp_path):
+    folder = tmp_path / "drive"
+    settings.update_settings(lambda data: data.update(backup_folder=str(folder)))
+    create_legacy_db()
+    ids = []
+    for _ in range(2):
+        with TestClient(app), closing(database.connect()) as db:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == database.SCHEMA_VERSION
+            assert db.execute("SELECT value FROM legacy").fetchone()[0] == "dữ liệu cũ"
+            ids.append(db.execute("SELECT value FROM app_meta WHERE key='database_id'").fetchone()[0])
+        snapshot, = folder.glob(f"oc11_before-upgrade_v0-v{database.SCHEMA_VERSION}_*.db")
+        assert_legacy_db(snapshot)
+    assert ids[0] == ids[1]
+
+
+@pytest.mark.parametrize("block_local", [False, True])
+def test_upgrade_requires_snapshot_even_when_regular_backup_disabled(tmp_path, block_local):
+    blocked = tmp_path / "drive"
+    blocked.touch()
+    settings.update_settings(lambda data: data.update(backup_enabled=False, backup_folder=str(blocked)))
+    create_legacy_db()
+    local = settings.default_backup_folder()
+    if block_local:
+        local.touch()
+        with pytest.raises(RuntimeError, match="Dừng nâng cấp") as error:
+            with TestClient(app):
+                pytest.fail("Startup should stop before changing the schema")
+        assert str(local) in str(error.value) and str(blocked) in str(error.value)
+        assert_legacy_db(database.get_db_path())
+    else:
+        with TestClient(app):
+            snapshot, = local.glob("oc11_before-upgrade_*.db")
+            assert_legacy_db(snapshot)
+            assert not (local / "oc11_latest.db").exists()
+
+
+def test_upgrade_retention_keeps_five_and_leaves_other_backups():
+    create_legacy_db()
+    folder = settings.default_backup_folder()
+    folder.mkdir()
+    protected = folder / "oc11_before-upgrade_notes.db"
+    protected.touch()
+    previous = [folder / f"oc11_before-upgrade_v0-v1_2026010{day}-120000.db" for day in range(1, 7)]
+    for index, path in enumerate(previous):
+        path.touch()
+        os.utime(path, (index, index))
+    backup.backup_before_upgrade()
+    files = set(folder.glob("*.db"))
+    assert files.intersection(previous) == set(previous[2:])
+    assert len(files) == 6 and protected in files
+
+
+def test_failed_migration_does_not_mark_version(monkeypatch):
+    create_legacy_db()
+    monkeypatch.setattr(database, "init_employee_management", Mock(side_effect=RuntimeError("migration")))
+    with pytest.raises(RuntimeError, match="migration"):
+        with TestClient(app):
+            pytest.fail("Startup should fail")
+    assert_legacy_db(database.get_db_path())
+    snapshot, = settings.default_backup_folder().glob("oc11_before-upgrade_*.db")
+    assert_legacy_db(snapshot)
