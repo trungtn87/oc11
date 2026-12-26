@@ -1565,3 +1565,33 @@ def test_surcharge_presets_normalize_names_and_reject_duplicates(sale):
     assert created.status_code == 201 and created.json()["name"] == "Đá"
     assert client.post(url, json={"name": "Đá", "amount": 2000}).status_code == 409
     assert client.post(url, json={"name": "Quá lớn", "amount": 2**63}).status_code == 422
+
+
+def test_reopen_legacy_closed_day_to_pay_stuck_table_then_close_again(sale):
+    client, line, payment = sale
+    day = "2026-10-07"
+    area = client.post("/api/pos/areas", json={"name": "Sân"}).json()
+    table = client.post("/api/pos/tables", json={"area_id": area["id"], "name": "Bàn 7"}).json()
+    order = client.post(ORDERS, json={
+        "order_type": "DINE_IN", "table_id": table["id"],
+        "order_time": day + "T22:50", "items": [line],
+    }).json()
+    url = f"{ORDERS}/{order['id']}"
+    close_days(day)
+    assert_closed(client.post(url + "/pay", json=payment), day)
+    closing = "/api/reports/closing"
+    locked = client.get(closing, params={"day": day}).json()
+    assert locked["is_closed"] and locked["open_orders"][0]["table_name"] == "Bàn 7"
+    saved = locked["history"][0]["id"]
+    assert client.post(closing + "/reopen", json={
+        "day": day, "reconciliation_id": saved, "reason": "Thanh toán bàn 7",
+    }).status_code == 201
+    assert client.post(url + "/pay", json=payment).json()["paid_at"].startswith("2026-10-08")
+    opened = client.get(closing, params={"day": day}).json()
+    assert not opened["is_closed"] and not opened["open_orders"]
+    counts = {a["id"]: a["closing"] for a in opened["accounts"]}
+    assert client.post(closing, json=dict(day=day, token=opened["token"], counts=counts)).status_code == 201
+    assert_closed(client.post(url + "/void"), day)
+    latest = client.get(closing, params={"day": day}).json()
+    assert latest["is_closed"] and len(latest["history"]) == 2
+    assert latest["history"][1]["snapshot"] == {}

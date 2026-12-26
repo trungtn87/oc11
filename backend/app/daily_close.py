@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictInt
 
 from .backup import backup_database
-from .business_time import VIETNAM, vietnam_time
+from .business_time import VIETNAM, vietnam_now, vietnam_time
 from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
 
@@ -35,6 +35,18 @@ ORDER BY f.type DESC,f.id
 """
 
 
+def _day_state(db: sqlite3.Connection, day: str) -> tuple[int, int]:
+    """Return the latest reconciliation ID and the last one reopened for this day."""
+    saved, reopened = db.execute(
+        """SELECT
+            (SELECT MAX(id) FROM daily_reconciliations WHERE business_day=:day),
+            (SELECT reconciliation_id FROM daily_reopenings
+             WHERE business_day=:day ORDER BY id DESC LIMIT 1)""",
+        {"day": day},
+    ).fetchone()
+    return saved or 0, reopened or 0
+
+
 def ensure_business_day_open(
     connection: sqlite3.Connection,
     day_value: date | str,
@@ -48,16 +60,17 @@ def ensure_business_day_open(
     if isinstance(day_value, (datetime, str)):
         day_value = vietnam_time(day_value).date()
     day = day_value.isoformat()
-    closed = connection.execute(
-        "SELECT 1 FROM daily_reconciliations WHERE business_day = ? LIMIT 1", (day,)
-    ).fetchone()
-    if not closed:
+    saved, reopened = _day_state(connection, day)
+    if saved <= reopened:
         return None
     if not allow_closed_day:
         raise HTTPException(409, {
             "code": "DAY_CLOSED",
             "day": day,
-            "message": f"Ngày {day} đã chốt sổ. Cần xác nhận và nhập lý do để thay đổi.",
+            "message": (
+                f"Ngày {day} đã chốt sổ. Vào Web quản lý → Báo cáo → Chốt ngày → "
+                "Mở lại ngày để thay đổi."
+            ),
         })
     reason = (override_reason or "").strip()
     if not reason:
@@ -97,38 +110,77 @@ def daily_snapshot(db, day):
             ).fetchone()
         )
     )
-    totals["open_orders"] = db.execute(
-        "SELECT COUNT(*) FROM sales_orders WHERE status='OPEN' AND date(order_time)<=:end", args
-    ).fetchone()[0]
+    open_orders = rows(
+        db,
+        """SELECT s.order_code, s.order_time, t.name AS table_name, a.name AS area_name
+           FROM sales_orders s
+           LEFT JOIN restaurant_tables t ON t.id=s.table_id
+           LEFT JOIN restaurant_areas a ON a.id=t.area_id
+           WHERE s.status='OPEN' AND date(s.order_time)<=:end
+           ORDER BY s.order_time, s.id""",
+        args,
+    )
+    totals["open_orders"] = len(open_orders)
     for key in ("opening", "transfer", "adjustment", "closing"):
         totals[key] = sum(r[key] for r in accounts)
-    return {"day": day.isoformat(), "accounts": accounts, "totals": totals}
+    # Keep the stored snapshot comparable to records from earlier versions.
+    return {"day": day.isoformat(), "accounts": accounts, "totals": totals}, open_orders
 
 
 def current(db, day):
-    snapshot = daily_snapshot(db, day)
-    saved = db.execute(
-        "SELECT MAX(id) FROM daily_reconciliations WHERE business_day=?", (day.isoformat(),)
-    ).fetchone()[0]
-    return snapshot, checksum([snapshot, saved])
+    snapshot, open_orders = daily_snapshot(db, day)
+    saved, reopened = _day_state(db, day.isoformat())
+    return snapshot, checksum([snapshot, saved, reopened]), open_orders, saved > reopened
 
 
 @router.get("/closing")
 def get_close(day: date):
     with connect() as db:
         db.execute("BEGIN")
-        snapshot, token = current(db, day)
+        snapshot, token, open_orders, is_closed = current(db, day)
         history = rows(
             db,
-            """SELECT id,recorded_at,counts,note,snapshot FROM daily_reconciliations
-                              WHERE business_day=? ORDER BY id DESC""",
+            """SELECT c.id, c.recorded_at, c.counts, c.note, c.snapshot,
+                      r.reopened_at, r.reason AS reopen_reason
+               FROM daily_reconciliations c
+               LEFT JOIN daily_reopenings r ON r.reconciliation_id=c.id
+               WHERE c.business_day=? ORDER BY c.id DESC""",
             (day.isoformat(),),
         )
         for entry in history:
             entry["counts"] = json.loads(entry["counts"])
             entry["snapshot"] = json.loads(entry["snapshot"])
             entry["changed"] = snapshot != entry["snapshot"]
-    return {**snapshot, "token": token, "history": history}
+    return {
+        **snapshot, "token": token, "history": history,
+        "is_closed": is_closed, "open_orders": open_orders,
+    }
+
+
+class Reopening(BaseModel):
+    day: date
+    reconciliation_id: StrictInt = Field(gt=0)
+    reason: str = Field(max_length=1000)
+
+
+@router.post("/closing/reopen", status_code=201)
+def reopen_day(form: Reopening):
+    reason = form.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Nhập lý do mở lại ngày.")
+    day = form.day.isoformat()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        saved, reopened = _day_state(db, day)
+        if saved != form.reconciliation_id or saved <= reopened:
+            raise HTTPException(409, "Trạng thái chốt ngày đã thay đổi. Tải lại để kiểm tra.")
+        reopening = db.execute(
+            """INSERT INTO daily_reopenings(business_day, reconciliation_id, reason, reopened_at)
+               VALUES (?, ?, ?, ?)""",
+            (day, saved, reason, vietnam_now()),
+        ).lastrowid
+    backup_database(reason="daily-reopening")
+    return {"id": reopening}
 
 
 class Reconciliation(BaseModel):
@@ -144,7 +196,13 @@ def save_close(form: Reconciliation):
         raise HTTPException(422, "Không thể chốt ngày tương lai.")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        snapshot, token = current(db, form.day)
+        snapshot, token, open_orders, _ = current(db, form.day)
+        if snapshot["totals"]["open_orders"]:
+            raise HTTPException(409, {
+                "code": "OPEN_ORDERS",
+                "message": "Còn đơn đang mở. Thanh toán hoặc hủy các đơn này trước khi chốt ngày.",
+                "open_orders": open_orders,
+            })
         if token != form.token:
             raise HTTPException(
                 409, "Sổ quỹ hoặc biên bản đã thay đổi. Tải lại để đối chiếu trước khi chốt."
@@ -165,7 +223,7 @@ def save_close(form: Reconciliation):
         """,
             (
                 form.day.isoformat(),
-                datetime.now().isoformat(timespec="seconds"),
+                vietnam_now(),
                 json.dumps(snapshot),
                 json.dumps(form.counts),
                 form.note.strip(),
