@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { getDashboardSummary } from "./api";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { getDashboardSummary, request } from "./api";
 import type { DashboardSummary } from "./types";
 
 const shopDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" });
@@ -8,26 +8,85 @@ export function localDay(date: Date) {
   return shopDate.format(date);
 }
 
-export function useToday() {
-  const [today, setToday] = useState(() => localDay(new Date()));
-  useEffect(() => {
-    let timer: number;
-    function check() {
+export type BusinessClock = {
+  business_day: string;
+  calendar_day: string;
+  business_day_cutoff: string;
+  now: string;
+};
+
+const clockUrl = "/api/settings/business-day";
+const listeners = new Set<() => void>();
+let clock: BusinessClock | undefined;
+let timer: number;
+let pending: AbortController | undefined;
+
+function schedule(delay = 60_000) {
+  window.clearTimeout(timer);
+  if (listeners.size) timer = window.setTimeout(refreshClock, delay);
+}
+
+function updateClock(value: BusinessClock) {
+  if (!value?.business_day || !value.calendar_day || !value.business_day_cutoff) {
+    schedule();
+    return;
+  }
+  const changed = clock?.business_day !== value.business_day ||
+    clock?.calendar_day !== value.calendar_day || clock?.business_day_cutoff !== value.business_day_cutoff;
+  clock = value;
+  if (changed) listeners.forEach((notify) => notify());
+
+  // Use the server clock even if the browser is in another time zone.
+  const now = Date.parse(value.now);
+  const midnight = Date.parse(value.calendar_day + "T00:00:00+07:00") + 86_400_000;
+  const cutoff = Date.parse(value.business_day + "T" + value.business_day_cutoff + ":00+07:00") + 86_400_000;
+  const delay = Math.min(midnight, cutoff) - now + 50;
+  schedule(delay > 0 ? Math.min(60_000, delay) : 60_000);
+}
+
+async function refreshClock() {
+  pending?.abort();
+  const controller = new AbortController();
+  pending = controller;
+  try {
+    const value = await request<BusinessClock>(clockUrl, { signal: controller.signal });
+    if (!controller.signal.aborted) updateClock(value);
+  } catch {
+    // Keep the last server day through a temporary disconnection.
+    if (!controller.signal.aborted) schedule(10_000);
+  }
+}
+
+function subscribeClock(notify: () => void) {
+  listeners.add(notify);
+  if (listeners.size === 1) {
+    void refreshClock();
+    document.addEventListener("visibilitychange", refreshClock);
+  }
+  return () => {
+    listeners.delete(notify);
+    if (!listeners.size) {
+      pending?.abort();
       window.clearTimeout(timer);
-      const now = new Date();
-      const day = localDay(now);
-      setToday(day);
-      const nextMidnight = Date.parse(day + "T00:00:00+07:00") + 86_400_000;
-      timer = window.setTimeout(check, nextMidnight - now.getTime() + 20);
+      document.removeEventListener("visibilitychange", refreshClock);
     }
-    check();
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, []);
-  return today;
+  };
+}
+
+export async function saveCutoff(business_day_cutoff: string) {
+  const value = await request<BusinessClock>(clockUrl, {
+    method: "PUT", body: JSON.stringify({ business_day_cutoff }),
+  });
+  pending?.abort();
+  updateClock(value);
+}
+
+export function useBusinessClock() {
+  return useSyncExternalStore(subscribeClock, () => clock);
+}
+
+export function useToday() {
+  return useBusinessClock()?.business_day ?? localDay(new Date());
 }
 
 export function useDashboard(from: string, to: string, includeAllAccounts = false) {

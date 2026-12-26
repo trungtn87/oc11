@@ -25,7 +25,8 @@ import UnitsPage from "./UnitsPage";
 import SuppliersPage from "./SuppliersPage";
 
 import ModuleBoundary from "./ModuleBoundary";
-import { useToday } from "./dashboardData";
+import { localDay, useBusinessClock } from "./dashboardData";
+import BusinessDaySettings from "./BusinessDaySettings";
 import "./Manager.css";
 
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
@@ -171,7 +172,9 @@ function App() {
   const [linkedPurchaseReceiptId, setLinkedPurchaseReceiptId] = useState<number | null>(null);
   const [linkedSaleOrderId, setLinkedSaleOrderId] = useState<number | null>(null);
   const [editingSaleOrder, setEditingSaleOrder] = useState<SaleOrder | null>(null);
-  const todayKey = useToday();
+  const clock = useBusinessClock();
+  const calendarDay = clock?.calendar_day ?? localDay(new Date());
+  const todayKey = clock?.business_day ?? calendarDay;
   const today = new Intl.DateTimeFormat("vi-VN").format(new Date(todayKey + "T00:00:00"));
   const menuSection = menuItems.find((item) => item && "children" in item &&
     item.children?.some((child) => child?.key === page));
@@ -180,13 +183,14 @@ function App() {
 
   const renderPage = () => {
     if (page === "report-tax-ledger") {
-      return <TaxLedgerPage today={todayKey} />;
+      return <TaxLedgerPage key={calendarDay} today={calendarDay} cutoff={clock?.business_day_cutoff} />;
     }
 
     if (page === "report-revenue" || page === "report-purchases" ||
         page === "report-stock" || page === "report-cash" ||
         page === "report-profit" || page === "report-closing") {
-      return <ReportsPage page={page} today={todayKey} />;
+      const reportDay = page === "report-stock" ? calendarDay : todayKey;
+      return <ReportsPage key={reportDay} page={page} today={reportDay} />;
     }
 
     if (page === "dashboard") {
@@ -385,6 +389,11 @@ function App() {
               key: "backup",
               label: "Sao lưu dữ liệu",
               children: <BackupSettingsPage />
+            },
+            {
+              key: "business-day",
+              label: "Ngày kinh doanh",
+              children: <BusinessDaySettings />
             },
             {
               key: "einvoice",

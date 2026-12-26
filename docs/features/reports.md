@@ -2,6 +2,16 @@
 
 Mở **OC11.exe**, vào [web quản lý tại quán](http://127.0.0.1:8000/) rồi chọn **Báo cáo** ở thanh bên. Dữ liệu lấy từ SQLite của máy chạy OC11. Trước khi nâng cấp, đóng OC11 và sao lưu cả thư mục `data`. Giữ nguyên thư mục này khi cập nhật hai tệp chạy Windows.
 
+## Giờ kết ngày kinh doanh
+
+Trên máy thu ngân, vào **Cài đặt → Ngày kinh doanh**. Mặc định quán chuyển ngày lúc **00:00** theo giờ Việt Nam. Có thể chọn đến **08:00**, chính xác đến phút, rồi bấm **Lưu giờ kết ngày**.
+
+Nếu chọn **04:00**, một ngày kinh doanh kéo dài từ 04:00 đến ngay trước 04:00 hôm sau. Đơn mở lúc 23:20 và thanh toán lúc 00:15 nằm trong cùng ngày. Nếu thanh toán lúc 04:00, doanh thu vẫn thuộc ngày mở đơn, còn tiền vào quỹ thuộc ngày mới. Quy tắc này cũng áp dụng cho phiếu nhập, sổ quỹ, Tổng quan, Chốt ngày và báo cáo xuất cho Gemini.
+
+Chứng từ có sẵn khi nâng cấp giữ ngày cũ. Đổi giờ kết ngày chỉ áp dụng cho chứng từ mới và chứng từ được sửa thời điểm. Khi đổi quỹ hoặc sửa số tiền, phiếu thay thế giữ ngày của phiếu gốc. Các biên bản đã lưu giữ nguyên. Nên đổi giờ sau khi đối chiếu xong ca.
+
+Sổ S1a-HKD và chấm công vẫn theo ngày lịch từ 00:00. Tồn kho vẫn tính theo thời điểm phát sinh thực tế.
+
 ## Chốt ngày
 
 1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Gửi hết phiếu từ điện thoại. Nếu còn đơn mở đến hết ngày đã chọn, kể cả đơn từ hôm trước hoặc đơn mang về, nút lưu sẽ bị khóa. Xem mã đơn, bàn, khu vực và giờ mở trong cảnh báo. Thanh toán hoặc hủy từng đơn trên POS rồi chọn **Tải lại**.

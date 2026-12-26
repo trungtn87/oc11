@@ -8,7 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 
 from .backup import backup_database
-from .daily_close import ensure_business_day_open, vietnam_time
+from .business_time import business_day, edited_day, vietnam_time
+from .daily_close import ensure_business_day_open
 from .database import connect
 
 router = APIRouter(prefix="/api/fund-transactions", tags=["fund-transactions"])
@@ -248,6 +249,7 @@ def insert_transaction(
     *,
     fund_account_id: int,
     transaction_time: str,
+    transaction_day: str,
     transaction_type: str,
     category_id: int | None,
     direction: str,
@@ -265,6 +267,7 @@ def insert_transaction(
         INSERT INTO fund_transactions (
             fund_account_id,
             transaction_time,
+            business_day,
             transaction_type,
             category_id,
             direction,
@@ -279,11 +282,12 @@ def insert_transaction(
             created_at,
             is_void
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
         """,
         (
             fund_account_id,
             transaction_time,
+            transaction_day,
             transaction_type,
             category_id,
             direction,
@@ -425,8 +429,9 @@ def create_fund_transaction(
 
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        transaction_day = business_day(payload.transaction_time).isoformat()
         override_id = ensure_business_day_open(
-            connection, payload.transaction_time,
+            connection, transaction_day,
             allow_closed_day=payload.allow_closed_day,
             override_reason=payload.closed_day_reason,
             entity_type="FUND_TRANSACTION_CREATE",
@@ -484,6 +489,7 @@ def create_fund_transaction(
                     connection,
                     fund_account_id=payload.fund_account_id,
                     transaction_time=payload.transaction_time,
+                    transaction_day=transaction_day,
                     transaction_type=transaction_type,
                     category_id=None,
                     direction=direction,
@@ -529,6 +535,7 @@ def create_fund_transaction(
                     connection,
                     fund_account_id=payload.fund_account_id,
                     transaction_time=payload.transaction_time,
+                    transaction_day=transaction_day,
                     transaction_type=transaction_type,
                     category_id=None,
                     direction=direction,
@@ -598,6 +605,7 @@ def create_fund_transaction(
                     connection,
                     fund_account_id=source_account_id,
                     transaction_time=payload.transaction_time,
+                    transaction_day=transaction_day,
                     transaction_type=transaction_type,
                     category_id=None,
                     direction="OUT",
@@ -615,6 +623,7 @@ def create_fund_transaction(
                     connection,
                     fund_account_id=target_account_id,
                     transaction_time=payload.transaction_time,
+                    transaction_day=transaction_day,
                     transaction_type=transaction_type,
                     category_id=None,
                     direction="IN",
@@ -669,6 +678,7 @@ def create_fund_transaction(
                         connection,
                         fund_account_id=account_id,
                         transaction_time=payload.transaction_time,
+                        transaction_day=transaction_day,
                         transaction_type=transaction_type,
                         category_id=payload.category_id,
                         direction=direction,
@@ -729,7 +739,7 @@ def editable_voucher(connection: sqlite3.Connection, transaction_id: int) -> sql
     """Manual NORMAL vouchers only. Linked financial documents remain immutable here."""
     row = connection.execute(
         """
-        SELECT id, fund_account_id, transaction_time, transaction_type,
+        SELECT id, fund_account_id, transaction_time, business_day, transaction_type,
                category_id, direction, amount, group_id, source_type,
                source_id, source_component, is_void
         FROM fund_transactions
@@ -771,8 +781,8 @@ def update_fund_voucher(
         # Lock before reading balances so edit and other writes cannot interleave.
         connection.execute("BEGIN IMMEDIATE")
         voucher = editable_voucher(connection, transaction_id)
-        old_day = vietnam_time(voucher["transaction_time"]).date()
-        new_day = vietnam_time(payload.transaction_time).date()
+        old_day = voucher["business_day"]
+        new_day = edited_day(payload.transaction_time, voucher["transaction_time"], old_day)
         for day in dict.fromkeys((old_day, new_day)):
             ensure_business_day_open(
                 connection, day,
@@ -817,13 +827,14 @@ def update_fund_voucher(
         connection.execute(
             """
             UPDATE fund_transactions
-            SET fund_account_id = ?, transaction_time = ?, category_id = ?,
+            SET fund_account_id = ?, transaction_time = ?, business_day = ?, category_id = ?,
                 amount = ?, description = ?, note = ?
             WHERE id = ? AND is_void = 0
             """,
             (
                 payload.fund_account_id,
                 payload.transaction_time,
+                new_day,
                 payload.category_id,
                 payload.amount,
                 clean_text(payload.description),
@@ -902,6 +913,12 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
         # Recheck the live links under the write lock, including after a second click.
         connection.execute("BEGIN IMMEDIATE")
         batch = active_purchase_batch(connection, transaction_id)
+        day = connection.execute(
+            "SELECT business_day FROM fund_transactions WHERE id=?", (transaction_id,)
+        ).fetchone()["business_day"]
+        ensure_business_day_open(
+            connection, day, entity_type="PURCHASE_BATCH_VOID", entity_id=str(transaction_id),
+        )
         voided = connection.execute(
             "UPDATE fund_transactions SET is_void = 1 WHERE id = ? AND is_void = 0",
             (transaction_id,),
@@ -942,7 +959,7 @@ def void_fund_voucher(
         connection.execute("BEGIN IMMEDIATE")
         voucher = editable_voucher(connection, transaction_id)
         ensure_business_day_open(
-            connection, voucher["transaction_time"],
+            connection, voucher["business_day"],
             allow_closed_day=allow_closed_day,
             override_reason=closed_day_reason,
             entity_type="FUND_TRANSACTION_VOID",
@@ -1012,7 +1029,7 @@ def list_fund_transactions(
         opening_params = list(params)
 
         if from_date is not None:
-            opening_where.append("date(t.transaction_time) < date(?)")
+            opening_where.append("t.business_day < date(?)")
             opening_params.append(from_date.isoformat())
         else:
             opening_where.append("0")
@@ -1038,11 +1055,11 @@ def list_fund_transactions(
         range_params = list(params)
 
         if from_date is not None:
-            range_where.append("date(t.transaction_time) >= date(?)")
+            range_where.append("t.business_day >= date(?)")
             range_params.append(from_date.isoformat())
 
         if to_date is not None:
-            range_where.append("date(t.transaction_time) <= date(?)")
+            range_where.append("t.business_day <= date(?)")
             range_params.append(to_date.isoformat())
 
         rows = connection.execute(

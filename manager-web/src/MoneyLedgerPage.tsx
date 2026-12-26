@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useToday } from "./dashboardData";
+import { useEffect, useState } from "react";
 import { useLatestRequest } from "./useLatestRequest";
 import {
   Button,
@@ -101,8 +102,8 @@ function toLocalDateTimeInput(date: Date) {
   return `${day}T${hour}:${minute}`;
 }
 
-function currentMonthRange() {
-  const now = new Date();
+function currentMonthRange(day: string) {
+  const now = new Date(day + "T00:00:00");
   return {
     from: toDateInput(new Date(now.getFullYear(), now.getMonth(), 1)),
     to: toDateInput(new Date(now.getFullYear(), now.getMonth() + 1, 0))
@@ -162,7 +163,7 @@ function MoneyLedgerPage({
   onInitialVoucherConsumed?: () => void;
   onOpenSourceDocument?: (sourceType: string, sourceId: string) => void;
 }) {
-  const initialRange = useMemo(() => currentMonthRange(), []);
+  const initialRange = currentMonthRange(useToday());
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
   const [allAccounts, setAllAccounts] = useState<FundAccount[]>([]);
   const [categories, setCategories] = useState<FundTransactionCategory[]>([]);

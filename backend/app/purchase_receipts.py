@@ -9,9 +9,9 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, BeforeValidator, Field
 
 from .backup import backup_database
-from .business_time import vietnam_now
+from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .cost_recipes import refresh_cost_alerts_for_items
-from .daily_close import ensure_business_day_open, vietnam_time
+from .daily_close import ensure_business_day_open
 from .database import connect
 from .fund_transactions import next_reference_code
 from .menu import refresh_menu_cost_alerts_for_items
@@ -135,11 +135,11 @@ def ensure_receipt_days_open(
     connection: sqlite3.Connection,
     receipt_id: int,
     action: str,
-    *timestamps: str,
+    *days: str,
     allow_closed_day: bool,
     closed_day_reason: str | None,
 ) -> None:
-    for day in dict.fromkeys(vietnam_time(t).date() for t in timestamps):
+    for day in dict.fromkeys(days):
         ensure_business_day_open(
             connection, day,
             allow_closed_day=allow_closed_day,
@@ -372,6 +372,7 @@ def create_payment_transaction(
     supplier_name: str,
     amount: int,
     transaction_time: str,
+    transaction_day: str,
     account_type: str,
     fund_account_id: int,
     component: str | None,
@@ -443,6 +444,7 @@ def create_payment_transaction(
         INSERT INTO fund_transactions (
             fund_account_id,
             transaction_time,
+            business_day,
             transaction_type,
             category_id,
             direction,
@@ -455,11 +457,12 @@ def create_payment_transaction(
             created_at,
             is_void
         )
-        VALUES (?, ?, 'NORMAL', ?, 'OUT', ?, 'PURCHASE_RECEIPT', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
+        VALUES (?, ?, ?, 'NORMAL', ?, 'OUT', ?, 'PURCHASE_RECEIPT', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
         """,
         (
             fund_account_id,
             transaction_time,
+            transaction_day,
             category_id,
             amount,
             str(receipt_id),
@@ -484,7 +487,7 @@ def active_payments(
 ) -> dict[str, sqlite3.Row]:
     query = """
         SELECT ft.id, ft.fund_account_id, fa.type AS account_type, ft.amount,
-               ft.source_component, ft.transaction_time, ft.reference_code
+               ft.source_component, ft.transaction_time, ft.business_day, ft.reference_code
         FROM fund_transactions ft JOIN fund_accounts fa ON fa.id = ft.fund_account_id
         WHERE ft.direction = 'OUT' AND ft.is_void = 0
     """
@@ -530,6 +533,7 @@ def apply_payments(
     receipt_code: str,
     supplier_name: str,
     receipt_time: str,
+    receipt_day: str,
     payload: PurchaseReceiptInput,
     *,
     goods_total: int,
@@ -568,6 +572,7 @@ def apply_payments(
             supplier_name=supplier_name,
             amount=amount,
             transaction_time=prior_payment["transaction_time"] if prior_payment else receipt_time,
+            transaction_day=prior_payment["business_day"] if prior_payment else receipt_day,
             account_type=account.account_type,
             fund_account_id=account.fund_account_id,
             component=None if combined else component,
@@ -972,6 +977,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
         )
         receipt_code = next_receipt_code(connection)
 
+        receipt_day = business_day(receipt_time).isoformat()
         cursor = connection.execute(
             """
             INSERT INTO purchase_receipts (
@@ -980,6 +986,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 client_payload_hash,
                 supplier_id,
                 receipt_time,
+                business_day,
                 description,
                 goods_total,
                 shipping_fee,
@@ -990,7 +997,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """,
             (
                 receipt_code,
@@ -998,6 +1005,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 purchase_hash(payload) if sync_id else None,
                 payload.supplier_id,
                 receipt_time,
+                receipt_day,
                 clean_text(payload.description),
                 goods_total,
                 payload.shipping_fee,
@@ -1009,7 +1017,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
         )
         receipt_id = int(cursor.lastrowid)
         ensure_receipt_days_open(
-            connection, receipt_id, "CREATE", receipt_time,
+            connection, receipt_id, "CREATE", receipt_day,
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1024,7 +1032,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
 
         if actual_paid_amount:
             payment_reference = apply_payments(
-                connection, receipt_id, receipt_code, supplier["name"], receipt_time,
+                connection, receipt_id, receipt_code, supplier["name"], receipt_time, receipt_day,
                 payload, goods_total=goods_total, actual_paid_amount=actual_paid_amount, previous={},
             )
             connection.execute(
@@ -1077,9 +1085,10 @@ def update_purchase_receipt(
         supplier = ensure_supplier(connection, payload.supplier_id)
 
         payments = active_payments(connection, existing) if existing_status == "PAID" else {}
+        receipt_day = edited_day(receipt_time, existing["receipt_time"], existing["business_day"])
         ensure_receipt_days_open(
-            connection, receipt_id, "UPDATE", existing["receipt_time"], receipt_time,
-            *(row["transaction_time"] for row in payments.values()),
+            connection, receipt_id, "UPDATE", existing["business_day"], receipt_day,
+            *(row["business_day"] for row in payments.values()),
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1127,7 +1136,7 @@ def update_purchase_receipt(
                 shipping_fee=payload.shipping_fee,
             )
             payment_reference = apply_payments(
-                connection, receipt_id, existing["receipt_code"], supplier["name"], receipt_time,
+                connection, receipt_id, existing["receipt_code"], supplier["name"], receipt_time, receipt_day,
                 payload, goods_total=goods_total, actual_paid_amount=new_actual_paid_amount,
                 previous=payments, previous_shipping_fee=existing["shipping_fee"],
             )
@@ -1137,6 +1146,7 @@ def update_purchase_receipt(
                 UPDATE purchase_receipts
                 SET supplier_id = ?,
                     receipt_time = ?,
+                    business_day = ?,
                     description = ?,
                     shipping_fee = ?,
                     total_amount = ?,
@@ -1148,6 +1158,7 @@ def update_purchase_receipt(
                 (
                     payload.supplier_id,
                     receipt_time,
+                    receipt_day,
                     clean_text(payload.description),
                     payload.shipping_fee,
                     new_total_amount,
@@ -1206,6 +1217,7 @@ def update_purchase_receipt(
                 UPDATE purchase_receipts
                 SET supplier_id = ?,
                     receipt_time = ?,
+                    business_day = ?,
                     description = ?,
                     goods_total = ?,
                     shipping_fee = ?,
@@ -1217,6 +1229,7 @@ def update_purchase_receipt(
                 (
                     payload.supplier_id,
                     receipt_time,
+                    receipt_day,
                     clean_text(payload.description),
                     goods_total,
                     payload.shipping_fee,
@@ -1281,8 +1294,8 @@ def void_purchase_receipt_for_reentry(
         payments = active_payments(connection, receipt)
         void_time = vietnam_now()
         ensure_receipt_days_open(
-            connection, receipt_id, "VOID", receipt["receipt_time"], void_time,
-            *(row["transaction_time"] for row in payments.values()),
+            connection, receipt_id, "VOID", receipt["business_day"], business_day(void_time).isoformat(),
+            *(row["business_day"] for row in payments.values()),
             allow_closed_day=allow_closed_day,
             closed_day_reason=closed_day_reason,
         )

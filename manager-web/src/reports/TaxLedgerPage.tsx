@@ -270,7 +270,7 @@ function S1aSheet({
   );
 }
 
-export default function TaxLedgerPage({ today }: { today: string }) {
+export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff?: string }) {
   const base = dayjs(today);
   const [range, setRange] = useState<{ start: string; end: string }>(() => ({
     start: base.startOf("month").format("YYYY-MM-DD"),
@@ -710,6 +710,13 @@ export default function TaxLedgerPage({ today }: { today: string }) {
         </div>
       </div>
 
+      {cutoff && cutoff !== "00:00" && (
+        <Alert
+          type="info"
+          showIcon
+          message={`Sổ S1a-HKD tính theo ngày lịch từ 00:00. Báo cáo kinh doanh chuyển ngày lúc ${cutoff}, nên số liệu trong ngày có thể khác nhau.`}
+        />
+      )}
       {summaryError && (
         <Alert type="error" showIcon message={summaryError} action={<Button onClick={reload}>Thử lại</Button>} />
       )}

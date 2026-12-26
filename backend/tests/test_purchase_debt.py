@@ -413,8 +413,10 @@ def test_paid_edit_preserves_distinct_payment_dates_and_checks_closed_days(purch
     assert client.post("/api/fund-transactions", json=payment).status_code == 201
     shipping_time = "2026-10-09T13:30"
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE fund_transactions SET transaction_time=? WHERE source_component='SHIPPING'",
-                           (shipping_time,))
+        connection.execute(
+            "UPDATE fund_transactions SET transaction_time=?, business_day=? WHERE source_component='SHIPPING'",
+            (shipping_time, "2026-10-09"),
+        )
     edit = paid_edit(payload, bank, cash)
     edit.update(receipt_time="2026-10-06T07:00", goods_paid_amount=190_000, shipping_fee=25_000)
     close_purchase_days("2026-10-09")

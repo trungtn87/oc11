@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictInt
 
 from .backup import backup_database
-from .business_time import VIETNAM, vietnam_now, vietnam_time
+from .business_time import VIETNAM, business_day, vietnam_now
 from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
 
@@ -18,9 +18,9 @@ router = APIRouter()
 
 BALANCES = """
 WITH ledger AS (
- SELECT fund_account_id, date(transaction_time) day,transaction_type kind,
+ SELECT fund_account_id, business_day day,transaction_type kind,
         CASE WHEN direction='IN' THEN amount ELSE -amount END amount
- FROM fund_transactions WHERE is_void=0 AND date(transaction_time)<=:end
+ FROM fund_transactions WHERE is_void=0 AND business_day<=:end
 )
 SELECT f.id,f.name,f.type,f.is_active,
        SUM(CASE WHEN day<:end THEN amount ELSE 0 END) opening,
@@ -57,9 +57,12 @@ def ensure_business_day_open(
     entity_id: str | None = None,
 ) -> int | None:
     """Check under the caller's write lock so overrides commit with the change."""
-    if isinstance(day_value, (datetime, str)):
-        day_value = vietnam_time(day_value).date()
-    day = day_value.isoformat()
+    if isinstance(day_value, str) and len(day_value) == 10:
+        day = day_value
+    elif isinstance(day_value, (datetime, str)):
+        day = business_day(day_value).isoformat()
+    else:
+        day = day_value.isoformat()
     saved, reopened = _day_state(connection, day)
     if saved <= reopened:
         return None
@@ -116,7 +119,7 @@ def daily_snapshot(db, day):
            FROM sales_orders s
            LEFT JOIN restaurant_tables t ON t.id=s.table_id
            LEFT JOIN restaurant_areas a ON a.id=t.area_id
-           WHERE s.status='OPEN' AND date(s.order_time)<=:end
+           WHERE s.status='OPEN' AND s.business_day<=:end
            ORDER BY s.order_time, s.id""",
         args,
     )
@@ -192,10 +195,10 @@ class Reconciliation(BaseModel):
 
 @router.post("/closing", status_code=201)
 def save_close(form: Reconciliation):
-    if form.day > datetime.now(VIETNAM).date():
-        raise HTTPException(422, "Không thể chốt ngày tương lai.")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        if form.day > business_day(datetime.now(VIETNAM)):
+            raise HTTPException(422, "Không thể chốt ngày tương lai.")
         snapshot, token, open_orders, _ = current(db, form.day)
         if snapshot["totals"]["open_orders"]:
             raise HTTPException(409, {

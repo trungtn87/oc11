@@ -103,7 +103,7 @@ function DashboardInsightCards({ detail, summary, onNavigate }: Props & { detail
 
   const daily = new Map<string, { date: string; amount: number; count: number }>();
   for (const order of sales) {
-    const day = dateKey(order.order_time);
+    const day = order.business_day ?? dateKey(order.order_time);
     const row = daily.get(day) ?? { date: day, amount: 0, count: 0 };
     row.amount += order.total_amount;
     row.count += 1;

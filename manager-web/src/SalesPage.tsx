@@ -1,3 +1,4 @@
+import { useToday } from "./dashboardData";
 import { useEffect, useMemo, useState } from "react";
 import { useLatestRequest } from "./useLatestRequest";
 import {
@@ -109,12 +110,12 @@ function dateKey(date: Date) {
 }
 
 function periodRange(
+  day: string,
   period: SalesPeriod,
   customFrom = "",
   customTo = ""
 ): { from: string; to: string } {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const today = new Date(day + "T00:00:00");
 
   if (period === "CUSTOM") {
     return { from: customFrom, to: customTo };
@@ -1281,6 +1282,7 @@ export function SalesOrdersPage({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [fundAccountFilter, setFundAccountFilter] = useState<string>("ALL");
+  const today = useToday();
   const [period, setPeriod] = useState<SalesPeriod>("TODAY");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -1303,7 +1305,7 @@ export function SalesOrdersPage({
     setLoading(true);
     const isCurrent = beginOrders();
     try {
-      const range = periodRange(period, customFrom, customTo);
+      const range = periodRange(today, period, customFrom, customTo);
       const [nextOrders, nextAccounts] = await Promise.all([
         getSaleOrders({
           search: search.trim() || undefined,
@@ -1338,7 +1340,7 @@ export function SalesOrdersPage({
       return;
     }
     void load();
-  }, [statusFilter, fundAccountFilter, period, customFrom, customTo]);
+  }, [statusFilter, fundAccountFilter, today, period, customFrom, customTo]);
 
   // Mở trực tiếp đơn bán được liên kết từ sổ tiền, kể cả khi nằm ngoài
   // khoảng thời gian hoặc bộ lọc hiện tại của danh sách đơn bán.

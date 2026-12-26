@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def get_db_path() -> Path:
@@ -161,6 +161,34 @@ def init_employee_management(connection: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def migrate_business_days(connection: sqlite3.Connection) -> None:
+    # Historical reports used SQLite date(), including its offset handling.
+    # Only backfill missing assignments, never reclassify a saved day.
+    upgrading = connection.execute("PRAGMA user_version").fetchone()[0] < 3
+    for table, stamp, name, predicate in (
+        ("sales_orders", "order_time", "sales", "status = 'PAID'"),
+        ("purchase_receipts", "receipt_time", "receipts", "is_void = 0"),
+        ("fund_transactions", "transaction_time", "cash", "is_void = 0 AND transaction_type = 'NORMAL'"),
+    ):
+        index = f"idx_dashboard_{name}_day"
+        columns = {r["name"] for r in connection.execute(f"PRAGMA table_info({table})")}
+        if "business_day" not in columns:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN business_day TEXT")
+        if upgrading or "business_day" not in columns:
+            connection.execute(f"UPDATE {table} SET business_day=date({stamp}) WHERE business_day IS NULL")
+            connection.execute(f"DROP INDEX IF EXISTS {index}")
+        connection.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(business_day) WHERE {predicate}")
+        # Legacy SQL importers omit the new column. Application writes always
+        # provide an explicit day, so the fallback never uses today's cutoff.
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS {table}_legacy_day AFTER INSERT ON {table}
+            WHEN NEW.business_day IS NULL
+            BEGIN
+                UPDATE {table} SET business_day=date(NEW.{stamp}) WHERE id=NEW.id;
+            END
+        """)
 
 
 def init_db() -> None:
@@ -1529,18 +1557,7 @@ def init_db() -> None:
                 (item["id"], item["smallest_unit_id"]),
             )
 
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_dashboard_sales_day "
-            "ON sales_orders(date(order_time)) WHERE status = 'PAID'"
-        )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_dashboard_receipts_day "
-            "ON purchase_receipts(date(receipt_time)) WHERE is_void = 0"
-        )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_dashboard_cash_day "
-            "ON fund_transactions(date(transaction_time)) WHERE is_void = 0 AND transaction_type = 'NORMAL'"
-        )
+        migrate_business_days(connection)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_receipt_payment_source "
             "ON fund_transactions(source_id, source_component, id DESC) WHERE source_type = 'PURCHASE_RECEIPT' AND direction = 'OUT'"
