@@ -1,12 +1,30 @@
-# Hóa đơn điện tử V2, giai đoạn 1
+# Hóa đơn điện tử V2 và thử SePay sandbox
 
-OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. OC11 chưa gửi dữ liệu, tra cứu hay xác nhận phát hành với bất kỳ nhà cung cấp nào. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Đơn thật chưa được gửi cho nhà cung cấp. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+
+## Thử SePay eInvoice trên máy thu ngân
+
+Mở **Web quản lý → Cài đặt → Kết nối HĐĐT → Thử SePay eInvoice** trên máy chạy OC11. Không cần bật tiếp nhận yêu cầu HĐĐT, chọn nhà cung cấp chính hay tạo đơn bán.
+
+1. Chọn **Mô phỏng trên máy** để thử ngoại tuyến. Hoặc nhập Client ID và Client Secret của **eInvoice sandbox** rồi bấm **Kết nối sandbox**. Chỉ dùng thông tin thử nghiệm. Tránh nhập vào hồ sơ kết nối thủ công, chia sẻ ảnh khóa hoặc dùng token ngân hàng.
+2. Kiểm tra nhà cung cấp và chọn cặp mẫu, ký hiệu đang được cấp cho năm hiện tại. Mẫu 2 là hóa đơn bán hàng, mẫu 1 là GTGT. Ký tự thứ tư **M** cho máy tính tiền. Nếu chỉ có **T**, phải chọn thủ công để thử hóa đơn thường. Nhờ SePay cấp thêm mẫu M để kiểm thử máy tính tiền. Không sửa ký hiệu hay tự tạo mã thay thế.
+3. Chọn **Xem trước dữ liệu giả**. Lượt thử có mã tham chiếu riêng. Khách lẻ mẫu thanh toán tiền mặt 160.000 đ, gồm món mực 150.000 đ, sốt 3.000 đ và dịch vụ 7.000 đ. Mẫu 1 giả định thuế 10% đã nằm trong giá (145.455 đ + 14.545 đ). Mẫu 2 dùng nguyên giá bán.
+4. Bấm **Tạo nháp thử** rồi **Tra trạng thái** sau vài giây. Nếu đang xử lý, đợi rồi tra tiếp. Khi đã xác nhận nháp, kiểm tra mã và tổng tiền rồi bấm **Phát hành thử** và xác nhận một lần. Trong sandbox thao tác này gửi dữ liệu giả cho SePay. Mô phỏng chỉ xử lý trên máy.
+5. Bấm **Tra trạng thái** đến khi có số hóa đơn, sau đó tải PDF và XML. Chờ tệp được tạo, thử tải lại sau nếu cần. Tệp tải từ SePay được giữ nguyên. Không sử dụng chứng từ thử cho khách thật hoặc kê khai thuế.
+
+**Mất kết nối hoặc đóng cửa sổ.** Kết nối lại đúng chế độ và tài khoản, chọn trong 30 lượt gần nhất rồi **Tải lại lượt thử**. Khi chưa rõ kết quả, bấm **Đối soát** để tra theo mã cũ. Nếu SePay báo lỗi, tổng không khớp hoặc không tìm thấy chứng từ, tra trên cổng sandbox hoặc nhờ SePay kiểm tra theo mã tham chiếu. Không bấm tạo lượt mới để gửi lại giao dịch đang chờ. SePay có thể tự xử lý lại yêu cầu trong tối đa 2 giờ. OC11 chỉ tra khi người dùng yêu cầu.
+
+**Phạm vi kỹ thuật.** Backend chỉ gọi https://einvoice-api-sandbox.sepay.vn/v1 qua HTTPS, không theo chuyển hướng. API nội bộ `/api/einvoice/sepay-test` kế thừa giới hạn máy thu ngân. Client Secret chỉ dùng để đổi token. Phiên nội bộ hết hạn sau 30 phút, không lưu khóa hoặc token vào cơ sở dữ liệu. Ngắt kết nối khi dùng xong. SQLite v3 bổ sung `sepay_test_runs` tách riêng với đơn bán và hồ sơ thủ công. Định danh, loại kết nối, thông tin mẫu, trạng thái và mã theo dõi được giữ sau khi khởi động lại. Sao lưu dữ liệu trước khi nâng cấp và ưu tiên thử trên bản Portable giải nén riêng.
+
+- Backend ghi nhận trạng thái chưa rõ vào SQLite trước khi gửi lệnh, kiểm tra phiên bản và chỉ gọi mạng sau khi đã nhả khóa ghi. Tra cứu kết quả không gửi lại lệnh tạo hoặc phát hành. Hạn mức hiển thị tại thời điểm kết nối.
+- Chưa hỗ trợ phát hành chính thức, kết luận CQT đã tiếp nhận, điều chỉnh, thay thế hoặc xử lý tự động cho đơn bán. Kết quả mô phỏng không chứng minh quyền sử dụng MTT của sandbox.
+- Tài liệu SePay về [API eInvoice](https://developer.sepay.vn/vi/einvoice-api/v1/tong-quan), [sandbox](https://developer.sepay.vn/vi/einvoice-api/v1/sandbox), [mẫu được cấp](https://developer.sepay.vn/vi/einvoice-api/v1/chi-tiet-tai-khoan) và [xử lý lỗi](https://developer.sepay.vn/vi/einvoice-api/v1/xu-ly-loi).
 
 ## Cài đặt trên máy thu ngân
 
 - Trong **Cài đặt → Hóa đơn điện tử**, nhập thông tin người bán, bật hoặc tắt công tắc và chọn **Lưu thay đổi**. Mặc định tắt cả khi nâng cấp từ bản cũ. Các máy POS dùng chung cơ sở dữ liệu đọc lại trạng thái mỗi lần mở thanh toán.
 - Trong **Cài đặt → Kết nối HĐĐT**, thêm hồ sơ theo tên nhà cung cấp, MST, môi trường, loại hóa đơn, mẫu số và ký hiệu. Có thể lưu nhiều hồ sơ. Chỉ hồ sơ chính thức trùng MST người bán mới được chọn cho bản nháp mới. Bỏ chọn trước khi sửa hồ sơ đang dùng.
-- Có thể để trống nhà cung cấp. Không nhập mật khẩu, khóa API hoặc token. Chưa có bước kiểm tra tài khoản hay bật phát hành qua API.
+- Có thể để trống nhà cung cấp. Không nhập mật khẩu, khóa API hoặc token. Thử API SePay trong cửa sổ riêng.
 - Các thao tác quản lý dùng cùng cơ chế giới hạn trên máy cục bộ như sao lưu. OC11 chưa có xác thực vai trò quản lý riêng. Lịch sử và thông tin người mua chỉ được mở trong Web quản lý trên máy này.
 
 ## Thu ngân
@@ -23,7 +41,7 @@ OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **
 - Bán hàng, kho, quỹ và công nợ vẫn dùng nghiệp vụ hiện có. Nếu có yêu cầu, OC11 lưu bản chụp trong cùng giao dịch SQLite với chốt đơn. Lỗi lưu nháp làm cả giao dịch quay lại trạng thái trước khi chốt. Mã yêu cầu giúp xử lý lần gửi lại cùng nội dung. Không ghi thêm doanh thu từ bản nháp.
 - Mỗi bản nháp mới trong `electronic_invoices` lưu người bán, người mua, món, phụ thu, tổng tiền, phương thức thanh toán và cấu hình tại thời điểm lập. Đổi nhà cung cấp không chuyển hồ sơ cũ. Sửa đơn gắn cờ cần kiểm tra, hủy đơn hủy nháp. Thu nợ không tạo thêm yêu cầu. Vẫn khóa sửa và xóa đơn đã có ngày phát hành trong OC11.
 - `einvoice_integration_settings` lưu lựa chọn chung, `einvoice_connections` lưu cấu hình và `einvoice_logs` lưu sự kiện cục bộ. Sao lưu thư mục dữ liệu trước khi nâng cấp. Database cũ được bổ sung cột mà không xóa dữ liệu. Hồ sơ cũ thiếu bản chụp hiển thị cảnh báo và dùng dữ liệu đơn hiện tại để tham khảo. Không tự chọn kết nối từ tên nhà cung cấp mặc định của phiên bản cũ.
-- Giai đoạn sau mới xử lý thuế từng dòng, xác thực nhà cung cấp, đối chiếu kết quả, phát hành và tải hóa đơn. Cần kiểm thử riêng trên môi trường thử nghiệm trước khi chuyển nguồn phát hành.
+- Với đơn bán thật, giai đoạn sau mới xử lý thuế từng dòng, xác thực nhà cung cấp, đối chiếu kết quả, phát hành và tải hóa đơn. Cần kiểm thử riêng trên môi trường thử nghiệm trước khi chuyển nguồn phát hành.
 
 ## Kiểm thử
 
