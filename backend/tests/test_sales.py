@@ -1422,6 +1422,8 @@ def test_zero_value_payment_cannot_be_reused_for_positive_total(sale):
     edit = {"items": [line], "surcharges": [{"name": "Phụ thu", "amount": 10_000}]}
     assert client.put(url, json={**edit, "actual_received_amount": 0}).status_code == 422
     assert client.put(url, json=edit).json()["actual_received_amount"] == 10_000
+    receipt, = client.get(f"/api/reports/payments/SALE/{order['id']}").json()
+    assert receipt["source_component"] == "SALE_PAYMENT"
 
 
 def test_duplicate_order_code_is_not_reported_as_an_occupied_table(sale, monkeypatch):
@@ -1595,3 +1597,90 @@ def test_reopen_legacy_closed_day_to_pay_stuck_table_then_close_again(sale):
     latest = client.get(closing, params={"day": day}).json()
     assert latest["is_closed"] and len(latest["history"]) == 2
     assert latest["history"][1]["snapshot"] == {}
+
+
+@pytest.mark.parametrize("via_edit", [False, True], ids=["pay", "update"])
+@pytest.mark.parametrize("debt", [False, True], ids=["direct", "debt"])
+def test_sale_receipt_tracks_debt_through_edits_and_reopening(sale, via_edit, debt):
+    client, line, payment = sale
+    customer = client.post("/api/pos/customers", json={"name": "Khách quen"}).json()
+    body = {"items": [line], "customer_id": customer["id"]}
+    order = client.post(ORDERS, json=body).json()
+    url = f"{ORDERS}/{order['id']}"
+    linked = f"/api/reports/payments/SALE/{order['id']}"
+    if debt:
+        result = client.post(url + "/pay", json={"payment_method": "DEBT"})
+        assert result.json()["settlement_status"] == "DEBT"
+        assert client.get(linked).json() == []
+
+    if via_edit:
+        paid = client.put(url, json={**body, **payment, "settlement_target": "PAID"})
+    else:
+        paid = client.post(url + "/pay", json=payment)
+    assert paid.status_code == 200, paid.text
+    component = "DEBT_COLLECTION" if debt else "SALE_PAYMENT"
+    original, = client.get(linked).json()
+    assert original["source_component"] == component
+    assert original["code"] == paid.json()["payment_reference_code"]
+
+    assert client.put(url, json={**body, "note": "Đã thu"}).status_code == 200
+    assert client.get(linked).json() == [original]
+    changed = client.put(url, json={**body, "actual_received_amount": 145_000}).json()
+    replacement, = client.get(linked).json()
+    assert replacement["id"] != original["id"]
+    assert (replacement["source_component"], replacement["income"]) == (component, 145_000)
+
+    reopened = client.put(url, json={
+        **body, "settlement_target": "OPEN", "allow_reopen_paid": True,
+        "expected_version": changed["version"],
+    })
+    assert reopened.json()["status"] == "OPEN"
+    assert client.get(linked).json() == []
+    assert client.post(url + "/pay", json=payment).status_code == 200
+    direct, = client.get(linked).json()
+    assert direct["source_component"] == "SALE_PAYMENT"
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute(
+            "SELECT source_component, is_void FROM fund_transactions ORDER BY id"
+        ).fetchall() == [(component, 1), (component, 1), ("SALE_PAYMENT", 0)]
+        assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == 150_000
+
+
+def test_edit_legacy_sale_receipt_preserves_null_component(sale):
+    client, line, payment = sale
+    order = client.post(ORDERS, json={"items": [line], "order_time": "2026-10-07T23:20"}).json()
+    url = f"{ORDERS}/{order['id']}"
+    assert client.post(url + "/pay", json=payment).status_code == 200
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("UPDATE fund_transactions SET source_component=NULL WHERE source_type='SALE'")
+    assert client.put(url, json={"items": [{**line, "quantity": 2}]}).status_code == 200
+    receipt, = client.get(f"/api/reports/payments/SALE/{order['id']}").json()
+    assert receipt["source_component"] is None
+    assert (receipt["kind"], receipt["income"]) == ("Thu nợ bán hàng", 300_000)
+
+
+@pytest.mark.parametrize("debt,overnight", [(False, True), (True, False), (True, True)])
+def test_closing_counts_only_recorded_sale_debts_across_midnight(sale, debt, overnight):
+    client, line, payment = sale
+    # Vietnam time: open at 23:20, then collect at 23:55 or 00:15.
+    business_time.datetime.instant = datetime(2026, 10, 23, 16, 20, tzinfo=timezone.utc)
+    order = client.post(ORDERS, json={"items": [{**line, "quantity": 2}]}).json()
+    url = f"{ORDERS}/{order['id']}/pay"
+    if debt:
+        customer = client.post("/api/pos/customers", json={"name": "Khách ghi nợ"}).json()
+        assert client.post(url, json={"payment_method": "DEBT", "customer_id": customer["id"]}).status_code == 200
+    hour, minute = (17, 15) if overnight else (16, 55)
+    business_time.datetime.instant = datetime(2026, 10, 23, hour, minute, tzinfo=timezone.utc)
+    assert client.post(url, json=payment).status_code == 200
+    day = "2026-10-24" if overnight else "2026-10-23"
+    receipt, = client.get(f"/api/reports/payments/SALE/{order['id']}").json()
+    assert receipt["day"] == day
+    assert receipt["kind"] == ("Thu nợ bán hàng" if debt else "Bán hàng")
+    closing = "/api/reports/closing"
+    totals = client.get(closing, params={"day": day}).json()["totals"]
+    assert totals["old_debt"] == (300_000 if debt else 0)
+    assert totals["income"] == totals["cash_sales"] == totals["closing"] == 300_000
+    assert totals["revenue"] == (0 if overnight else 300_000)
+    if overnight:
+        previous = client.get(closing, params={"day": "2026-10-23"}).json()["totals"]
+        assert previous["revenue"] == 300_000 and previous["income"] == 0

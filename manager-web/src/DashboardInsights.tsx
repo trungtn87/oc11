@@ -167,7 +167,7 @@ function DashboardInsightCards({ detail, summary, onNavigate }: Props & { detail
             </Row>
             <Space direction="vertical" size={3} style={{ marginTop: 10 }}>
               <Text strong>Thực thu bán hàng trong kỳ: {money(saleCashTotal)}</Text>
-              <Text type="secondary">Lấy từ phiếu thu nguồn SALE theo ngày phát sinh; bao gồm thu nợ cũ. Doanh thu đơn và thực thu không cùng thời điểm ghi nhận.</Text>
+              <Text type="secondary">Thực thu tính theo ngày nhận tiền, gồm cả thu nợ bán hàng. Doanh thu tính theo ngày bán.</Text>
             </Space>
           </Card>
         </Col>

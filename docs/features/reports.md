@@ -5,10 +5,12 @@ Mở **OC11.exe**, vào [web quản lý tại quán](http://127.0.0.1:8000/) r�
 ## Chốt ngày
 
 1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Gửi hết phiếu từ điện thoại. Nếu còn đơn mở đến hết ngày đã chọn, kể cả đơn từ hôm trước hoặc đơn mang về, nút lưu sẽ bị khóa. Xem mã đơn, bàn, khu vực và giờ mở trong cảnh báo. Thanh toán hoặc hủy từng đơn trên POS rồi chọn **Tải lại**.
-2. Đối chiếu doanh thu theo ngày bán với tiền thực vào quỹ. Khoản thu nợ cũ đã nằm trong tiền bán thu trong ngày. Tương tự, tiền thực chi có thể là thanh toán cho phiếu nhập ngày trước.
+2. Đối chiếu doanh thu theo ngày bán với tiền thực vào quỹ. **Trong đó thu nợ bán hàng** là một phần của tiền bán thu trong ngày, kể cả khi khách trả ngay trong ngày ghi nợ. Đơn mở trước nửa đêm rồi thanh toán sau nửa đêm vẫn là **Bán hàng** nếu chưa ghi nợ. Tiền thực chi có thể là thanh toán cho phiếu nhập ngày trước.
 3. Đếm từng quỹ tiền mặt đang dùng, nhập cả số 0 nếu quỹ trống. Các tài khoản ngân hàng có thể để trống nếu chưa đối chiếu. Số cuối ngày bằng đầu ngày cộng thu, trừ chi, cộng chuyển ròng và các bút toán đầu kỳ hoặc cân đối trong ngày. Số lệch bằng thực tế trừ cuối ngày.
 4. Xem **Sổ thu chi trong ngày** để tìm chứng từ. Khi có lệch, ghi lý do trước khi lưu. Chọn **Lưu chốt ngày** rồi xác nhận. Ngày chuyển sang trạng thái **Đang chốt** và giao dịch của ngày đó bị khóa. Việc lưu biên bản giữ nguyên số dư và không tạo phiếu.
 5. Mở **Lịch sử chốt** để đối chiếu các bản đã lưu. Nếu số tổng hợp thay đổi, tải lại, kiểm đếm lại và lưu bản mới. Các khoản nợ của đơn hoặc phiếu trong ngày được tính theo tình trạng lúc xem, nên việc thu hoặc trả nợ muộn cũng có thể làm thay đổi bản đối chiếu.
+
+Với phiếu thu cũ chưa lưu loại thanh toán, báo cáo giữ cách tính trước đây. Nếu ngày thu tiền sau ngày mở đơn, phiếu vẫn được tính là **Thu nợ bán hàng**. Sửa số tiền hoặc đổi quỹ nhận tiền giữ nguyên cách phân loại của phiếu gốc.
 
 ### Mở lại ngày đã chốt
 

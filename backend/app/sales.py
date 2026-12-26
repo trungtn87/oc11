@@ -846,10 +846,11 @@ def record_order_revision(
 def reverse_payment_effects(
     connection: sqlite3.Connection,
     order: sqlite3.Row,
-) -> None:
+) -> sqlite3.Row | None:
+    """Return the reversed receipt so a replacement can keep its original classification."""
     payment = connection.execute(
         """
-        SELECT id, fund_account_id, amount
+        SELECT id, fund_account_id, amount, source_component
         FROM fund_transactions
         WHERE source_type = 'SALE'
           AND source_id = ?
@@ -861,7 +862,7 @@ def reverse_payment_effects(
         (str(int(order["id"])),),
     ).fetchone()
     if payment is None:
-        return
+        return None
 
     connection.execute(
         "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
@@ -875,6 +876,7 @@ def reverse_payment_effects(
         """,
         (int(payment["amount"]), int(payment["fund_account_id"])),
     )
+    return payment
 
 
 def reverse_stock_effects(
@@ -1050,6 +1052,7 @@ def apply_payment(
     fund_account_id: int,
     actual_received_amount: int,
     paid_at: str,
+    component: str | None,
 ) -> None:
     order = select_order(connection, order_id)
     assert order is not None
@@ -1088,12 +1091,13 @@ def apply_payment(
                 amount,
                 source_type,
                 source_id,
+                source_component,
                 reference_code,
                 description,
                 created_at,
                 is_void
             )
-            VALUES (?, ?, 'NORMAL', ?, 'IN', ?, 'SALE', ?, ?, ?, CURRENT_TIMESTAMP, 0)
+            VALUES (?, ?, 'NORMAL', ?, 'IN', ?, 'SALE', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
             """,
             (
                 fund_account_id,
@@ -1101,6 +1105,7 @@ def apply_payment(
                 category_id,
                 actual_received_amount,
                 str(order_id),
+                component,
                 payment_reference,
                 f"Bán hàng {order['order_code']}",
             ),
@@ -1473,8 +1478,12 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 and actual_received == old_actual_received
             )
 
+        component = "DEBT_COLLECTION" if was_debt else "SALE_PAYMENT"
         if was_paid and not keep_payment:
-            reverse_payment_effects(connection, existing)
+            previous = reverse_payment_effects(connection, existing)
+            if previous is not None:
+                # A legacy NULL must keep the date-based reporting rule.
+                component = previous["source_component"]
 
         record_order_revision(
             connection,
@@ -1529,6 +1538,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 fund_account_id=fund_account_id,
                 actual_received_amount=actual_received,
                 paid_at=paid_at,
+                component=component,
             )
 
         if existing["einvoice_requested"]:
@@ -1662,6 +1672,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                     order["total_amount"], payload.actual_received_amount,
                 ),
                 paid_at=paid_at,
+                component="DEBT_COLLECTION" if existing_debt else "SALE_PAYMENT",
             )
         if payload.request_einvoice:
             try:

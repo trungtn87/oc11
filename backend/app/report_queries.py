@@ -76,7 +76,10 @@ SELECT t.id,COALESCE(t.reference_code,'#'||t.id) code,t.transaction_time stamp,
        CASE WHEN t.direction='IN' THEN t.amount ELSE 0 END income,
        CASE WHEN t.direction='OUT' THEN t.amount ELSE 0 END expense,
        CASE WHEN t.direction='IN' THEN t.amount ELSE -t.amount END net,
-       CASE WHEN t.source_type='SALE' AND date(s.order_time)<date(t.transaction_time) THEN 'Thu nợ bán hàng'
+       CASE WHEN t.source_type='SALE' AND (
+                t.source_component='DEBT_COLLECTION'
+                OR (t.source_component IS NULL AND date(s.order_time)<date(t.transaction_time))
+            ) THEN 'Thu nợ bán hàng'
             WHEN t.source_type='SALE' THEN 'Bán hàng'
             WHEN t.source_type='PURCHASE_RECEIPT' AND t.source_component='SHIPPING' THEN 'Vận chuyển'
             WHEN t.source_type='PURCHASE_RECEIPT' AND t.source_component='GOODS' THEN 'Tiền hàng'

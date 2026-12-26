@@ -53,6 +53,7 @@ test("Manager reopens a locked day and must clear open tables before closing aga
   await menu.getByText("Chốt ngày", { exact: true }).click();
   const status = page.locator(".rp-statusline");
   await expect(status).toContainText("Đang chốt");
+  await expect(page.getByText("Trong đó thu nợ bán hàng", { exact: true })).toBeVisible();
   await expect(page.getByText(/Bàn 7 · Sân · BH007 .*22:50/)).toBeVisible();
   const save = page.getByRole("button", { name: "Lưu lần chốt mới" });
   await expect(save).toBeDisabled();

@@ -487,3 +487,49 @@ def test_closed_day_requires_confirmation_and_audits_only_committed_changes(clie
             assert (row["business_day"], row["entity_id"], row["reason"]) == (DAY, str(key), "Sửa phiếu")
             assert row["created_at"]
         assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=1").fetchone()[0] == 1_240_000
+
+
+@pytest.mark.parametrize(
+    "component,previous_kind,same_day_kind,old_debt",
+    [
+        ("SALE_PAYMENT", "Bán hàng", "Bán hàng", 0),
+        ("DEBT_COLLECTION", "Thu nợ bán hàng", "Thu nợ bán hàng", 890_000),
+        (None, "Thu nợ bán hàng", "Bán hàng", 500_000),
+    ],
+)
+def test_sale_flows_use_receipt_component_before_dates(client, component, previous_kind, same_day_kind, old_debt):
+    with connect() as db:
+        db.execute("UPDATE fund_transactions SET source_component=? WHERE source_type='SALE'", (component,))
+    flows = table(client, "flows")["items"]
+    assert {r["origin"]: r["kind"] for r in flows if r["source_type"] == "SALE"} == {
+        "BH01": previous_kind, "BH02": same_day_kind,
+    }
+    totals = client.get(REPORTS + "/closing", params={"day": DAY}).json()["totals"]
+    assert totals["old_debt"] == old_debt
+    assert (totals["cash_sales"], totals["bank_sales"], totals["income"]) == (390_000, 500_000, 890_000)
+    assert (totals["closing"], totals["revenue"]) == (1_640_000, 500_000)
+
+    receipt, = client.get(REPORTS + "/payments/SALE/1").json()
+    assert (receipt["kind"], receipt["origin"], receipt["code"]) == (previous_kind, "BH01", "PT01")
+    vouchers = "/api/fund-transactions"
+    ledger = client.get(vouchers, params={"account_type": "BANK"}).json()
+    row, = [r for r in ledger["items"] if r["id"] == receipt["id"]]
+    assert row["source_reference_code"] == "BH01" and not row["can_edit"]
+    url = f"{vouchers}/{row['id']}"
+    edit = dict(fund_account_id=2, transaction_time=DAY + "T16:00", category_id=2, amount=400_000)
+    assert client.put(url, json=edit).status_code == 409
+    assert client.delete(url).status_code == 409
+
+
+def test_manual_receipt_category_cannot_inflate_sale_debt(client):
+    with connect() as db:
+        category = db.execute(
+            "INSERT INTO fund_transaction_categories(name,direction) VALUES ('Thu nợ bán hàng','IN')"
+        ).lastrowid
+        db.execute(
+            """INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                   direction,amount,category_id) VALUES (1,?,'NORMAL','IN',10000,?)""",
+            (DAY + "T09:00", category),
+        )
+    totals = client.get(REPORTS + "/closing", params={"day": DAY}).json()["totals"]
+    assert (totals["income"], totals["old_debt"]) == (900_000, 500_000)
