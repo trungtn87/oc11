@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from . import receipt_image
 from .backup import backup_database
-from .business_time import vietnam_now, vietnam_time
+from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import record_sale_consumption
 from .daily_close import ensure_business_day_open
 from .database import connect
@@ -107,6 +107,7 @@ class SaleOrderOutput(BaseModel):
     id: int
     order_code: str
     order_time: str
+    business_day: str
     status: str
     order_type: str
     table_id: int | None
@@ -171,17 +172,30 @@ def next_receipt_reference(connection: sqlite3.Connection, transaction_time: str
     return next_reference_code(connection, "IN", transaction_time)
 
 
+def stored_payment_day(connection: sqlite3.Connection, order: sqlite3.Row) -> str | None:
+    if order["status"] != "PAID" or order["settlement_status"] != "PAID":
+        return None
+    payment = connection.execute(
+        """SELECT business_day FROM fund_transactions
+           WHERE source_type='SALE' AND source_id=? AND direction='IN' AND is_void=0""",
+        (str(order["id"]),),
+    ).fetchone()
+    if payment:
+        return payment["business_day"]
+    # Zero-value settlements do not create a cash receipt.
+    return business_day(order["paid_at"]).isoformat() if order["paid_at"] else order["business_day"]
+
+
 def ensure_sale_days_open(
     connection: sqlite3.Connection,
     order_id: int,
     action: str,
-    *timestamps: str | None,
+    *days: str | None,
     allow_closed_day: bool,
     closed_day_reason: str | None,
 ) -> None:
     # A sale and its payment can affect the same day. Audit each day once.
-    days = dict.fromkeys(vietnam_time(t).date() for t in timestamps if t)
-    for day in days:
+    for day in dict.fromkeys(d for d in days if d):
         ensure_business_day_open(
             connection, day,
             allow_closed_day=allow_closed_day,
@@ -515,6 +529,7 @@ SELECT
     so.version,
     so.order_code,
     so.order_time,
+    so.business_day,
     so.status,
     so.order_type,
     so.table_id,
@@ -715,6 +730,7 @@ def assemble_order(row, lines, extras_by_line, order_extras) -> SaleOrderOutput:
         id=int(row["id"]),
         order_code=row["order_code"],
         order_time=row["order_time"],
+        business_day=row["business_day"],
         status=row["status"],
         order_type=row["order_type"],
         table_id=(int(row["table_id"]) if row["table_id"] is not None else None),
@@ -1052,6 +1068,7 @@ def apply_payment(
     fund_account_id: int,
     actual_received_amount: int,
     paid_at: str,
+    payment_day: str,
     component: str | None,
 ) -> None:
     order = select_order(connection, order_id)
@@ -1085,6 +1102,7 @@ def apply_payment(
             INSERT INTO fund_transactions (
                 fund_account_id,
                 transaction_time,
+                business_day,
                 transaction_type,
                 category_id,
                 direction,
@@ -1097,11 +1115,12 @@ def apply_payment(
                 created_at,
                 is_void
             )
-            VALUES (?, ?, 'NORMAL', ?, 'IN', ?, 'SALE', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
+            VALUES (?, ?, ?, 'NORMAL', ?, 'IN', ?, 'SALE', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
             """,
             (
                 fund_account_id,
                 paid_at,
+                payment_day,
                 category_id,
                 actual_received_amount,
                 str(order_id),
@@ -1183,10 +1202,10 @@ def list_orders(
 
     try:
         if from_date is not None:
-            conditions.append("date(so.order_time) >= ?")
+            conditions.append("so.business_day >= ?")
             params.append(date.fromisoformat(from_date).isoformat())
         if to_date is not None:
-            conditions.append("date(so.order_time) <= ?")
+            conditions.append("so.business_day <= ?")
             params.append(date.fromisoformat(to_date).isoformat())
     except ValueError as exc:
         raise HTTPException(422, "Ngày lọc đơn bán không hợp lệ.") from exc
@@ -1275,6 +1294,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
             table_id=payload.table_id,
         )
         guest_count = int(payload.guest_count or 0)
+        order_day = business_day(order_time).isoformat()
         order_code = next_order_code(connection)
         try:
             cursor = connection.execute(
@@ -1282,6 +1302,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
                 INSERT INTO sales_orders (
                     order_code,
                     order_time,
+                    business_day,
                     status,
                     order_type,
                     table_id,
@@ -1292,11 +1313,12 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, 'OPEN', ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,
                 (
                     order_code,
                     order_time,
+                    order_day,
                     order_type,
                     table_id,
                     guest_count,
@@ -1315,7 +1337,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
             raise
         order_id = int(cursor.lastrowid)
         ensure_sale_days_open(
-            connection, order_id, "CREATE", order_time,
+            connection, order_id, "CREATE", order_day,
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1436,9 +1458,12 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         was_paid = was_closed and existing["settlement_status"] == "PAID"
         original_paid_at = (existing["paid_at"] or existing["order_time"]) if was_paid else None
         paid_at = (original_paid_at or changed_at) if target == "PAID" else None
+        order_day = edited_day(order_time, existing["order_time"], existing["business_day"])
+        old_payment_day = stored_payment_day(connection, existing)
+        payment_day = (old_payment_day or business_day(paid_at).isoformat()) if paid_at else None
         ensure_sale_days_open(
             connection, order_id, "UPDATE",
-            existing["order_time"], order_time, original_paid_at, paid_at,
+            existing["business_day"], order_day, old_payment_day, payment_day,
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1495,7 +1520,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         connection.execute(
             """
             UPDATE sales_orders
-            SET version = version + 1, order_time = ?,
+            SET version = version + 1, order_time = ?, business_day = ?,
                 status = ?,
                 settlement_status = ?,
                 order_type = ?,
@@ -1515,6 +1540,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             """,
             (
                 order_time,
+                order_day,
                 "OPEN" if target == "OPEN" else "PAID",
                 "PAID" if target == "PAID" else "DEBT",
                 order_type,
@@ -1538,6 +1564,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 fund_account_id=fund_account_id,
                 actual_received_amount=actual_received,
                 paid_at=paid_at,
+                payment_day=payment_day,
                 component=component,
             )
 
@@ -1637,8 +1664,9 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         elif payload.fund_account_id is not None or payload.actual_received_amount is not None:
             raise HTTPException(status_code=422, detail="Ghi nợ không được ghi tiền vào quỹ.")
 
+        payment_day = business_day(paid_at).isoformat()
         ensure_sale_days_open(
-            connection, order_id, "PAY", order["order_time"], paid_at,
+            connection, order_id, "PAY", order["business_day"], payment_day,
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1672,6 +1700,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                     order["total_amount"], payload.actual_received_amount,
                 ),
                 paid_at=paid_at,
+                payment_day=payment_day,
                 component="DEBT_COLLECTION" if existing_debt else "SALE_PAYMENT",
             )
         if payload.request_einvoice:
@@ -1720,7 +1749,7 @@ def void_order(
         check_order_version(order, expected_version)
         ensure_not_invoiced(order)
         ensure_sale_days_open(
-            connection, order_id, "VOID", order["order_time"], order["paid_at"],
+            connection, order_id, "VOID", order["business_day"], stored_payment_day(connection, order),
             allow_closed_day=allow_closed_day,
             closed_day_reason=closed_day_reason,
         )

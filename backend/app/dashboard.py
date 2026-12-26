@@ -44,7 +44,7 @@ WITH receipts AS MATERIALIZED (
              ), CASE WHEN payment_status = 'PAID' THEN total_amount ELSE 0 END)
         END AS paid
     FROM purchase_receipts r
-    WHERE is_void = 0 AND date(receipt_time) BETWEEN ? AND ?
+    WHERE is_void = 0 AND business_day BETWEEN ? AND ?
 )
 """
 PURCHASE_TOTALS = PURCHASE_CTE + """
@@ -90,14 +90,14 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
                 COALESCE(SUM(total_amount) FILTER (WHERE settlement_status = 'DEBT'), 0) AS debt,
                 COALESCE(SUM(COALESCE(actual_received_amount, total_amount))
                          FILTER (WHERE settlement_status = 'PAID'), 0) AS collected
-            FROM sales_orders WHERE status = 'PAID' AND date(order_time) BETWEEN ? AND ?
+            FROM sales_orders WHERE status = 'PAID' AND business_day BETWEEN ? AND ?
         """, period).fetchone()
         purchases = db.execute(PURCHASE_TOTALS, period).fetchone()
         cash = db.execute("""
             SELECT COALESCE(SUM(amount) FILTER (WHERE direction = 'IN'), 0) AS income,
                    COALESCE(SUM(amount) FILTER (WHERE direction = 'OUT'), 0) AS expense
             FROM fund_transactions WHERE is_void = 0 AND transaction_type = 'NORMAL'
-              AND date(transaction_time) BETWEEN ? AND ?
+              AND business_day BETWEEN ? AND ?
         """, period).fetchone()
         funds = db.execute("SELECT COUNT(*) AS count, COALESCE(SUM(current_balance), 0) AS balance FROM fund_accounts").fetchone()
         accounts = db.execute("""
@@ -108,7 +108,7 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
         receipts = db.execute("""
             SELECT r.id, r.receipt_code, r.receipt_time, s.name AS supplier_name, r.total_amount
             FROM purchase_receipts r JOIN suppliers s ON s.id = r.supplier_id
-            WHERE r.is_void = 0 AND date(r.receipt_time) BETWEEN ? AND ?
+            WHERE r.is_void = 0 AND r.business_day BETWEEN ? AND ?
             ORDER BY julianday(r.receipt_time) DESC, r.id DESC LIMIT 6
         """, period).fetchall()
         transactions = db.execute("""
@@ -117,7 +117,7 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
             FROM fund_transactions t JOIN fund_accounts a ON a.id = t.fund_account_id
             LEFT JOIN fund_transaction_categories c ON c.id = t.category_id
             WHERE t.transaction_type = 'NORMAL' AND t.is_void = 0
-              AND date(t.transaction_time) BETWEEN ? AND ?
+              AND t.business_day BETWEEN ? AND ?
             ORDER BY julianday(t.transaction_time) DESC, t.id DESC LIMIT 6
         """, period).fetchall()
     return {

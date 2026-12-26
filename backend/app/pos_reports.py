@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
-from .business_time import VIETNAM as VN, vietnam_time
+from .business_time import VIETNAM as VN, business_day, vietnam_time
 from .dashboard import STOCK
 from .database import connect
 from .settings import get_data_dir, load_settings
@@ -20,19 +20,19 @@ SUMMARY = "Ốc 11 - Số liệu kinh doanh cho Gemini.txt"
 HEADER = ("business_date", "as_of", "state", "sales.revenue", "sales.count",
           "cash.income", "cash.expense", "purchases.total", "sales.debt", "stock.negative")
 
-# Cùng date() và điều kiện chứng từ của Dashboard. Không nhân số đơn theo dòng món.
+# Cùng ngày kinh doanh và điều kiện chứng từ của Dashboard. Không nhân số đơn theo dòng món.
 SQL = """
 WITH events(day, revenue, orders, income, expense, purchases, debt) AS (
- SELECT date(order_time), total_amount, 1, 0, 0, 0,
+ SELECT business_day, total_amount, 1, 0, 0, 0,
         CASE WHEN settlement_status='DEBT' THEN total_amount ELSE 0 END
  FROM sales_orders WHERE status='PAID'
  UNION ALL
- SELECT date(transaction_time), 0, 0,
+ SELECT business_day, 0, 0,
         CASE WHEN direction='IN' THEN amount ELSE 0 END,
         CASE WHEN direction='OUT' THEN amount ELSE 0 END, 0, 0
  FROM fund_transactions WHERE is_void=0 AND transaction_type='NORMAL'
  UNION ALL
- SELECT date(receipt_time), 0, 0, 0, 0, total_amount, 0
+ SELECT business_day, 0, 0, 0, 0, total_amount, 0
  FROM purchase_receipts WHERE is_void=0
 )
 SELECT day, SUM(revenue), SUM(orders), SUM(income), SUM(expense), SUM(purchases), SUM(debt)
@@ -116,10 +116,9 @@ def render(rows, negative, stamp, label, start, end):
     return "\n".join(lines)+"\n"
 
 
-def reports(folder, rows, negative, stamp, since):
+def reports(folder, rows, negative, stamp, since, today):
     if not folder.is_dir():
         raise FileNotFoundError(folder)
-    today = stamp.date()
     due = set(periods(today))
     cursor = since
     while cursor < today:
@@ -186,7 +185,7 @@ def refresh(root, stamp, *, check_yesterday=False):
         raise ValueError("Kiểm tra thư mục Google Drive của Ốc 11.")
 
     marker = get_data_dir() / "last_pos_export.txt"
-    today = stamp.date()
+    today = business_day(stamp)
     if check_yesterday:
         day = (today - timedelta(days=1)).isoformat()
         if (daily / f"oc11_daily_{day}.csv").exists():
@@ -203,18 +202,21 @@ def refresh(root, stamp, *, check_yesterday=False):
         return {"status": "saved", "business_date": day}
 
     since = date.fromisoformat(marker.read_text(encoding="ascii")) if marker.exists() else today - timedelta(days=1)
-    if since > today:
+    if since > stamp.date():
         raise ValueError("Kiểm tra đồng hồ máy POS.")
+    since = min(since, today)  # A later cutoff can move today back by one day.
     rows, negative = snapshot(stamp)
     if not rows:
         return {"status": "empty"}
 
+    # Refresh the last open CSV once more after rollover, including sales
+    # made after its last export. save_day protects closed and newer files.
     for day, values in rows.items():
-        if day == today.isoformat() or (day >= since.isoformat() and not (daily / f"oc11_daily_{day}.csv").exists()):
+        if since.isoformat() <= day <= today.isoformat():
             save_day(daily, day, values, negative, stamp)
     content = summary_text(rows, negative, stamp)
     publish(daily / SUMMARY, content, content.splitlines()[0])
-    reports(archive, rows, negative, stamp, since)
+    reports(archive, rows, negative, stamp, since, today)
     # Advance only after the full batch is on disk. A retry can safely repeat an interrupted batch.
     pending = marker.with_suffix(".tmp")
     pending.write_text(today.isoformat(), encoding="ascii")

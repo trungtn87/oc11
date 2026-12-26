@@ -1,3 +1,4 @@
+import { useToday } from "./dashboardData";
 import { useEffect, useMemo, useState } from "react";
 import { useLatestRequest } from "./useLatestRequest";
 import {
@@ -42,8 +43,8 @@ function localDay(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
-function currentMonth() {
-  const today = new Date();
+function currentMonth(day: string) {
+  const today = new Date(day + "T00:00:00");
   return {
     from: localDay(new Date(today.getFullYear(), today.getMonth(), 1)),
     to: localDay(new Date(today.getFullYear(), today.getMonth() + 1, 0))
@@ -77,7 +78,7 @@ export default function FundVouchersPage({
 }: {
   onOpenSourceDocument?: (sourceType: string, sourceId: string) => void;
 }) {
-  const range = useMemo(() => currentMonth(), []);
+  const range = currentMonth(useToday());
   const [fromDate, setFromDate] = useState(range.from);
   const [toDate, setToDate] = useState(range.to);
   const [accountFilter, setAccountFilter] = useState<number | "all">("all");

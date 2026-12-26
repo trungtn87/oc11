@@ -895,6 +895,7 @@ export type SaleOrder = {
   id: number;
   order_code: string;
   order_time: string;
+  business_day?: string;
   status: SaleOrderStatus;
   order_type: SaleOrderType;
   table_id: number | null;

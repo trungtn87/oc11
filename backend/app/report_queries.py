@@ -6,7 +6,7 @@ from .dashboard import LEGACY_PURCHASE_PAYMENT_ID, PURCHASE_CTE
 from .inventory import STOCK_SNAPSHOT
 
 SALES = """
-SELECT s.id,s.order_code code,s.order_time stamp,date(s.order_time) day,
+SELECT s.id,s.order_code code,s.order_time stamp,s.business_day day,
        COALESCE(rt.name, CASE WHEN s.order_type='TAKEAWAY' THEN 'Mang về' ELSE 'Tại quán' END) place,
        COALESCE(c.name,'Khách lẻ') customer, s.guest_count guests, s.total_amount revenue,
        CASE WHEN s.settlement_status='DEBT' THEN 'Ghi nợ'
@@ -19,11 +19,11 @@ SELECT s.id,s.order_code code,s.order_time stamp,date(s.order_time) day,
 FROM sales_orders s LEFT JOIN customers c ON c.id=s.customer_id
 LEFT JOIN restaurant_tables rt ON rt.id=s.table_id
 LEFT JOIN fund_accounts f ON f.id=s.fund_account_id
-WHERE s.status='PAID' AND date(s.order_time) BETWEEN :start AND :end
+WHERE s.status='PAID' AND s.business_day BETWEEN :start AND :end
 """
 
 LINES = """
-SELECT s.id sale_id,s.order_code code,date(s.order_time) day,
+SELECT s.id sale_id,s.order_code code,s.business_day day,
        l.id, l.menu_item_id, l.menu_item_option_id, l.item_name_snapshot ||
        CASE WHEN COALESCE(l.option_name_snapshot,'')='' THEN '' ELSE ' · '||l.option_name_snapshot END dish,
        COALESCE(g.name,'Khác') group_name,l.unit_name_snapshot unit,l.quantity qty,
@@ -32,7 +32,7 @@ SELECT s.id sale_id,s.order_code code,date(s.order_time) day,
        l.cost_total_snapshot cost
 FROM sales_orders s JOIN sales_order_items l ON l.sales_order_id=s.id
 LEFT JOIN menu_items m ON m.id=l.menu_item_id LEFT JOIN menu_groups g ON g.id=m.menu_group_id
-WHERE s.status='PAID' AND date(s.order_time) BETWEEN :start AND :end
+WHERE s.status='PAID' AND s.business_day BETWEEN :start AND :end
 """
 
 DISHES = f"""
@@ -46,7 +46,7 @@ FROM ({LINES}) GROUP BY dish,group_name,unit
 """
 
 PURCHASES = PURCHASE_CTE.replace("BETWEEN ? AND ?", "BETWEEN :start AND :end") + """
-SELECT r.id,r.receipt_time stamp,date(r.receipt_time) day,r.receipt_code code,
+SELECT r.id,r.receipt_time stamp,r.business_day day,r.receipt_code code,
        r.supplier_id,s.name vendor,r.goods_total goods,r.shipping_fee shipping,
        r.total_amount purchases,r.paid,
        CASE WHEN r.payment_status='DEBT' THEN r.total_amount-r.paid ELSE 0 END due,
@@ -64,7 +64,7 @@ FROM ({PURCHASES}) GROUP BY supplier_id,vendor
 # its description happens to contain a shipping label.
 FLOWS = f"""
 SELECT t.id,COALESCE(t.reference_code,'#'||t.id) code,t.transaction_time stamp,
-       date(t.transaction_time) day,
+       t.business_day day,
        t.source_type raw_source_type,p.shipping_fee purchase_shipping_fee,
        CASE WHEN p.id IS NOT NULL THEN 'PURCHASE_RECEIPT' ELSE t.source_type END source_type,
        COALESCE(t.source_id,CAST(p.id AS TEXT)) source_id,t.source_component,
@@ -103,7 +103,7 @@ LEFT JOIN purchase_receipts p ON p.id=CASE
          WHERE r.payment_reference_code=NULLIF(t.reference_code,'') AND r.is_void=0
            AND t.id=({LEGACY_PURCHASE_PAYMENT_ID}))
     END
-WHERE t.is_void=0 AND t.transaction_type='NORMAL' AND date(t.transaction_time) BETWEEN :start AND :end
+WHERE t.is_void=0 AND t.transaction_type='NORMAL' AND t.business_day BETWEEN :start AND :end
 """
 
 FUNDS = f"""
@@ -232,8 +232,8 @@ def period(db, report, start, end, categories=None):
         add(f"""SELECT day,COALESCE(ROUND(SUM(cost)),0) cost, COUNT(*)-COUNT(cost) missing,
             SUM(revenue) dish_revenue FROM ({LINES}) GROUP BY day""")
         add(
-            """SELECT date(order_time) day,COUNT(*) no_lines FROM sales_orders s
-            WHERE status='PAID' AND date(order_time) BETWEEN :start AND :end
+            """SELECT business_day day,COUNT(*) no_lines FROM sales_orders s
+            WHERE status='PAID' AND business_day BETWEEN :start AND :end
             AND NOT EXISTS (SELECT 1 FROM sales_order_items i WHERE i.sales_order_id=s.id) GROUP BY day"""
         )
     if report == "stock":
