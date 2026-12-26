@@ -92,6 +92,8 @@ Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghi
 - Mặc định lưu tại `data/backups/`.
 - Có thể chọn thư mục Google Drive for desktop để Drive tự đồng bộ lên cloud. OC11 không gọi trực tiếp Google Drive API.
 - OC11 giữ bản mới nhất `oc11_latest.db`, 30 bản theo ngày gần nhất (`oc11_YYYY-MM-DD.db`) và bản cuối cùng còn có của mỗi tháng trước đó.
+- OC11 kiểm tra từng bản sao trước khi thay tệp. Nếu định danh database thay đổi hoặc số thứ tự đơn giảm so với bản chưa có định danh, OC11 giữ riêng tệp cũ dưới tên `oc11_preserved_*.db` và cảnh báo trong **Cài đặt > Sao lưu dữ liệu**. Các tệp này không bị tự động xóa.
+- Trước khi nâng cấp schema, OC11 tạo bản `oc11_before-upgrade_*.db` ngay cả khi đã tắt sao lưu thường ngày. Mỗi thư mục giữ 5 bản gần nhất. Nếu thư mục đã chọn không ghi được, OC11 thử `data/backups/` và dừng nâng cấp nếu vẫn không sao lưu được.
 - Kiểm tra trạng thái sao lưu và khả năng khôi phục định kỳ; không coi đồng bộ Drive là bảo đảm duy nhất chống mất dữ liệu.
 
 ## 4. Android — Nhập hàng và kiểm kho offline

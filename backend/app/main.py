@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
-from .backup import backup_database
+from .backup import backup_before_upgrade, backup_database
 from .backup_routes import router as backup_router
 from .database import init_db
 from .dashboard import router as dashboard_router
@@ -37,6 +37,7 @@ from .units import router as units_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    backup_before_upgrade()
     init_db()
     backup_database(reason="startup")
     sync_service.start()
