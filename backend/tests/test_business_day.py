@@ -182,7 +182,8 @@ def test_receipt_and_payment_days_remain_independent_on_edit(client):
     assert_closed(client.post(url + "/void-for-reentry"), D1)
 
 
-def test_upgrade_v2_keeps_calendar_days_and_closed_record_after_restart(tmp_path):
+@pytest.mark.parametrize("version", [2, 4])
+def test_upgrade_keeps_calendar_days_and_closed_record_after_restart(tmp_path, version):
     database.init_db()
     folder = tmp_path / "backups"
     settings.update_settings(lambda s: s.update(backup_folder=str(folder), business_day_cutoff="04:00"))
@@ -197,7 +198,9 @@ def test_upgrade_v2_keeps_calendar_days_and_closed_record_after_restart(tmp_path
             db.execute(f"DROP INDEX idx_dashboard_{name}_day")
             db.execute(f"ALTER TABLE {table} DROP COLUMN business_day")
             db.execute(f"CREATE INDEX idx_dashboard_{name}_day ON {table}(date({stamp}))")
-        db.execute("PRAGMA user_version=2")
+        if version == 2:
+            db.execute("DROP TABLE sepay_test_runs")
+        db.execute(f"PRAGMA user_version={version}")
         db.execute("INSERT INTO fund_accounts(name,type) VALUES ('Quỹ','CASH')")
         db.execute("INSERT INTO suppliers(name) VALUES ('Vựa')")
         db.execute("INSERT INTO sales_orders(order_code,order_time) VALUES ('BH01',?)", (D2 + "T01:00",))
@@ -218,9 +221,9 @@ def test_upgrade_v2_keeps_calendar_days_and_closed_record_after_restart(tmp_path
             assert_closed(api.post(ORDERS + "/1/void"), D2)
             assert_closed(api.delete(LEDGER + "/1"), D2)
             assert api.get(CLOSING, params={"day": D2}).json()["is_closed"]
-    snapshot, = folder.glob(f"oc11_before-upgrade_v2-v{database.SCHEMA_VERSION}_*.db")
+    snapshot, = folder.glob(f"oc11_before-upgrade_v{version}-v{database.SCHEMA_VERSION}_*.db")
     with closing(sqlite3.connect(snapshot)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == version
         assert db.execute("SELECT * FROM daily_reconciliations").fetchone() == original
 
 
