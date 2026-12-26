@@ -60,9 +60,9 @@ def seed_orders() -> None:
         db.commit()
 
 
-def test_local_only_blocks_untrusted_client():
+def test_local_only_blocks_untrusted_client(cashier_client):
     seed_orders()
-    untrusted = TestClient(app)
+    untrusted = cashier_client(app, client=("192.168.1.42", 50000))
     resp = untrusted.get(f"{BASE}/settings")
     assert resp.status_code == 403
 

@@ -183,6 +183,7 @@ test("a failed print still allows a PNG download without another payment", async
   const state = await mockPos(page);
   state.failPrint = true;
   await page.route("**/api/sales/orders/1/receipt.png", async route => {
+    expect(route.request().headers()["x-oc11-local"]).toBe("1");
     const data = await page.evaluate(() => document.createElement("canvas").toDataURL("image/png"));
     await route.fulfill({ contentType: "image/png", body: Buffer.from(data.split(",")[1], "base64") });
   });

@@ -23,12 +23,12 @@ HEADERS = {"Authorization": "Bearer " + TOKEN, "X-OC11-Run": "abcdef0123456789"}
 
 
 @pytest.fixture
-def services(monkeypatch, tmp_path):
+def services(monkeypatch, tmp_path, cashier_client):
     monkeypatch.setattr("backend.app.sync_service.addresses", lambda: ["192.168.1.12"])
     monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "oc11.db"))
     monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("OC11_ANDROID_SYNC", raising=False)
-    with TestClient(app) as pc:
+    with cashier_client(app, client=("192.168.1.42", 50000)) as pc:
         hub = Hub(tmp_path / "sync")
         with TestClient(phone_app(hub)) as mobile:
             yield pc, hub, mobile

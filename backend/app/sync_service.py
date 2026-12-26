@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
+from .api_access import api_request_allowed
 from .settings import get_data_dir
 from .sync_data import router as data_router
 
@@ -273,10 +274,11 @@ def phone_app(hub):
 
 
 def local_only(request: Request):
-    if (not request.client or request.client.host not in ("127.0.0.1", "::1")
-            or request.url.hostname not in ("localhost", "127.0.0.1", "::1")
-            or request.headers.get("x-oc11-local") != "1"
-            or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+    if (
+        not request.client
+        or request.client.host not in ("127.0.0.1", "::1")
+        or not api_request_allowed(request)
+    ):
         raise HTTPException(403, "Chỉ mở trên máy thu ngân.")
 
 
