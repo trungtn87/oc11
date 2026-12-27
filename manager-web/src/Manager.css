@@ -720,3 +720,24 @@
     border-top: 1px solid var(--manager-border);
   }
 }
+
+.app-shell .audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.app-shell .audit-filters > :is(label, div) {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 144px;
+  color: var(--manager-muted);
+  font-size: 13px;
+}
+
+.app-shell .audit-filters > div {
+  flex-basis: 190px;
+  min-width: 0;
+}

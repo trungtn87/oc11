@@ -34,6 +34,7 @@ import PaymentSettings from "./PaymentSettings";
 import RecipeSettings from "./RecipeSettings";
 import "./Manager.css";
 
+const AuditLogPage = lazy(() => import("./AuditLogPage"));
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
 const TaxLedgerPage = lazy(() => import("./reports/TaxLedgerPage"));
 const InventoryItemsPage = lazy(() => import("./InventoryItemsPage"));
@@ -159,6 +160,7 @@ const menuItems: NonNullable<MenuProps["items"]> = [
       pageItem("employee-payroll", <WalletOutlined />)
     ]
   },
+  pageItem("audit-log", <AuditOutlined />),
   pageItem("settings", <SettingOutlined />)
 ];
 
@@ -208,6 +210,7 @@ function App() {
     menuSection && "label" in menuSection ? menuSection.label : null;
 
   const renderPage = () => {
+    if (page === "audit-log") return <AuditLogPage />;
     if (page === "report-tax-ledger") {
       return <TaxLedgerPage key={calendarDay} today={calendarDay} cutoff={clock?.business_day_cutoff} />;
     }

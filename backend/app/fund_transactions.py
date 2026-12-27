@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 
+from .audit import record
 from .backup import request_backup
 from .business_time import business_day, edited_day, vietnam_time
 from .daily_close import ensure_business_day_open
@@ -725,6 +726,10 @@ def create_fund_transaction(
                 "UPDATE closed_day_overrides SET entity_id = ? WHERE id = ?",
                 (str(created_ids[0]), override_id),
             )
+        voucher_amount = abs(difference) if transaction_type == "BALANCE_ADJUSTMENT" else payload.amount
+        record(connection, "VOUCHER_CREATE", "VOUCHER", created_ids[0],
+               code=", ".join(reference_codes), ids=created_ids, kind=transaction_type,
+               direction=direction, amount=voucher_amount)
         connection.commit()
 
     request_backup(reason="fund-transaction-created")
@@ -740,7 +745,7 @@ def editable_voucher(connection: sqlite3.Connection, transaction_id: int) -> sql
     row = connection.execute(
         """
         SELECT id, fund_account_id, transaction_time, business_day, transaction_type,
-               category_id, direction, amount, group_id, source_type,
+               reference_code, category_id, direction, amount, group_id, source_type,
                source_id, source_component, is_void
         FROM fund_transactions
         WHERE id = ?
@@ -842,6 +847,8 @@ def update_fund_voucher(
                 transaction_id,
             ),
         )
+        record(connection, "VOUCHER_EDIT", "VOUCHER", transaction_id, code=voucher["reference_code"],
+               previous=voucher["amount"], amount=payload.amount, direction=voucher["direction"])
         connection.commit()
 
     request_backup(reason="fund-voucher-updated")
@@ -942,6 +949,8 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
             "INSERT INTO purchase_batch_voids (transaction_id, snapshot) VALUES (?, ?)",
             (transaction_id, batch.model_dump_json()),
         )
+        record(connection, "VOUCHER_VOID", "VOUCHER", transaction_id, code=batch.reference_code,
+               amount=batch.amount, direction="OUT", count=len(batch.receipts))
         connection.commit()
 
     request_backup(reason="purchase-batch-voided")
@@ -977,6 +986,8 @@ def void_fund_voucher(
             "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
             (transaction_id,),
         )
+        record(connection, "VOUCHER_VOID", "VOUCHER", transaction_id, code=voucher["reference_code"],
+               amount=voucher["amount"], direction=voucher["direction"])
         connection.commit()
 
     request_backup(reason="fund-voucher-voided")

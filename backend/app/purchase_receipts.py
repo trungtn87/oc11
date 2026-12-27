@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, BeforeValidator, Field
 
+from .audit import record
 from .backup import request_backup
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .cost_recipes import refresh_cost_alerts_for_items
@@ -546,6 +547,7 @@ def apply_payments(
 
     # Refund all changed components before debiting any replacement accounts.
     goods_reference = None
+    changed_references = []
     for component, old in previous.items():
         if component in parts:
             account, amount = parts[component]
@@ -554,6 +556,7 @@ def apply_payments(
                     goods_reference = old["reference_code"]
                 del parts[component]
                 continue
+        changed_references.append(old["reference_code"])
         reverse_payment(connection, old)
 
     for component, (account, amount) in parts.items():
@@ -578,8 +581,12 @@ def apply_payments(
             component=None if combined else component,
             reference_code_override=old["reference_code"] if old else None,
         )
+        changed_references.append(reference)
         if component == "GOODS":
             goods_reference = reference
+    if changed_references:
+        record(connection, "PURCHASE_PAYMENT", "PURCHASE", receipt_id, code=receipt_code,
+               reference=", ".join(dict.fromkeys(filter(None, changed_references))), amount=actual_paid_amount)
     return goods_reference
 
 
@@ -1340,6 +1347,8 @@ def void_purchase_receipt_for_reentry(
             (void_time, receipt_id),
         )
 
+        record(connection, "PURCHASE_VOID", "PURCHASE", receipt_id,
+               code=receipt["receipt_code"], amount=receipt["total_amount"])
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)

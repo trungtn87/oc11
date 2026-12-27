@@ -9,7 +9,7 @@ const mode = new URLSearchParams(window.location.search).get("mode");
 document.body.classList.toggle("oc11-pos-mode", mode === "pos");
 if (mode === "pos") {
   const reportUrl = "/api/backup/pos-reports";
-  const reportRequest = { method: "POST", headers: { "X-OC11-Local": "1" } };
+  const reportRequest = { method: "POST", headers: { "X-OC11-Local": "1", "X-OC11-Channel": "POS" } };
   // The desktop launcher exits before the POS window closes. Ask the running backend
   // to save on page exit and catch up after interrupted sessions on the next open.
   window.addEventListener("pagehide", event => {

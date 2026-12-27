@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import receipt_image
+from .audit import record
 from .backup import request_backup
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
@@ -1748,11 +1749,19 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
                    WHERE sales_order_id=? AND status='DRAFT'""", (changed_at, order_id),
             )
             log_event(connection, "ORDER_EDITED", details={"order_id": order_id})
-        connection.commit()
-
+        action = "ORDER_EDIT"
+        if was_closed and target == "OPEN":
+            action = "ORDER_REOPEN"
+        elif was_debt and target == "PAID":
+            action = "DEBT_COLLECT"
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
+        record(connection, action, "ORDER", order_id, code=existing["order_code"],
+               previous=existing["total_amount"], amount=total, version=row["version"],
+               reference=row["payment_reference_code"],
+               collected=actual_received if action == "DEBT_COLLECT" else None)
+        connection.commit()
 
         # A check-only slip has no kitchen_sent_at. A previous print failure
         # must also be retried on a subsequent save with no item changes.
@@ -1902,6 +1911,9 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
+        if method != "DEBT" and (existing_debt or amount > 0):
+            record(connection, "DEBT_COLLECT" if existing_debt else "SALE_PAYMENT", "ORDER", order_id,
+                   code=order["order_code"], reference=row["payment_reference_code"], collected=amount)
         connection.commit()
 
     if receipt_image.paid(output):
@@ -1985,6 +1997,8 @@ def void_order(
             """,
             (reason_clean, voided_at, order_id),
         )
+        record(connection, "ORDER_VOID", "ORDER", order_id, code=order["order_code"],
+               amount=order["total_amount"], reason=reason_clean)
         connection.commit()
 
         row = select_order(connection, order_id)

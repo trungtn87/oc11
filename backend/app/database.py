@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def get_db_path() -> Path:
@@ -1745,6 +1745,32 @@ def init_db() -> None:
             "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('database_id', ?)",
             (str(uuid4()),),
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                channel TEXT NOT NULL CHECK(channel IN ('POS', 'MANAGER', 'ANDROID', 'SYSTEM')),
+                actor TEXT,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),
+                request_id TEXT NOT NULL
+            )
+        """)
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(at, id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, at, id)")
+        for operation in ("UPDATE", "DELETE"):
+            connection.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS audit_no_{operation} BEFORE {operation} ON audit_log
+                BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END
+            """)
+        # REPLACE can bypass DELETE triggers on SQLite connections without recursive triggers.
+        connection.execute("""
+            CREATE TRIGGER IF NOT EXISTS audit_no_replace BEFORE INSERT ON audit_log
+            WHEN EXISTS(SELECT 1 FROM audit_log WHERE id = NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END
+        """)
         # Commit the version with the final schema changes, never downgrade it.
         if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

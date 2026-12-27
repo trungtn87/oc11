@@ -18,12 +18,14 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
+from .audit import record
 from .backup import request_backup
 from .business_time import VIETNAM
 from .database import connect
 from .inventory import normalize_stock_search
 from .report_queries import SALE_METHOD
-from .settings import load_settings, update_settings
+from .settings import load_settings
+from .audited_settings import update_settings
 
 router = APIRouter(prefix="/api/reports/tax-ledger", tags=["tax-ledger"])
 
@@ -388,7 +390,7 @@ def save_settings(payload: TaxLedgerSettingsInput) -> dict:
         s["tax_ledger_grouping"] = payload.default_grouping
         s["tax_ledger_show_order_selection"] = bool(payload.show_order_selection)
 
-    update_settings(mutate)
+    update_settings("tax_ledger", mutate)
     return _read_header_settings()
 
 
@@ -470,13 +472,13 @@ def list_orders(
         }
 
 
-def _apply_decision(db, order_id: int, decision: DecisionValue, reason: str) -> None:
+def _apply_decision(db, order_id: int, decision: DecisionValue, reason: str) -> bool:
     previous = db.execute(
         "SELECT decision, reason FROM ledger_order_decisions WHERE sales_order_id = ?", (order_id,)
     ).fetchone()
     old_decision, old_reason = tuple(previous) if previous else ("INCLUDE", "")
     if (old_decision, old_reason) == (decision, reason):
-        return
+        return False
     db.execute("""
         INSERT INTO ledger_order_decisions (sales_order_id, decision, reason)
         VALUES (?, ?, ?)
@@ -488,6 +490,16 @@ def _apply_decision(db, order_id: int, decision: DecisionValue, reason: str) -> 
             (sales_order_id, old_decision, new_decision, reason)
         VALUES (?, ?, ?, ?)
     """, (order_id, old_decision, decision, reason))
+    return True
+
+
+def _change_decisions(db, orders, payload: OrderDecisionInput) -> None:
+    changed = [row for row in orders if _apply_decision(db, row["id"], payload.decision, payload.reason)]
+    if changed:
+        # One action even for bulk selection. Each changed order remains searchable.
+        ids = [row["id"] for row in changed]
+        record(db, "TAX_" + payload.decision, "ORDER", ids[0], ids=ids,
+               code=", ".join(row["order_code"] for row in changed), reason=payload.reason)
 
 
 @router.get("/orders/{order_id}/history")
@@ -508,14 +520,14 @@ def update_order_decision(order_id: int, payload: OrderDecisionInput) -> dict:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT id, status, date(order_time) AS day FROM sales_orders WHERE id = ?",
+            "SELECT id, order_code, status, date(order_time) AS day FROM sales_orders WHERE id = ?",
             (order_id,),
         ).fetchone()
         if row is None:
             raise HTTPException(404, "Không tìm thấy đơn bán hàng.")
         if row["status"] != "PAID":
             raise HTTPException(409, "Chỉ chọn lọc được các đơn đã chốt bán (PAID).")
-        _apply_decision(db, order_id, payload.decision, payload.reason)
+        _change_decisions(db, [row], payload)
         warning = _order_in_snapshot(db, [row["day"]])
         db.commit()
     request_backup(reason="tax-ledger-decision")
@@ -536,7 +548,7 @@ def bulk_update_order_decisions(payload: BulkDecisionInput) -> dict:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         found = db.execute(
-            f"SELECT id, status, date(order_time) AS day FROM sales_orders WHERE id IN ({placeholders})",
+            f"SELECT id, order_code, status, date(order_time) AS day FROM sales_orders WHERE id IN ({placeholders}) ORDER BY id",
             unique_ids,
         ).fetchall()
         if len(found) != len(unique_ids):
@@ -544,8 +556,7 @@ def bulk_update_order_decisions(payload: BulkDecisionInput) -> dict:
         non_paid = [r["id"] for r in found if r["status"] != "PAID"]
         if non_paid:
             raise HTTPException(409, "Chỉ chọn lọc được các đơn đã chốt bán (PAID).")
-        for order_id in unique_ids:
-            _apply_decision(db, order_id, payload.decision, payload.reason)
+        _change_decisions(db, found, payload)
         warning = _order_in_snapshot(db, [r["day"] for r in found])
         db.commit()
     request_backup(reason="tax-ledger-decision")

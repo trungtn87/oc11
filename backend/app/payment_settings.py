@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, StrictInt
 
-from .settings import load_settings, update_settings
+from .settings import load_settings
+from .audited_settings import update_settings
 from .sync_service import local_only
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(local_only)])
@@ -18,5 +19,5 @@ def get_payment_settings() -> PaymentSettings:
 
 @router.put("/payments")
 def set_payment_settings(form: PaymentSettings) -> PaymentSettings:
-    update_settings(lambda settings: settings.update(form.model_dump()))
+    update_settings("payments", lambda settings: settings.update(form.model_dump()))
     return form

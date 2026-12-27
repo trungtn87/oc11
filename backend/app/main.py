@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
+from .audit import router as audit_router
+from .audited_settings import recover_pending_settings
 from .api_access import api_request_allowed
 from .backup import backup_before_upgrade, backup_database, worker as backup_worker
 from .backup_restore import initialize_database
@@ -53,6 +55,7 @@ def _upgrade_and_initialize() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:
+        recover_pending_settings()
         initialize_database(_upgrade_and_initialize)
     except Exception:
         server_log.exception("Database initialization failed", extra={"event": "schema_failed"})
@@ -99,6 +102,7 @@ async def apply_request_policy(request: Request, call_next):
 
 install_request_logging(app)
 app.include_router(sync_service.admin)
+app.include_router(audit_router, dependencies=[Depends(sync_service.local_only)])
 app.include_router(dashboard_router)
 app.include_router(reports_router)
 app.include_router(tax_ledger_router, dependencies=[Depends(sync_service.local_only)])

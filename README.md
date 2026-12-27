@@ -21,6 +21,14 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
+### Nhật ký thao tác
+
+Trên máy thu ngân, mở **Web quản lý → Nhật ký thao tác**. Chọn khoảng ngày, loại thao tác hoặc nhập mã chứng từ rồi bấm **Lọc**. Nhật ký dùng giờ Việt Nam theo thời điểm thao tác, kể cả khi sửa chứng từ của ngày kinh doanh khác. Mỗi trang có 25 dòng, mới nhất trước. Mở dấu **+** để xem mã yêu cầu và danh sách đơn nếu thao tác gộp.
+
+Nhật ký ghi các lần sửa, chuyển bàn, mở lại và hủy đơn, thu tiền và thu nợ, thay đổi quỹ và phiếu thu chi, thanh toán và hủy phiếu nhập, điều chỉnh kho, mở lại ngày, sửa giá món, đổi cài đặt nhạy cảm và thay đổi lựa chọn đơn trong sổ thuế. Khi một lần chuyển quỹ tạo hai phiếu hoặc chọn nhiều đơn cùng lúc, tìm theo từng mã đều ra cùng một dòng. Nhật ký bắt đầu từ lúc nâng cấp và được sao lưu cùng database.
+
+Cột **Người dùng** để trống khi chưa xác thực. Kênh POS hoặc Web quản lý do giao diện gửi qua `X-OC11-Channel`, chỉ dùng để ghi nhận nguồn. Máy chủ đồng bộ ghi nhận kênh Android. Yêu cầu thiếu kênh hoặc có kênh không hợp lệ được ghi là Hệ thống. API `GET /api/audit-log` chỉ cho đọc tại máy thu ngân.
+
 ### Bán món chưa có định lượng
 
 Trên máy thu ngân, mở **Web quản lý → Cài đặt → Định lượng**. Tùy chọn **Cho bán món chưa có định lượng** mặc định tắt. Khi tắt, OC11 báo tên món còn thiếu nguyên liệu và không lưu đơn mới có món đó.

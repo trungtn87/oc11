@@ -30,6 +30,7 @@ export const pageTitles = {
   "employee-list": "Danh sách nhân viên",
   "employee-attendance": "Chấm công",
   "employee-payroll": "Bảng lương",
+  "audit-log": "Nhật ký thao tác",
   settings: "Cài đặt"
 };
 

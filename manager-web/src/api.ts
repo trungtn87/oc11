@@ -97,6 +97,12 @@ function errorMessage(payload: ApiErrorPayload | null): string {
   return detail?.message || fallback;
 }
 
+export const clientHeaders = {
+  "X-OC11-Local": "1",
+  "X-OC11-Channel": typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "pos"
+    ? "POS" : "MANAGER",
+};
+
 type RequestOptions = RequestInit & {
   timeoutMs?: number | null;
   responseType?: "json" | "blob";
@@ -116,7 +122,9 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
   try {
     const headers = new Headers(init.headers);
     if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    if (!headers.has("X-OC11-Local")) headers.set("X-OC11-Local", "1");
+    for (const [name, value] of Object.entries(clientHeaders)) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
     const response = await fetch(url, { ...init, headers, signal: controller.signal });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);

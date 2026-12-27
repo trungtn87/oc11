@@ -28,7 +28,8 @@ from .sales import (
     check_order_version, select_item_surcharges, select_order,
     select_order_items, select_order_surcharges,
 )
-from .settings import load_settings, update_settings
+from .settings import load_settings
+from .audited_settings import update_settings
 from .sync_service import local_only
 
 
@@ -656,7 +657,7 @@ def update_pos_settings(payload: PosSettingsInput) -> PosSettingsOutput:
         if payload.print_receipt_targets is not None:
             settings["print_receipt_targets"] = payload.print_receipt_targets
 
-    return pos_settings_output(update_settings(apply))
+    return pos_settings_output(update_settings("printing", apply))
 
 
 @router.get("/print-templates", response_model=dict[str, PrintTemplate])
@@ -666,14 +667,14 @@ def list_print_templates() -> dict[str, PrintTemplate]:
 
 @router.put("/print-templates/{kind}", response_model=PrintTemplate)
 def save_print_template(kind: TemplateKind, payload: PrintTemplate) -> PrintTemplate:
-    update_settings(lambda settings: put_template(settings, kind, payload))
+    update_settings("print_templates", lambda settings: put_template(settings, kind, payload))
     return payload
 
 
 @router.delete("/print-templates/{kind}", response_model=PrintTemplate)
 def reset_print_template(kind: TemplateKind) -> PrintTemplate:
     template = default_template(kind)
-    update_settings(lambda settings: put_template(settings, kind, template))
+    update_settings("print_templates", lambda settings: put_template(settings, kind, template))
     return template
 
 
