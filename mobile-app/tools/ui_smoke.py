@@ -457,12 +457,12 @@ def receipt_flow():
 
 
 def edit_stocktake():
-    # Stocktake cards occur after receipt cards. Scrolling to the bottom and
-    # choosing the final Edit button avoids relying on generated view IDs.
-    for _ in range(6):
-        swipe()
-    tap("Sửa", cls="Button", last=True)
-    find("Sửa phiếu kiểm")
+    # Pending stocktakes now sit prominently in the top "Cần đồng bộ" section
+    # and inside the "Chờ đồng bộ" tab of StocktakeActivity.
+    tap(contains="Xem tất cả", cls="Button", scroll=True)
+    find("Chờ đồng bộ")
+    tap("Sửa phiếu", cls="Button", scroll=True)
+    find(contains="Sửa phiếu kiểm")
 
 
 def stocktake_flow():
@@ -473,8 +473,10 @@ def stocktake_flow():
     hide_keyboard()
     replace(field("Số thực tế (kg)"), "0")
     snapshot("07-stocktake-keyboard-360dp")
-    tap("Lưu phiếu kiểm kho", cls="Button")
-    find("Nhập hàng", cls="TextView")
+    tap(contains="Lưu phiếu kiểm kho", cls="Button")
+    # Saving navigates straight to the "Chờ đồng bộ" tab so users see the queued voucher.
+    find(contains="Phiếu kiểm #")
+    snapshot("07b-stocktake-pending-360dp")
     rows = payloads("stocktakes")
     assert len(rows) == 1
     record_id, original, synced = rows[0]
@@ -499,27 +501,21 @@ def stocktake_flow():
     shell(f"run-as {PACKAGE} rm -f databases/{DB_NAME}-wal databases/{DB_NAME}-shm")
     write_private(f"databases/{DB_NAME}", path.read_bytes())
     launch()
+    snapshot("07c-home-pending-top-360dp")
     edit_stocktake()
     snapshot("08-stocktake-edit-360dp")
-    tap(contains="Lấy mốc tồn mới", cls="Button", scroll=True)
-    find("Làm mới mốc tồn?")
-    snapshot("09-reference-confirmation-360dp")
-    tap("Hủy", cls="Button")
-    tap(contains="Lấy mốc tồn mới", cls="Button", scroll=True)
-    tap("Dùng tồn mới", cls="Button")
-    replace(field("Tìm mặt hàng"), "Oc huong")
-    hide_keyboard()
-    replace(field("Số thực tế (kg)"), "-1")
+    tap(contains="Lấy mốc tồn mới trên PC", cls="CheckBox", scroll=True)
+    snapshot("09-reference-checked-360dp")
+    replace(find(cls="EditText", scroll=True), "-1")
     hide_keyboard()
     tap("Lưu thay đổi phiếu kiểm", cls="Button")
     find("Chưa lưu được phiếu kiểm")
     snapshot("10-stocktake-error-360dp")
     tap("Đóng", cls="Button")
-    replace(field("Số thực tế (kg)"), "0")
+    replace(find(cls="EditText", scroll=True), "0")
     hide_keyboard()
     tap("Lưu thay đổi phiếu kiểm", cls="Button")
-    # Returning from an edited stocktake preserves the home's scroll position.
-    find("Nhập hàng", cls="TextView", scroll=True)
+    find(contains="Phiếu kiểm #")
     rows = payloads("stocktakes")
     assert len(rows) == 1 and rows[0][0] == record_id
     saved = rows[0][1]
@@ -547,9 +543,7 @@ def narrow_screens():
     find("Thêm vào phiếu", cls="Button")
     launch()
     edit_stocktake()
-    replace(field("Tìm mặt hàng"), "Oc huong")
-    hide_keyboard()
-    replace(field("Số thực tế (kg)"), "0")
+    replace(find(cls="EditText", scroll=True), "0")
     snapshot("15-stocktake-keyboard-320dp-font130")
     find("Lưu thay đổi phiếu kiểm", cls="Button")
 

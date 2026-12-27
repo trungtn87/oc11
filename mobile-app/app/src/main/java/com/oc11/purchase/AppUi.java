@@ -432,7 +432,7 @@ public final class AppUi {
         return drawable;
     }
 
-    private GradientDrawable shape(int color, int radiusDp, int borderColor, int borderDp) {
+    GradientDrawable shape(int color, int radiusDp, int borderColor, int borderDp) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(dp(radiusDp));
