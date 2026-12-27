@@ -16,7 +16,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .backup import request_backup
 from .business_time import VIETNAM
@@ -30,6 +30,7 @@ router = APIRouter(prefix="/api/reports/tax-ledger", tags=["tax-ledger"])
 BOOK_CODE = "S1a-HKD"
 LEGAL_REF = "Ban hành kèm theo Thông tư số 152/2025/TT-BTC"
 DEFAULT_THRESHOLD = 1_000_000_000
+MIN_REASON_LENGTH = 5
 TAX_CODE_RE = re.compile(r"^[0-9A-Za-z-]*$")
 
 GroupingMode = Literal["DAILY", "ORDER"]
@@ -130,6 +131,14 @@ def _order_in_snapshot(db, days: list[str]) -> bool:
     return _snapshot_overlap_count(db, first_day, last_day) > 0
 
 
+def _money(value: int) -> str:
+    return f"{value:,} đ".replace(",", ".")
+
+
+def _missing_reason(reason: str) -> bool:
+    return len(reason.strip()) < MIN_REASON_LENGTH
+
+
 def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     start_iso = start.isoformat()
     end_iso = end.isoformat()
@@ -148,6 +157,7 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     excluded_revenue = 0
     included_orders = 0
     excluded_orders = 0
+    missing_reason_count = 0
     received_diff = 0
     debt_ledger_amount = 0
 
@@ -161,6 +171,8 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
         if rec["decision"] == "EXCLUDE":
             excluded_revenue += amount
             excluded_orders += 1
+            if _missing_reason(rec["reason"]):
+                missing_reason_count += 1
             excluded_items.append(
                 {
                     "id": rec["id"],
@@ -243,8 +255,8 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     ytd_ledger = int(ytd_row["ytd_ledger"])
     ytd_excluded = int(ytd_row["ytd_excluded"])
     threshold = header["annual_threshold"]
-    ratio = (ytd_ledger / threshold) if threshold > 0 else 0.0
-    if ytd_ledger >= threshold:
+    ratio = ytd_pos / threshold
+    if ytd_pos >= threshold:
         threshold_status = "EXCEEDED"
     elif ratio >= 0.8:
         threshold_status = "WARNING"
@@ -259,17 +271,20 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "Chưa điền đủ thông tin đầu sổ (MST, địa điểm kinh doanh, người đại diện). "
             "Cập nhật tại tab Cài đặt & Lịch sử chốt trước khi in."
         )
-    if threshold_status == "EXCEEDED":
+    if threshold_status != "SAFE":
+        level = "đã đạt hoặc vượt ngưỡng" if threshold_status == "EXCEEDED" else "đang gần ngưỡng"
         warnings.append(
-            f"Doanh thu lũy kế năm {end.year} đã đạt {ytd_ledger:,.0f} đ (vượt ngưỡng "
-            f"{threshold:,.0f} đ). Tham khảo nghĩa vụ kê khai ngành ăn uống: GTGT 3%, TNCN 1,5%."
-            .replace(",", ".")
+            f"Doanh thu POS lũy kế năm {end.year} {level} {_money(threshold)} "
+            f"({ytd_pos * 1000 // threshold / 10:.1f}%). Tổng POS {_money(ytd_pos)}, vào sổ {_money(ytd_ledger)}, "
+            f"đã loại {_money(ytd_excluded)}. Hãy đối chiếu với kế toán."
         )
-    elif threshold_status == "WARNING":
+    if missing_reason_count:
+        hint = "Bổ sung tại Chọn lọc đơn → Thiếu lý do."
+        if not header["show_order_selection"]:
+            hint = "Bật Chọn lọc đơn trong Cài đặt & Lịch sử chốt để bổ sung lý do."
         warnings.append(
-            f"Doanh thu lũy kế năm {end.year} đã đạt {ratio * 100:.1f}% ngưỡng "
-            f"{threshold:,.0f} đ. Cần theo dõi sát trước khi vượt ngưỡng."
-            .replace(",", ".")
+            f"Có {missing_reason_count} đơn đã loại trong kỳ thiếu lý do hoặc có lý do dưới "
+            f"{MIN_REASON_LENGTH} ký tự. {hint}"
         )
     if received_diff != 0:
         warnings.append(
@@ -295,6 +310,7 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "excluded_revenue": excluded_revenue,
             "included_orders": included_orders,
             "excluded_orders": excluded_orders,
+            "missing_reason_count": missing_reason_count,
             "total_orders": included_orders + excluded_orders,
             "received_difference": received_diff,
             "debt_ledger_amount": debt_ledger_amount,
@@ -306,7 +322,7 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "ledger_revenue": ytd_ledger,
             "excluded_revenue": ytd_excluded,
             "annual_threshold": threshold,
-            "ratio": round(ratio, 4),
+            "ratio": ratio,
             "status": threshold_status,
         },
         "rows": ledger_rows,
@@ -330,11 +346,16 @@ class OrderDecisionInput(BaseModel):
     decision: DecisionValue
     reason: str = Field(default="", max_length=300)
 
+    @model_validator(mode="after")
+    def validate_reason(self):
+        self.reason = self.reason.strip()
+        if self.decision == "EXCLUDE" and _missing_reason(self.reason):
+            raise ValueError(f"Lý do loại đơn phải có ít nhất {MIN_REASON_LENGTH} ký tự.")
+        return self
 
-class BulkDecisionInput(BaseModel):
+
+class BulkDecisionInput(OrderDecisionInput):
     order_ids: list[int] = Field(min_length=1, max_length=500)
-    decision: DecisionValue
-    reason: str = Field(default="", max_length=300)
 
 
 class SnapshotCreateInput(BaseModel):
@@ -387,7 +408,7 @@ def get_summary(
 def list_orders(
     start: date,
     end: date,
-    filter: Literal["all", "included", "excluded"] = "all",
+    filter: Literal["all", "included", "excluded", "missing_reason"] = "all",
     search: str = Query("", max_length=150),
     skip: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=500),
@@ -397,7 +418,7 @@ def list_orders(
     with connect() as db:
         db.execute("BEGIN")
         db.create_function("fold", 1, normalize_stock_search, deterministic=True)
-
+        db.create_function("missing_reason", 1, _missing_reason, deterministic=True)
         search_clause = ""
         if search.strip():
             args["search"] = normalize_stock_search(search)
@@ -412,22 +433,21 @@ def list_orders(
                 "), :search) > 0"
             )
 
+        filters = {
+            "all": "1",
+            "included": "decision = 'INCLUDE'",
+            "excluded": "decision = 'EXCLUDE'",
+            "missing_reason": "decision = 'EXCLUDE' AND missing_reason(reason)",
+        }
+        count_columns = ", ".join(
+            f"COUNT(*) FILTER (WHERE {condition}) AS total_{key}"
+            for key, condition in filters.items()
+        )
         counts_row = db.execute(
-            f"""
-            SELECT
-                COUNT(*) AS total_all,
-                COUNT(*) FILTER (WHERE decision = 'INCLUDE') AS total_included,
-                COUNT(*) FILTER (WHERE decision = 'EXCLUDE') AS total_excluded
-            FROM ({ORDERS_BASE_SQL}){search_clause}
-            """,
-            args,
+            f"SELECT {count_columns} FROM ({ORDERS_BASE_SQL}){search_clause}", args
         ).fetchone()
-
-        decision_clause = ""
-        if filter == "included":
-            decision_clause = (" AND " if search_clause else " WHERE ") + "decision = 'INCLUDE'"
-        elif filter == "excluded":
-            decision_clause = (" AND " if search_clause else " WHERE ") + "decision = 'EXCLUDE'"
+        counts = {key: counts_row[f"total_{key}"] for key in filters}
+        decision_clause = (" AND " if search_clause else " WHERE ") + filters[filter]
 
         page_args = {**args, "limit": limit, "skip": skip}
         items = [
@@ -441,45 +461,46 @@ def list_orders(
                 page_args,
             )
         ]
-        filtered_total = (
-            int(counts_row["total_all"])
-            if filter == "all"
-            else int(counts_row["total_included"])
-            if filter == "included"
-            else int(counts_row["total_excluded"])
-        )
         overlap = _snapshot_overlap_count(db, start.isoformat(), end.isoformat()) > 0
         return {
             "items": items,
-            "total": filtered_total,
-            "counts": {
-                "all": int(counts_row["total_all"]),
-                "included": int(counts_row["total_included"]),
-                "excluded": int(counts_row["total_excluded"]),
-            },
+            "total": counts[filter],
+            "counts": counts,
             "snapshot_overlap": overlap,
         }
 
 
 def _apply_decision(db, order_id: int, decision: DecisionValue, reason: str) -> None:
-    cleaned_reason = reason.strip()
-    if decision == "INCLUDE" and not cleaned_reason:
-        db.execute(
-            "DELETE FROM ledger_order_decisions WHERE sales_order_id = ?",
-            (order_id,),
-        )
-    else:
-        db.execute(
-            """
-            INSERT INTO ledger_order_decisions (sales_order_id, decision, reason, updated_at)
-            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(sales_order_id) DO UPDATE SET
-                decision = excluded.decision,
-                reason = excluded.reason,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (order_id, decision, cleaned_reason),
-        )
+    previous = db.execute(
+        "SELECT decision, reason FROM ledger_order_decisions WHERE sales_order_id = ?", (order_id,)
+    ).fetchone()
+    old_decision, old_reason = tuple(previous) if previous else ("INCLUDE", "")
+    if (old_decision, old_reason) == (decision, reason):
+        return
+    db.execute("""
+        INSERT INTO ledger_order_decisions (sales_order_id, decision, reason)
+        VALUES (?, ?, ?)
+        ON CONFLICT(sales_order_id) DO UPDATE SET
+            decision = excluded.decision, reason = excluded.reason, updated_at = CURRENT_TIMESTAMP
+    """, (order_id, decision, reason))
+    db.execute("""
+        INSERT INTO ledger_order_decision_history
+            (sales_order_id, old_decision, new_decision, reason)
+        VALUES (?, ?, ?, ?)
+    """, (order_id, old_decision, decision, reason))
+
+
+@router.get("/orders/{order_id}/history")
+def order_decision_history(order_id: int) -> list[dict]:
+    with connect() as db:
+        db.execute("BEGIN")
+        if not db.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone():
+            raise HTTPException(404, "Không tìm thấy đơn bán hàng.")
+        rows = db.execute("""
+            SELECT id, sales_order_id, old_decision, new_decision, reason, changed_at
+            FROM ledger_order_decision_history WHERE sales_order_id = ? ORDER BY id DESC
+        """, (order_id,))
+        return [dict(row) for row in rows]
 
 
 @router.put("/orders/{order_id}")
@@ -497,10 +518,11 @@ def update_order_decision(order_id: int, payload: OrderDecisionInput) -> dict:
         _apply_decision(db, order_id, payload.decision, payload.reason)
         warning = _order_in_snapshot(db, [row["day"]])
         db.commit()
+    request_backup(reason="tax-ledger-decision")
     return {
         "order_id": order_id,
         "decision": payload.decision,
-        "reason": payload.reason.strip(),
+        "reason": payload.reason,
         "snapshot_warning": warning,
     }
 
@@ -526,10 +548,11 @@ def bulk_update_order_decisions(payload: BulkDecisionInput) -> dict:
             _apply_decision(db, order_id, payload.decision, payload.reason)
         warning = _order_in_snapshot(db, [r["day"] for r in found])
         db.commit()
+    request_backup(reason="tax-ledger-decision")
     return {
         "updated": len(unique_ids),
         "decision": payload.decision,
-        "reason": payload.reason.strip(),
+        "reason": payload.reason,
         "snapshot_warning": warning,
     }
 
@@ -676,9 +699,13 @@ def export_csv(
                     "Lý do loại trừ",
                 ]
             )
+            excluded_count = excluded_total = 0
             for rec in records:
                 amount = int(rec["pos_amount"])
                 included = rec["decision"] == "INCLUDE"
+                if not included:
+                    excluded_count += 1
+                    excluded_total += amount
                 writer.writerow(
                     [
                         _csv_cell(rec["order_code"]),
@@ -694,6 +721,8 @@ def export_csv(
                         _csv_cell(rec["reason"]),
                     ]
                 )
+            writer.writerow(["Tổng loại trừ", "", "", "", "", "", "", "", excluded_total,
+                             "Số đơn đã loại", excluded_count])
             filename = f"Doi-chieu-S1a-HKD_{start.isoformat()}_{end.isoformat()}.csv"
 
     content = ("\ufeff" + buffer.getvalue()).encode("utf-8")

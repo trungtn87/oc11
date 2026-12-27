@@ -1,5 +1,8 @@
 import csv
 import io
+import sqlite3
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -65,6 +68,7 @@ def test_local_only_blocks_untrusted_client(cashier_client):
     untrusted = cashier_client(app, client=("192.168.1.42", 50000))
     resp = untrusted.get(f"{BASE}/settings")
     assert resp.status_code == 403
+    assert untrusted.get(f"{BASE}/orders/1/history").status_code == 403
 
 
 def test_settings_roundtrip_and_validation():
@@ -186,10 +190,10 @@ def test_rejects_open_and_void_orders_and_supports_bulk():
     client = local_client()
 
     # VOID (4) and OPEN (5) must return 409.
-    assert client.put(f"{BASE}/orders/4", json={"decision": "EXCLUDE", "reason": "x"}).status_code == 409
-    assert client.put(f"{BASE}/orders/5", json={"decision": "EXCLUDE", "reason": "x"}).status_code == 409
+    assert client.put(f"{BASE}/orders/4", json={"decision": "EXCLUDE", "reason": "Kiểm tra"}).status_code == 409
+    assert client.put(f"{BASE}/orders/5", json={"decision": "EXCLUDE", "reason": "Kiểm tra"}).status_code == 409
     assert (
-        client.post(f"{BASE}/orders/bulk", json={"order_ids": [1, 5], "decision": "EXCLUDE"}).status_code == 409
+        client.post(f"{BASE}/orders/bulk", json={"order_ids": [1, 5], "decision": "EXCLUDE", "reason": "Kiểm tra"}).status_code == 409
     )
 
     # Atomic bulk exclude on BH01 & BH02.
@@ -204,14 +208,20 @@ def test_rejects_open_and_void_orders_and_supports_bulk():
         f"{BASE}/orders",
         params={"start": "2026-03-01", "end": "2026-03-31", "filter": "excluded"},
     ).json()
-    assert listed["counts"] == {"all": 3, "included": 1, "excluded": 2}
+    assert listed["counts"] == {"all": 3, "included": 1, "excluded": 2, "missing_reason": 0}
     assert {o["order_code"] for o in listed["items"]} == {"BH01", "BH02"}
 
     # Restore BH01 back to INCLUDE with empty reason.
     client.put(f"{BASE}/orders/1", json={"decision": "INCLUDE", "reason": ""})
     with connect() as db:
         row = db.execute("SELECT * FROM ledger_order_decisions WHERE sales_order_id = 1").fetchone()
-        assert row is None
+        assert row["decision"] == "INCLUDE" and row["reason"] == ""
+    history = client.get(f"{BASE}/orders/1/history").json()
+    assert [(h["old_decision"], h["new_decision"], h["reason"]) for h in history] == [
+        ("EXCLUDE", "INCLUDE", ""), ("INCLUDE", "EXCLUDE", "Nhóm bán kèm")
+    ]
+    assert all(h["changed_at"] and h["sales_order_id"] == 1 for h in history)
+    assert len(client.get(f"{BASE}/orders/2/history").json()) == 1
 
 
 def test_ytd_threshold_warning_and_exceeded():
@@ -305,3 +315,137 @@ def test_partial_debt_keeps_revenue_and_reduces_outstanding_amount():
     assert totals["ledger_revenue"] == 1_000_000
     assert totals["debt_ledger_amount"] == 400_000
     assert totals["received_difference"] == -10_000
+
+
+MARCH = {"start": "2026-03-01", "end": "2026-03-31"}
+
+
+@pytest.mark.parametrize("reason", [None, "", "      ", "  bốn!  ", "x" * 301])
+def test_single_and_bulk_exclusions_require_a_reason(reason):
+    seed_orders()
+    client = local_client()
+    payload = {"decision": "EXCLUDE"}
+    if reason is not None:
+        payload["reason"] = reason
+    assert client.put(f"{BASE}/orders/1", json=payload).status_code == 422
+    assert client.post(f"{BASE}/orders/bulk", json={**payload, "order_ids": [1, 2]}).status_code == 422
+    with connect() as db:
+        assert not db.execute("SELECT * FROM ledger_order_decisions").fetchall()
+        assert not db.execute("SELECT * FROM ledger_order_decision_history").fetchall()
+
+
+def test_history_keeps_reason_edits_and_rejects_rewrites():
+    seed_orders()
+    client = local_client()
+    assert client.get(f"{BASE}/orders/999/history").status_code == 404
+    url = f"{BASE}/orders/1"
+    assert client.get(url + "/history").json() == []
+    for reason in ["  Đủ năm  ", "Ghi rõ hơn", "Ghi rõ hơn"]:
+        assert client.put(url, json={"decision": "EXCLUDE", "reason": reason}).status_code == 200
+    assert client.post(f"{BASE}/orders/bulk", json={"order_ids": [1, 1], "decision": "INCLUDE"}).json()["updated"] == 1
+    history = client.get(url + "/history").json()
+    assert [row["reason"] for row in history] == ["", "Ghi rõ hơn", "Đủ năm"]
+    assert history[1]["old_decision"] == history[1]["new_decision"] == "EXCLUDE"
+    for sql in ("DELETE FROM ledger_order_decision_history",
+                "UPDATE ledger_order_decision_history SET reason='changed'"):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"), connect() as db:
+            db.execute(sql)
+
+
+def test_history_failure_rolls_back_whole_batch():
+    seed_orders()
+    with connect() as db:
+        db.execute("""CREATE TRIGGER fail_history BEFORE INSERT ON ledger_order_decision_history
+                      WHEN NEW.sales_order_id = 2 BEGIN SELECT RAISE(ABORT, 'test failure'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="test failure"):
+        local_client().post(f"{BASE}/orders/bulk", json={
+            "order_ids": [1, 2], "decision": "EXCLUDE", "reason": "Đối chiếu",
+        })
+    with connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM ledger_order_decisions").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM ledger_order_decision_history").fetchone()[0] == 0
+
+
+def test_threshold_uses_ytd_pos_even_with_hidden_selection_and_csv():
+    seed_orders()
+    client = local_client()
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET total_amount=CASE id WHEN 1 THEN 300000000 WHEN 2 THEN 200000000 "
+                   "WHEN 3 THEN 500000000 WHEN 6 THEN 100000000 END WHERE status='PAID'")
+    assert client.put(f"{BASE}/orders/2", json={"decision": "EXCLUDE", "reason": "Đã đối chiếu"}).is_success
+    assert client.put(f"{BASE}/settings", json={"business_name": "OC11", "show_order_selection": False}).is_success
+    summary = client.get(f"{BASE}/summary", params=MARCH).json()
+    assert not summary["header"]["show_order_selection"]
+    assert summary["totals"]["excluded_orders"] == 1
+    assert summary["totals"]["excluded_revenue"] == 200_000_000
+    assert summary["totals"]["ledger_revenue"] == 800_000_000
+    assert summary["ytd"] == {
+        "year": 2026, "through": MARCH["end"], "pos_revenue": 1_100_000_000,
+        "ledger_revenue": 900_000_000, "excluded_revenue": 200_000_000,
+        "annual_threshold": 1_000_000_000, "ratio": 1.1, "status": "EXCEEDED",
+    }
+    warning = next(w for w in summary["warnings"] if "vượt ngưỡng" in w)
+    assert all(value in warning for value in ["1.100.000.000", "900.000.000", "200.000.000"])
+    data = client.get(f"{BASE}/export.csv", params={**MARCH, "kind": "reconciliation"})
+    footer = list(csv.reader(io.StringIO(data.content.decode("utf-8-sig"))))[-1]
+    assert footer[0] == "Tổng loại trừ" and footer[8:] == ["200000000", "Số đơn đã loại", "1"]
+    snap_id = client.post(f"{BASE}/snapshots", json=MARCH).json()["id"]
+    snap = client.get(f"{BASE}/snapshots/{snap_id}").json()
+    assert snap["excluded_orders"] == 1 and snap["excluded_revenue"] == 200_000_000
+    assert snap["rows_snapshot"]["ytd"] == summary["ytd"]
+    assert client.put(f"{BASE}/settings", json={"business_name": "OC11", "annual_threshold": 1_300_000_000}).is_success
+    near = client.get(f"{BASE}/summary", params=MARCH).json()
+    assert near["ytd"]["status"] == "WARNING"
+    assert any(all(v in w for v in ["1.100.000.000", "900.000.000", "200.000.000"]) for w in near["warnings"])
+
+
+def test_legacy_decisions_and_closed_book_survive_repeated_upgrade_and_correction():
+    seed_orders()
+    client = local_client()
+    with connect() as db:
+        db.execute("DROP TABLE ledger_order_decision_history")
+        db.execute("PRAGMA user_version=8")
+        db.executemany("""INSERT INTO ledger_order_decisions(sales_order_id,decision,reason,updated_at)
+                          VALUES (?,'EXCLUDE',?,'2026-03-03 00:00:00')""",
+                       [(1, ""), (2, "  abc "), (3, "Hồ sơ cũ"), (6, "")])
+        db.execute("""INSERT INTO tax_ledger_snapshots(book_code,period_start,period_end,grouping_mode,
+                      recorded_at,pos_revenue,excluded_revenue,ledger_revenue,included_orders,excluded_orders,
+                      header_info,rows_snapshot) VALUES ('S1a-HKD','2026-03-01','2026-03-31','DAILY',
+                      '2026-03-31T23:00',1000000,1000000,0,0,3,'{}','{"rows":[],"ytd":{"status":"SAFE"}}')""")
+        before = tuple(db.execute("SELECT * FROM tax_ledger_snapshots").fetchone())
+    init_db()
+    init_db()
+    summary = client.get(f"{BASE}/summary", params=MARCH).json()
+    assert summary["totals"]["excluded_orders"] == 3
+    assert summary["totals"]["missing_reason_count"] == 2
+    assert any("2 đơn" in w and "thiếu lý do" in w for w in summary["warnings"])
+    params = {**MARCH, "filter": "missing_reason"}
+    orders = client.get(f"{BASE}/orders", params=params).json()
+    assert orders["total"] == orders["counts"]["missing_reason"] == 2
+    assert [order["id"] for order in orders["items"]] == [2, 1]
+    assert client.get(f"{BASE}/orders", params={**params, "search": "tra sua"}).json()["total"] == 1
+    assert client.put(f"{BASE}/orders/2", json={"decision": "EXCLUDE", "reason": "Đã bổ sung"}).is_success
+    assert client.get(f"{BASE}/orders", params=params).json()["total"] == 1
+    edited, old = client.get(f"{BASE}/orders/2/history").json()
+    assert (old["old_decision"], old["reason"], old["changed_at"]) == (None, "  abc ", "2026-03-03 00:00:00")
+    assert edited["old_decision"] == "EXCLUDE"
+    with connect() as db:
+        assert tuple(db.execute("SELECT * FROM tax_ledger_snapshots").fetchone()) == before
+
+
+@pytest.mark.parametrize("pos, expected", [
+    (799_999_999, "SAFE"),
+    (800_000_000, "WARNING"),
+    (999_999_999, "WARNING"),
+    (1_000_000_000, "EXCEEDED"),
+])
+def test_threshold_boundaries_use_unrounded_pos(pos, expected):
+    seed_orders()
+    client = local_client()
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET total_amount=? WHERE id=6", (pos - 1_000_000,))
+    assert client.put(f"{BASE}/orders/6", json={"decision": "EXCLUDE", "reason": "Đã đối chiếu"}).is_success
+    ytd = client.get(f"{BASE}/summary", params=MARCH).json()["ytd"]
+    assert ytd["pos_revenue"] == pos and ytd["ledger_revenue"] == 1_000_000
+    assert ytd["ratio"] == pos / 1_000_000_000
+    assert ytd["status"] == expected

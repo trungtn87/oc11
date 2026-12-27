@@ -60,15 +60,25 @@ Trong **Lợi nhuận → Loại chi vận hành**, kiểm tra các loại chi �
 
 ## Sổ kế toán đầu ra (S1a-HKD)
 
-Vào **Báo cáo → Sổ S1a-HKD** để lập **Sổ doanh thu bán hàng hóa, dịch vụ (Mẫu số S1a-HKD)** theo Thông tư **152/2025/TT-BTC**, phù hợp với hộ kinh doanh dưới ngưỡng 1 tỷ đồng/năm.
+Vào **Báo cáo → Sổ S1a-HKD** để lập Sổ doanh thu bán hàng hóa, dịch vụ (Mẫu số S1a-HKD). Sổ dùng ngày lịch của đơn và tính theo giá trị đơn đã chốt bán (`PAID`), kể cả phần còn nợ. Thao tác chọn lọc chỉ ảnh hưởng đến sổ S1a-HKD. Dữ liệu bán hàng, tồn kho, sổ quỹ, chốt ngày và báo cáo doanh thu nội bộ giữ nguyên.
 
-- Chỉ đọc các đơn `PAID` từ POS; **không sửa** `sales_orders`, không làm lệch **Chốt ngày**, **Sổ quỹ**, **Tồn kho** hay báo cáo doanh thu nội bộ.
-- Tab **Chọn lọc đơn**: Mặc định mọi đơn `PAID` vào sổ (`INCLUDE`). Dùng ô tìm kiếm (hỗ trợ tìm không dấu theo mã đơn, khách hàng, ghi chú hoặc **tên món bán kèm**) để lọc và bật/tắt hoặc chọn nhiều đơn bấm **Loại khỏi sổ** kèm lý do.
-- Tab **Sổ S1a-HKD**: Hỗ trợ **Gộp theo ngày** hoặc **Chi tiết theo đơn**, nhấn vào một ngày để chuyển nhanh sang danh sách đơn ngày đó. Nút **In S1a-HKD** in sạch khổ A4 dọc; **Xuất CSV** có cả bản S1a-HKD (`A, B, 1`) và bảng đối chiếu từng đơn.
-- Tab **Cài đặt & Lịch sử chốt**: Nhập tên hộ kinh doanh, mã số thuế, địa điểm kinh doanh, người đại diện, ngưỡng doanh thu năm theo dõi (mặc định 1.000.000.000 đ) và bật/tắt hiển thị phần **Chọn lọc đơn**. Bấm **Chốt sổ** để lưu bản chụp cố định phục vụ lưu trữ tối thiểu 5 năm.
+### Ngưỡng doanh thu
+
+Trong **Cài đặt & Lịch sử chốt**, đặt ngưỡng theo dõi năm (mặc định 1.000.000.000 đ). OC11 so sánh ngưỡng với **tổng doanh thu POS từ ngày 01/01 đến ngày cuối kỳ đang xem**, gồm cả đơn đã loại. Từ 80% đến dưới 100% ứng dụng cảnh báo sắp đạt ngưỡng. Từ 100% trở lên ứng dụng báo đã đạt hoặc vượt ngưỡng. Cảnh báo ghi cả ba số lũy kế gồm tổng POS, số vào sổ và số đã loại.
+
+Ví dụ với ngưỡng 1 tỷ đồng, doanh thu POS 1,1 tỷ đồng và 200 triệu đồng đã loại, sổ ghi 900 triệu đồng. Tỷ lệ theo dõi là 110% và trạng thái là `EXCEEDED`. Chủ quán cần xác nhận ngưỡng và từng trường hợp loại đơn với kế toán. Ứng dụng không tự quyết định nghĩa vụ thuế hay đơn nào được phép loại.
+
+### Chọn lọc và đối chiếu
+
+- Mặc định mọi đơn đã chốt bán đều vào sổ. Trong **Chọn lọc đơn**, tìm theo mã đơn, khách, ghi chú hoặc tên món. Tắt công tắc của một đơn hoặc chọn nhiều đơn rồi bấm **Loại khỏi sổ**. Nhập lý do từ 5 đến 300 ký tự. Khoảng trắng đầu và cuối không tính vào độ dài tối thiểu.
+- **Thiếu lý do** lọc các đơn đã loại có lý do trống hoặc ngắn hơn 5 ký tự. Sửa lý do ngay tại dòng đơn rồi bấm dấu tích. Quyết định cũ vẫn có hiệu lực khi chưa bổ sung.
+- **Lịch sử** trên mỗi dòng hiển thị thay đổi mới nhất trước, gồm thời điểm, quyết định và lý do. Khi đưa đơn trở lại sổ, có thể để trống ghi chú. Mỗi thay đổi được lưu cùng giao dịch với quyết định. Với dữ liệu trước nâng cấp, chỉ quyết định cuối cùng còn lưu được đánh dấu **Trước nâng cấp**. Không thể khôi phục các thay đổi đã bị xóa trước đó.
+- Tắt **Hiển thị phần Chọn lọc đơn** chỉ ẩn tab. Muốn sửa lý do hoặc xem lịch sử, bật lại trong **Cài đặt & Lịch sử chốt**. Số đơn và tổng tiền đã loại vẫn hiện trên trang, bản in, cuối CSV đối chiếu và bản chốt.
+- Trong **Sổ S1a-HKD**, chọn **Gộp theo ngày** hoặc **Chi tiết theo đơn**. Dùng **In S1a-HKD** để in A4 dọc và **Xuất CSV** để lấy sổ hoặc bảng đối chiếu từng đơn.
+- Bấm **Chốt sổ** để lưu bản cố định. **Xem / In lại** dùng số liệu tại thời điểm chốt, kể cả khi quyết định hay ngưỡng đã thay đổi sau đó. Nếu cần ghi nhận thay đổi, lập bản chốt mới.
 
 ## Kiểm thử
 
-Chạy `python -m pytest backend/tests/test_reports.py` từ thư mục dự án. Bộ kiểm thử dùng SQLite tạm, đối chiếu Dashboard, nợ khác ngày, chi gộp và chi tách, tồn lịch sử, thiếu giá vốn, lọc bảng, lưu đồng thời và lịch sử chốt. Chạy `npm run build` trong `manager-web` trước khi đóng gói.
+Chạy `python -m pytest backend/tests/test_reports.py backend/tests/test_tax_ledger.py` từ thư mục dự án. Bộ kiểm thử dùng SQLite tạm, đối chiếu Dashboard, nợ khác ngày, chi gộp và chi tách, tồn lịch sử, thiếu giá vốn, lọc bảng, lưu đồng thời và lịch sử chốt. Chạy `npm run build` trong `manager-web` trước khi đóng gói.
 
 Để kiểm tra giao diện sau khi build, cài thêm Playwright cho Python và Chromium bằng `python -m pip install playwright` rồi `python -m playwright install chromium`. Từ thư mục gốc chạy `python -m backend.scripts.check_reports_ui`. Lệnh dùng cơ sở dữ liệu tạm và cổng cục bộ riêng. Có thể đặt `OC11_TEST_CHROMIUM` trỏ tới tệp chạy Chromium có sẵn.
