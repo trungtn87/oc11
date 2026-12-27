@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { pageTitles } from "../navigation";
 import { Charts, Metrics } from "./Charts";
 import Closing from "./Closing";
+import OrderRevisions from "./OrderRevisions";
 import Details, { Pair } from "./Details";
 import {
   dateText,
@@ -289,7 +290,7 @@ function Report({
     </>
   );
 }
-export default function ReportsPage({ page, today }: { page: `report-${Kind | "closing"}`; today: string }) {
+export default function ReportsPage({ page, today }: { page: `report-${Kind | "closing" | "kitchen"}`; today: string }) {
   const [range, setRange] = useState(() => initialPeriod(today));
   const [day, setDay] = useState(today);
   const [revision, setRev] = useState(0);
@@ -349,6 +350,8 @@ export default function ReportsPage({ page, today }: { page: `report-${Kind | "c
       </div>
       {closing ? (
         <Closing key={day} day={day} revision={revision} reload={reload} />
+      ) : page === "report-kitchen" ? (
+        <OrderRevisions key={range.start + range.end} range={range} revision={revision} />
       ) : (
         <Report
           key={range.start + range.end}

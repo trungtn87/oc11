@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from .daily_close import router as close_router
 from .database import connect
 from .inventory import normalize_stock_search
+from .order_revisions import kitchen_reductions, order_history
 from .report_queries import FLOWS, LINES, VIEWS, bounds, category_choices, operating_sql, period, rows
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
@@ -31,6 +32,19 @@ def selected(value):
         return keys
     except ValueError:
         raise HTTPException(422, "Danh sách loại chi không hợp lệ.")
+
+
+@router.get("/orders/{order_id}/revisions")
+def sale_revisions(order_id: int):
+    with connect() as db:
+        return order_history(db, order_id)
+
+
+@router.get("/kitchen-reductions")
+def reduction_report(start: date, end: date):
+    validate(start, end)
+    with connect() as db:
+        return list(kitchen_reductions(db, start.isoformat(), end.isoformat()))
 
 
 @router.get("/summary")

@@ -21,6 +21,7 @@ export const pageTitles = {
   "cash-categories": "Loại thu/chi",
   "report-closing": "Chốt ngày",
   "report-revenue": "Báo cáo doanh thu",
+  "report-kitchen": "Giảm/hủy món sau gửi bếp",
   "report-stock": "Báo cáo tồn kho",
   "report-purchases": "Báo cáo nhập hàng",
   "report-cash": "Báo cáo thu chi",

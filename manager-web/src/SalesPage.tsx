@@ -16,6 +16,7 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import ReceiptImageButton from "./ReceiptImageButton";
+import OrderRevisions from "./reports/OrderRevisions";
 
 import {
   createSaleOrder,
@@ -1922,6 +1923,8 @@ export function SalesOrdersPage({
                 ))}
               </div>
             )}
+
+            <OrderRevisions orderId={selected.id} revision={selected.version} />
 
             {selected.status === "VOID" && selected.void_reason && (
               <div className="sales-void-note">

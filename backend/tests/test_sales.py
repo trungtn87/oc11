@@ -1821,3 +1821,45 @@ def test_shortfall_limit_only_applies_to_direct_payments(sale, cashier_client):
     paid = client.put(debt_url, json={**body, **payment, "settlement_target": "PAID"}).json()
     assert [p["amount"] for p in paid["payments"]] == [100_000, 200_000]
     assert client.put(endpoint, json={key: None}).json() == {key: None}
+
+
+def test_order_revisions_store_before_after_and_report_business_day(sale, monkeypatch):
+    import json
+
+    client, line, _ = sale
+    monkeypatch.setattr("backend.app.pos.print_text", lambda *_: (True, None))
+    client.put("/api/pos/settings", json={"kitchen_printer_name": "Bếp", "cashier_printer_name": "Kiểm"})
+    client.put("/api/settings/business-day", json={"business_day_cutoff": "04:00"})
+    extra = {"name": "Sốt", "amount": 5000}
+    original = {**line, "quantity": 5, "note": "Ít cay", "surcharges": [extra]}
+    order = client.post(ORDERS, json={"items": [{**line, "quantity": 6}]}).json()
+    url = f"{ORDERS}/{order['id']}"
+    assert client.put(url, json={"items": [original]}).status_code == 200
+    assert client.post("/api/pos/orders/1/send-kitchen").json()["print_status"] == "PRINTED"
+    assert client.put(url, json={"items": [line]}).status_code == 200
+    assert client.post(url + "/void", params={"reason": "Khách về"}).status_code == 200
+    with sqlite3.connect(get_db_path()) as db:
+        snapshots = [json.loads(row[0]) for row in db.execute(
+            "SELECT snapshot_json FROM sales_order_revisions ORDER BY id"
+        )]
+        assert [s["after_kitchen"] for s in snapshots] == [False, True, True]
+        assert snapshots[1]["items_before"] == [{
+            "menu_item_id": line["menu_item_id"], "menu_item_option_id": None,
+            "name": "Mực hấp", "option": None, "quantity": 5,
+            "note": "Ít cay", "unit_price": 150_000, "surcharges": [extra],
+        }]
+        assert snapshots[1]["items_after"] == snapshots[2]["items_before"]
+        assert snapshots[2]["items_after"] == []
+        db.execute("""INSERT INTO sales_order_revisions(sales_order_id,action,snapshot_json,created_at)
+                      VALUES (1,'UPDATE','{}','2026-10-05 23:00:00')""")
+    client.put("/api/settings/business-day", json={"business_day_cutoff": "00:00"})
+    history = client.get("/api/reports/orders/1/revisions").json()
+    assert len(history) == 4 and history[-1]["changes"] == []
+    assert history[1]["created_at"].startswith("2026-10-08T00:30")
+    report = "/api/reports/kitchen-reductions"
+    changes = client.get(report, params={"start": "2026-10-07", "end": "2026-10-07"}).json()
+    assert [(e["action"], e["changes"][0]["before"], e["changes"][0]["after"]) for e in changes] == [
+        ("DELETE", 1, 0), ("UPDATE", 5, 1),
+    ]
+    assert client.get(report, params={"start": "2026-10-08", "end": "2026-10-08"}).json() == []
+    assert client.get(report, params={"start": "2026-10-09", "end": "2026-10-08"}).status_code == 422

@@ -12,6 +12,14 @@ Chứng từ có sẵn khi nâng cấp giữ ngày cũ. Đổi giờ kết ngày
 
 Sổ S1a-HKD và chấm công vẫn theo ngày lịch từ 00:00. Tồn kho vẫn tính theo thời điểm phát sinh thực tế.
 
+## Giảm hoặc hủy món sau khi gửi bếp
+
+Trong **Thực đơn → Cấu hình in bếp**, tùy chọn **Tự động in phiếu giảm món sau khi gửi bếp** mặc định bật. Khi lưu đơn đang phục vụ, bếp nhận phiếu **GIẢM MÓN** cho những phần đã gửi mà khách bỏ. Phiếu kiểm đồ liệt kê cả món không cần chế biến. Hủy cả đơn vẫn dùng phiếu hủy toàn bộ.
+
+Nếu máy in lỗi, kiểm tra giấy và kết nối rồi lưu đơn hoặc bấm **Gửi bếp** để thử lại. Máy đã in thành công không in lại cùng phiếu. Sau khi báo giảm từ 5 phần xuống 1 phần, nếu khách gọi lên 3 phần thì lần gửi tiếp theo chỉ in thêm 2 phần.
+
+Mở **Bán hàng → Đơn bán hàng**, bấm mã đơn để xem **Lịch sử sửa đơn**. Vào **Báo cáo → Giảm/hủy món** để lọc theo ngày kinh doanh lúc sửa hoặc hủy. Báo cáo cộng số lượng theo món và kiểu chế biến, kể cả khi tắt in phiếu giảm. Lịch sử trước khi nâng cấp chưa có chi tiết món nên không được tính vào báo cáo này.
+
 ## Thu nợ và đối chiếu thực thu
 
 Vào **Bán hàng → Đơn bán hàng**, lọc **Ghi nợ** và chọn **Thu nợ**. Hộp thoại điền sẵn số còn nợ. Nếu khách chỉ trả một phần, nhập số tiền lần này và chọn quỹ nhận tiền. Ví dụ, đơn 300.000 đ thu lần đầu 100.000 đ thì lần sau mặc định thu 200.000 đ. Mỗi lần thu có một phiếu riêng trong chi tiết đơn. Hủy hoặc mở lại đơn sẽ đảo tất cả phiếu thu còn hiệu lực tại từng quỹ.

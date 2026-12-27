@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -14,9 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .backup import backup_database
 from .bank_catalog import bank_name_for_bin
+from .business_time import vietnam_now
 from .database import connect
 from .payment_qr import build_vietqr_payload, payment_qr_print_lines
-from .pos_printing import item_identity, thermal_text, unsent_items
+from .pos_printing import item_identity, reduced_items, reduction_slip, thermal_text, unsent_items
 from .pos_templates import (
     PrintTemplate, TemplateKind, TemplatePreviewInput, default_template,
     get_templates, put_template, render_kitchen_template, render_money_template,
@@ -151,6 +153,7 @@ class PosSettingsInput(BaseModel):
     send_kitchen_targets: PrinterTarget = "BOTH"
     # Older clients may omit this field; keep the existing saved selection.
     print_receipt_targets: PrinterTarget | None = None
+    print_reduce_ticket: bool | None = None
 
 
 class PosSettingsOutput(BaseModel):
@@ -158,6 +161,7 @@ class PosSettingsOutput(BaseModel):
     cashier_printer_name: str
     send_kitchen_targets: PrinterTarget
     print_receipt_targets: PrinterTarget
+    print_reduce_ticket: bool = True
 
 
 class PrintDestinationResult(BaseModel):
@@ -631,6 +635,7 @@ def pos_settings_output(settings: dict) -> PosSettingsOutput:
         cashier_printer_name=str(settings.get("cashier_printer_name") or ""),
         send_kitchen_targets="BOTH",
         print_receipt_targets=target,
+        print_reduce_ticket=settings.get("print_reduce_ticket", True),
     )
 
 
@@ -642,8 +647,11 @@ def get_pos_settings() -> PosSettingsOutput:
 @router.put("/settings", response_model=PosSettingsOutput, dependencies=[Depends(local_only)])
 def update_pos_settings(payload: PosSettingsInput) -> PosSettingsOutput:
     def apply(settings: dict) -> None:
-        settings["kitchen_printer_name"] = (payload.kitchen_printer_name or "").strip()
-        settings["cashier_printer_name"] = (payload.cashier_printer_name or "").strip()
+        for key in ("kitchen_printer_name", "cashier_printer_name"):
+            if key in payload.model_fields_set:
+                settings[key] = (getattr(payload, key) or "").strip()
+        if payload.print_reduce_ticket is not None:
+            settings["print_reduce_ticket"] = payload.print_reduce_ticket
         settings["send_kitchen_targets"] = "BOTH"
         if payload.print_receipt_targets is not None:
             settings["print_receipt_targets"] = payload.print_receipt_targets
@@ -972,15 +980,16 @@ def printed_kitchen_snapshots(
 ) -> list[dict]:
     rows = connection.execute(
         """
-        SELECT payload_json FROM kitchen_tickets
+        SELECT payload_json, ticket_type FROM kitchen_tickets
         WHERE sales_order_id = ?
           AND (? IS NULL OR id < ?)
-          AND (kitchen_print_ok = 1
-               OR (kitchen_print_ok IS NULL AND print_status = 'PRINTED'))
+          AND ((ticket_type='SEND' AND (kitchen_print_ok = 1
+               OR (kitchen_print_ok IS NULL AND print_status = 'PRINTED')))
+               OR (ticket_type='REDUCE' AND print_status='PRINTED'))
         ORDER BY id
         """, (order_id, before_id, before_id),
     ).fetchall()
-    return [json.loads(row["payload_json"]) for row in rows]
+    return [{**json.loads(row["payload_json"]), "ticket_type": row["ticket_type"]} for row in rows]
 
 
 def kitchen_payload(order, items: list[dict]) -> dict:
@@ -1229,7 +1238,7 @@ def pending_kitchen_ticket(connection, order_id: int):
     return connection.execute(
         """
         SELECT * FROM kitchen_tickets
-        WHERE sales_order_id = ? AND print_status = 'FAILED'
+        WHERE sales_order_id = ? AND ticket_type = 'SEND' AND print_status = 'FAILED'
           AND kitchen_print_ok IS NOT NULL
           AND check_print_ok IS NOT NULL
           AND (kitchen_print_ok = 1 OR check_print_ok = 1)
@@ -1238,10 +1247,22 @@ def pending_kitchen_ticket(connection, order_id: int):
     ).fetchone()
 
 
+def pending_reduction(connection, order_id: int):
+    # A partial dispatch must finish on the missing destination only. If
+    # neither succeeded, recompute the delta against the latest order instead.
+    return connection.execute(
+        """SELECT * FROM kitchen_tickets
+           WHERE sales_order_id=? AND ticket_type='REDUCE' AND print_status='FAILED'
+             AND (kitchen_print_ok=1 OR check_print_ok=1)
+           ORDER BY id LIMIT 1""", (order_id,),
+    ).fetchone()
+
+
 @router.get("/orders/{order_id}/kitchen-status", response_model=KitchenStatusOutput)
 def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
     """Read-only summary matching the same snapshots used by Gửi bếp."""
     with closing(connect()) as connection:
+        connection.execute("BEGIN")
         order = select_order(connection, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
@@ -1252,7 +1273,8 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
             )
 
         sent: dict[str, KitchenSentQuantity] = {}
-        for snapshot in printed_kitchen_snapshots(connection, order_id):
+        prior = printed_kitchen_snapshots(connection, order_id)
+        for snapshot in prior:
             for item in snapshot.get("items", []):
                 key = item_identity(item)
                 if key not in sent:
@@ -1264,10 +1286,14 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
                     )
                 sent[key].quantity += float(item["quantity"])
 
-        retry = pending_kitchen_ticket(connection, order_id)
+        retry = pending_kitchen_ticket(connection, order_id) is not None
+        if prior and not retry and load_settings().get("print_reduce_ticket", True):
+            retry = pending_reduction(connection, order_id) is not None or bool(
+                reduced_items(current_kitchen_items(connection, order_id), prior)
+            )
         return KitchenStatusOutput(
-            sent_items=list(sent.values()),
-            retry_pending=retry is not None,
+            sent_items=[item for item in sent.values() if round(item.quantity, 6) > 0],
+            retry_pending=retry,
         )
 
 
@@ -1275,167 +1301,226 @@ def get_order_kitchen_status(order_id: int) -> KitchenStatusOutput:
 def send_order_to_kitchen(
     order_id: int, payload: KitchenSendInput | None = None,
 ) -> KitchenSendOutput:
-    settings = pos_settings_output(load_settings())
-    temporary_note = payload.temporary_note if payload else ""
-
     with kitchen_lock_for(order_id):
+        result = process_kitchen_tickets(order_id, payload, reductions_only=False)
+    if result.ticket_id is not None:
+        backup_database(reason="kitchen-ticket")
+    return result
+
+
+def print_order_reductions(order_id: int) -> None:
+    """Run after the sale commits. A printer failure must never fail the save."""
+    try:
+        with kitchen_lock_for(order_id):
+            result = process_kitchen_tickets(order_id, None, reductions_only=True)
+        if result and result.ticket_id is not None:
+            backup_database(reason="kitchen-reduction")
+    except Exception:
+        logging.getLogger(__name__).exception("Could not print reductions for order %s", order_id)
+
+
+def process_kitchen_tickets(order_id: int, payload: KitchenSendInput | None, *, reductions_only: bool):
+    """Caller owns the order lock. Never keep a SQLite transaction across printer I/O."""
+    settings = pos_settings_output(load_settings())
+    if reductions_only and not settings.print_reduce_ticket:
+        return None
+    last = None
+    checker_blocked = False
+    while True:
         with closing(connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             order = select_order(connection, order_id)
+            if reductions_only and (order is None or order["status"] != "OPEN"):
+                return last
             if order is None:
                 raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
             if order["status"] != "OPEN":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Chỉ gửi bếp với Order đang phục vụ.",
-                )
-
+                raise HTTPException(409, "Chỉ gửi bếp với Order đang phục vụ.")
             check_order_version(order, payload.expected_version if payload else None)
-            # Retry only a partially printed batch. If neither printer succeeded,
-            # make a fresh snapshot from the current order instead, so an edit
-            # cannot accidentally send a stale failed ticket to the kitchen.
-            retry = pending_kitchen_ticket(connection, order_id)
-            # On a cashier-only retry, the kitchen may have already printed
-            # this ticket. Exclude it so both slips keep the original number.
-            prior = printed_kitchen_snapshots(
-                connection, order_id, before_id=retry["id"] if retry is not None else None,
-            )
+
+            prior = printed_kitchen_snapshots(connection, order_id)
+            current = current_kitchen_items(connection, order_id)
+            reductions = reduced_items(current, prior) if settings.print_reduce_ticket else []
+            retry = pending_reduction(connection, order_id) if settings.print_reduce_ticket else None
+            # Finish an earlier SEND before its reduction. A broken checker
+            # must not prevent the kitchen from receiving a stop instruction.
+            pending_send = pending_kitchen_ticket(connection, order_id)
+            if pending_send and not checker_blocked and (
+                not reductions_only or (pending_send["kitchen_print_ok"] and reductions)
+            ):
+                retry = pending_send
             if retry is not None:
-                ticket_id = int(retry["id"])
-                sent_at = retry["sent_at"]
-                ticket_items = json.loads(retry["payload_json"])["items"]
-                kitchen_ok = bool(retry["kitchen_print_ok"])
-                check_ok = bool(retry["check_print_ok"])
+                ticket = retry
+                prior = printed_kitchen_snapshots(connection, order_id, before_id=ticket["id"])
             else:
-                current = current_kitchen_items(connection, order_id)
-                ticket_items = unsent_items(current, prior)
+                if reductions:
+                    ticket_type = "REDUCE"
+                    ticket_items = [{**item, "quantity": -item["quantity"]} for item in reductions]
+                elif reductions_only or checker_blocked:
+                    return last
+                else:
+                    ticket_type = "SEND"
+                    ticket_items = unsent_items(current, prior)
                 if not ticket_items:
-                    return KitchenSendOutput(
+                    return last or KitchenSendOutput(
                         ticket_id=None, order_id=order_id,
                         order_code=order["order_code"], sent_at=None,
                         printer_name=None, print_status="NO_NEW_ITEMS",
                         error_message=None, printer_results=[],
                     )
-                sent_at = datetime.now().isoformat(timespec="microseconds")
+                sent_at = vietnam_now()
                 snapshot = kitchen_payload(order, ticket_items)
                 cursor = connection.execute(
                     """
                     INSERT INTO kitchen_tickets (
                         sales_order_id, sent_at, printer_name,
                         print_status, error_message, payload_json,
-                        kitchen_print_ok, check_print_ok
-                    ) VALUES (?, ?, NULL, 'FAILED', NULL, ?, 0, 0)
+                        kitchen_print_ok, check_print_ok, ticket_type
+                    ) VALUES (?, ?, NULL, 'FAILED', NULL, ?, 0, 0, ?)
                     """,
-                    (order_id, sent_at, json.dumps(snapshot, ensure_ascii=False)),
+                    (order_id, sent_at, json.dumps(snapshot, ensure_ascii=False), ticket_type),
                 )
-                ticket_id = int(cursor.lastrowid)
-                connection.commit()
-                kitchen_ok = False
-                check_ok = False
+                ticket = connection.execute(
+                    "SELECT * FROM kitchen_tickets WHERE id=?", (cursor.lastrowid,),
+                ).fetchone()
 
-        results: list[PrintDestinationResult] = []
-        templates = get_templates(load_settings())
-        # The checker receives ALL new servings; the kitchen receives only
-        # those enabled at order-line creation. Store the full ticket once.
-        kitchen_items = [
-            item for item in ticket_items
-            if item.get("print_to_kitchen", True)
-        ]
-        # Check-only tickets are acknowledged for quantity tracking, but
-        # only successful slips containing kitchen items count as a batch.
-        batch_number = None
-        if kitchen_items:
-            batch_number = 1 + sum(
-                any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
-                for slip in prior
-            )
-        for role, already_ok in (
-            ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
-        ):
-            kind: TemplateKind = "KITCHEN" if role == "KITCHEN" else "CHECK"
-            template = templates[kind]
-            printer_name = resolve_template_printer(settings, kind, template)
-            if already_ok:
-                result = PrintDestinationResult(
-                    role=role, printer_name=(printer_name or None)
-                    if (role != "KITCHEN" or kitchen_items) else None,
-                    ok=True,
-                )
-            elif role == "KITCHEN" and not kitchen_items:
-                # No kitchen job. Acknowledge this destination without
-                # requiring a printer or emitting an empty slip.
-                result = PrintDestinationResult(
-                    role=role, printer_name=None, ok=True,
-                )
-            elif not printer_name:
-                result = PrintDestinationResult(
-                    role=role, printer_name=None, ok=False,
-                    error="Chưa cấu hình máy in "
-                          + ("bếp." if role == "KITCHEN" else "thu ngân."),
-                )
-            else:
-                text = render_kitchen_template(
-                    dict(order),
-                    kitchen_items if role == "KITCHEN" else ticket_items,
-                    kind, template,
-                    sent_at=sent_at, batch_number=batch_number,
-                    temporary_note=temporary_note,
-                )
-                ok, error = print_text(printer_name, with_print_style(text, template))
-                result = PrintDestinationResult(
-                    role=role, printer_name=printer_name, ok=ok, error=error,
-                )
-            results.append(result)
-            if role == "KITCHEN" and not result.ok:
-                # The checker must not claim a kitchen send that failed.
-                batch_number = None
-            # Persist each destination immediately, so retry never
-            # knowingly reprints a successfully dispatched slip.
-            if result.ok and not already_ok:
-                col = "kitchen_print_ok" if role == "KITCHEN" else "check_print_ok"
-                with closing(connect()) as connection, connection:
-                    connection.execute(
-                        f"UPDATE kitchen_tickets SET {col} = 1 WHERE id = ?",
-                        (ticket_id,),
-                    )
-                    if role == "KITCHEN" and kitchen_items:
-                        connection.execute(
-                            """
-                            UPDATE sales_orders
-                            SET kitchen_sent_at = ?, updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                            """, (sent_at, order_id),
-                        )
-
-        failures = [
-            ("Bếp" if r.role == "KITCHEN" else "Thu ngân")
-            + ": " + (r.error or "In lỗi")
-            for r in results if not r.ok
-        ]
-        print_status = "FAILED" if failures else "PRINTED"
-        error_message = "; ".join(failures) if failures else None
-        printer_names = list(dict.fromkeys(
-            r.printer_name for r in results if r.printer_name
-        ))
-        with closing(connect()) as connection, connection:
-            connection.execute(
-                """
-                UPDATE kitchen_tickets
-                SET print_status = ?, error_message = ?, printer_name = ?
-                WHERE id = ?
-                """,
-                (print_status, error_message,
-                 ", ".join(printer_names) or None, ticket_id),
-            )
-        output = KitchenSendOutput(
-            ticket_id=ticket_id, order_id=order_id,
-            order_code=order["order_code"], sent_at=sent_at,
-            printer_name=", ".join(printer_names) or None,
-            print_status=print_status, error_message=error_message,
-            printer_results=results,
+        result = dispatch_kitchen_ticket(
+            settings, order, ticket, prior, payload.temporary_note if payload else "",
+            checker_blocked=checker_blocked,
         )
-    backup_database(reason="kitchen-ticket")
-    return output
+        if result.print_status == "FAILED":
+            if ticket["ticket_type"] == "SEND" and reductions and ticket["kitchen_print_ok"]:
+                checker_blocked = True
+            else:
+                return result
+        if ticket["ticket_type"] == "SEND" and not retry:
+            return result
+        # Re-read current quantities after each reduction or partial retry.
+        last = result
+
+
+def dispatch_kitchen_ticket(
+    settings: PosSettingsOutput, order, ticket, prior: list[dict], temporary_note: str, *, checker_blocked: bool,
+) -> KitchenSendOutput:
+    ticket_id = ticket["id"]
+    order_id = order["id"]
+    sent_at = ticket["sent_at"]
+    ticket_items = json.loads(ticket["payload_json"])["items"]
+    kitchen_ok = bool(ticket["kitchen_print_ok"])
+    check_ok = bool(ticket["check_print_ok"])
+    is_send = ticket["ticket_type"] == "SEND"
+    results: list[PrintDestinationResult] = []
+    templates = get_templates(load_settings())
+    # The checker receives ALL changes. The kitchen receives only
+    # those enabled at order-line creation. Store the full ticket once.
+    kitchen_items = [
+        item for item in ticket_items
+        if item.get("print_to_kitchen", True)
+    ]
+    # Check-only tickets are acknowledged for quantity tracking, but
+    # only successful slips containing kitchen items count as a batch.
+    batch_number = None
+    if is_send and kitchen_items:
+        batch_number = 1 + sum(
+            any(item.get("print_to_kitchen", True) for item in slip.get("items", []))
+            for slip in prior if slip["ticket_type"] == "SEND"
+        )
+    for role, already_ok in (
+        ("KITCHEN", kitchen_ok), ("CASHIER", check_ok)
+    ):
+        kind: TemplateKind = "KITCHEN" if role == "KITCHEN" else "CHECK"
+        template = templates[kind]
+        printer_name = resolve_template_printer(settings, kind, template)
+        if already_ok:
+            result = PrintDestinationResult(
+                role=role, printer_name=(printer_name or None)
+                if (role != "KITCHEN" or kitchen_items) else None,
+                ok=True,
+            )
+        elif role == "KITCHEN" and not kitchen_items:
+            # No kitchen job. Acknowledge this destination without
+            # requiring a printer or emitting an empty slip.
+            result = PrintDestinationResult(
+                role=role, printer_name=None, ok=True,
+            )
+        elif role == "CASHIER" and checker_blocked:
+            result = PrintDestinationResult(
+                role=role, printer_name=printer_name or None, ok=False,
+                error="Cần in phiếu kiểm đồ gốc trước khi in phiếu giảm.",
+            )
+        elif not printer_name:
+            result = PrintDestinationResult(
+                role=role, printer_name=None, ok=False,
+                error="Chưa cấu hình máy in "
+                      + ("bếp." if role == "KITCHEN" else "thu ngân."),
+            )
+        else:
+            items = kitchen_items if role == "KITCHEN" else ticket_items
+            if is_send:
+                text = render_kitchen_template(
+                    dict(order), items, kind, template, sent_at=sent_at,
+                    batch_number=batch_number, temporary_note=temporary_note,
+                )
+                text = with_print_style(text, template)
+            else:
+                text = reduction_slip(order, items, sent_at, check=role == "CASHIER")
+            ok, error = print_text(printer_name, text)
+            result = PrintDestinationResult(
+                role=role, printer_name=printer_name, ok=ok, error=error,
+            )
+        results.append(result)
+        if role == "KITCHEN" and not result.ok:
+            # The checker must not claim a kitchen send that failed.
+            batch_number = None
+        # Persist each destination immediately, so retry never
+        # knowingly reprints a successfully dispatched slip.
+        # A skipped destination is not a partial reduction. If its only
+        # real printer fails, the next save must recompute the quantities.
+        if result.ok and not already_ok and (is_send or role != "KITCHEN" or kitchen_items):
+            col = "kitchen_print_ok" if role == "KITCHEN" else "check_print_ok"
+            with closing(connect()) as connection, connection:
+                connection.execute(
+                    f"UPDATE kitchen_tickets SET {col} = 1 WHERE id = ?",
+                    (ticket_id,),
+                )
+                if is_send and role == "KITCHEN" and kitchen_items:
+                    connection.execute(
+                        """
+                        UPDATE sales_orders
+                        SET kitchen_sent_at = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """, (sent_at, order_id),
+                    )
+
+    failures = [
+        ("Bếp" if r.role == "KITCHEN" else "Thu ngân")
+        + ": " + (r.error or "In lỗi")
+        for r in results if not r.ok
+    ]
+    print_status = "FAILED" if failures else "PRINTED"
+    error_message = "; ".join(failures) if failures else None
+    printer_names = list(dict.fromkeys(
+        r.printer_name for r in results if r.printer_name
+    ))
+    with closing(connect()) as connection, connection:
+        connection.execute(
+            """
+            UPDATE kitchen_tickets
+            SET print_status = ?, error_message = ?, printer_name = ?,
+                kitchen_print_ok = ?, check_print_ok = ?
+            WHERE id = ?
+            """,
+            (print_status, error_message, ", ".join(printer_names) or None,
+             int(results[0].ok and (is_send or bool(kitchen_items) or not failures)),
+             int(results[1].ok), ticket_id),
+        )
+    return KitchenSendOutput(
+        ticket_id=ticket_id, order_id=order_id,
+        order_code=order["order_code"], sent_at=sent_at,
+        printer_name=", ".join(printer_names) or None,
+        print_status=print_status, error_message=error_message,
+        printer_results=results,
+    )
 
 
 @router.post("/orders/{order_id}/print-receipt", response_model=PrintDispatchOutput)

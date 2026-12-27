@@ -22,7 +22,7 @@ def item_identity(item: dict) -> str:
     return json.dumps([item["menu_item_id"], item.get("menu_item_option_id")])
 
 
-def unsent_items(current: list[dict], printed_snapshots: list[dict]) -> list[dict]:
+def _match_items(current: list[dict], printed_snapshots: list[dict]):
     """Subtract historically acknowledged kitchen quantities, including legacy tickets."""
     sent = defaultdict(float)
     for snapshot in printed_snapshots:
@@ -34,10 +34,53 @@ def unsent_items(current: list[dict], printed_snapshots: list[dict]) -> list[dic
         remaining = float(item["quantity"])
         # Consume exact IDs first, then allocate old name-only quantities once.
         for key in (item_identity(item), legacy_identity(item)):
-            already = min(remaining, sent[key])
+            already = min(remaining, max(0, sent[key]))
             sent[key] -= already
             remaining -= already
         remaining = round(remaining, 6)
         if remaining > 0:
             pending.append({**item, "quantity": remaining})
-    return pending
+    return pending, sent
+
+
+def unsent_items(current: list[dict], printed_snapshots: list[dict]) -> list[dict]:
+    return _match_items(current, printed_snapshots)[0]
+
+
+def reduced_items(current: list[dict], printed_snapshots: list[dict]) -> list[dict]:
+    """Return positive excess servings, keeping the original (possibly legacy) identity."""
+    _, surplus = _match_items(current, printed_snapshots)
+    # Allocate from the newest servings first, preserving the original print
+    # flag and dish text even if the line has since disappeared from the menu.
+    removed = []
+    cancelled = defaultdict(float)
+    for snapshot in reversed(printed_snapshots):
+        for item in reversed(snapshot.get("items", [])):
+            key = item_identity(item)
+            quantity = float(item["quantity"])
+            if quantity < 0:
+                cancelled[key] -= quantity
+                continue
+            used = min(cancelled[key], quantity)
+            cancelled[key] -= used
+            amount = round(min(quantity - used, surplus[key]), 6)
+            if amount > 0:
+                removed.append({**item, "quantity": amount})
+                surplus[key] -= amount
+    return list(reversed(removed))
+
+
+def reduction_slip(order, items: list[dict], sent_at: str, *, check: bool) -> str:
+    place = " / ".join(v for v in (order["area_name"], order["table_name"]) if v)
+    lines = [
+        "ỐC 11 - GIẢM MÓN", "KIỂM ĐỒ" if check else "BẾP", "=" * 32,
+        f"Mã đơn: {order['order_code']}", f"Bàn: {place or 'Mang về'}",
+        f"Giờ: {sent_at[:19].replace('T', ' ')}", "-" * 32,
+    ]
+    for item in items:
+        qty = f'{abs(item["quantity"]):.6f}'.rstrip("0").rstrip(".")
+        lines.append(("[ ] " if check else "") + f"{qty} x {item['name']}")
+        if item.get("option"):
+            lines.append(f"  + {item['option']}")
+    lines.extend(["-" * 32, "NGỪNG CHẾ BIẾN PHẦN GIẢM", "", "", ""])
+    return "\r\n".join(thermal_text(line) for line in lines)
