@@ -18,8 +18,16 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
 | Hóa đơn điện tử | [Bật/tắt nhận yêu cầu, lưu nháp khi chốt đơn, tra cứu lịch sử và quản lý kết nối riêng](docs/features/einvoice.md). Mặc định tắt. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
-| Cài đặt | Khu vực/bàn, Android, sao lưu, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
+| Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
+
+### Bán món chưa có định lượng
+
+Trên máy thu ngân, mở **Web quản lý → Cài đặt → Định lượng**. Tùy chọn **Cho bán món chưa có định lượng** mặc định tắt. Khi tắt, OC11 báo tên món còn thiếu nguyên liệu và không lưu đơn mới có món đó.
+
+Khi bật, OC11 ghi nhận doanh thu nhưng bỏ qua trừ kho cho dòng chưa có nguyên liệu. Món khác trong cùng đơn vẫn trừ kho bình thường. Nguyên liệu bị khóa hoặc thiếu quy đổi vẫn chặn bán. Giá vốn của dòng được bỏ qua để trống. Báo cáo đánh dấu thiếu giá vốn và chưa tính lãi. Bổ sung định lượng sau khi mở bàn không làm trừ kho lúc thanh toán. Nếu tăng số lượng của dòng đã bỏ qua, OC11 kiểm tra lại cả dòng theo định lượng và cài đặt hiện tại.
+
+Danh sách **Món đang bán chưa có định lượng** tách theo kiểu chế biến nếu có. Cột **Đã bán** cộng số lượng của tất cả đơn đã chốt, kể cả ghi nợ, loại trừ đơn mở và đơn đã hủy. Chọn **Sửa món** để thêm nguyên liệu dùng chung hoặc định lượng riêng cho từng kiểu chế biến.
 
 ### Giới hạn cần giữ khi phát hành
 

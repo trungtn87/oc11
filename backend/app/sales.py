@@ -14,7 +14,7 @@ from . import receipt_image
 from .backup import request_backup
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
-from .consumption import record_sale_consumption
+from .consumption import MissingRecipe, record_sale_consumption
 from .daily_close import ensure_business_day_open
 from .database import connect
 from .numeric_inputs import PositiveQuantity
@@ -494,7 +494,13 @@ def insert_order_items(
     for line in items:
         # A changed dish or preparation always gets a fresh snapshot.
         matches = previous.get((line.id, line.menu_item_id, line.menu_item_option_id))
-        snapshot = matches.popleft() if matches else build_line_snapshot(connection, line)
+        previous_line = matches.popleft() if matches else None
+        snapshot = previous_line or build_line_snapshot(connection, line)
+        # Editing a different dish must not apply a newly added recipe to a
+        # previously skipped line. Increased quantities require a fresh check.
+        keep_skipped = bool(
+            previous_line and previous_line["stock_skipped"] and line.quantity <= previous_line["quantity"]
+        )
 
         line_total = int(
             (Decimal(str(line.quantity)) * snapshot["unit_price"]).to_integral_value(
@@ -517,10 +523,11 @@ def insert_order_items(
                 line_total,
                 unit_cost_snapshot,
                 cost_total_snapshot,
+                stock_skipped,
                 print_to_kitchen,
                 note
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -534,6 +541,7 @@ def insert_order_items(
                 line_total,
                 unit_cost,
                 cost_total,
+                keep_skipped,
                 int(snapshot["print_to_kitchen"]),
                 clean_text(line.note),
             ),
@@ -587,12 +595,16 @@ SELECT
     so.voided_at,
     so.created_at,
     so.updated_at,
-    EXISTS (
+    so.stock_processed_at,
+    CASE WHEN so.stock_processed_at IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM sales_order_items AS line
+        WHERE line.sales_order_id = so.id AND line.stock_skipped = 0
+    ) ELSE EXISTS (
         SELECT 1
         FROM inventory_movements AS im
         WHERE im.source_type = 'SALE'
           AND im.source_id = CAST(so.id AS TEXT)
-    ) AS stock_deducted,
+    ) END AS stock_deducted,
     EXISTS (
         SELECT 1
         FROM electronic_invoices AS ei
@@ -641,6 +653,7 @@ def select_order_items(
             line_total,
             unit_cost_snapshot,
             cost_total_snapshot,
+            stock_skipped,
             note
         FROM sales_order_items
         WHERE sales_order_id = ?
@@ -1008,24 +1021,38 @@ def record_order_stock(
             detail="Đơn bán chưa có món.",
         )
 
+    allow_missing = load_settings()["allow_sale_without_recipe"] is True
     for line in lines:
-        record_sale_consumption(
-            connection,
-            source_id=str(order_id),
-            source_line_id=str(int(line["id"])),
-            movement_time=movement_time,
-            sold_quantity=float(line["quantity"]),
-            menu_item_option_id=(
-                int(line["menu_item_option_id"])
-                if line["menu_item_option_id"] is not None
-                else None
-            ),
-            menu_item_id=(
-                int(line["menu_item_id"])
-                if line["menu_item_id"] is not None
-                else None
-            ),
-        )
+        if line["stock_skipped"]:
+            continue
+        try:
+            record_sale_consumption(
+                connection,
+                source_id=str(order_id),
+                source_line_id=str(line["id"]),
+                movement_time=movement_time,
+                sold_quantity=float(line["quantity"]),
+                menu_item_option_id=line["menu_item_option_id"],
+                menu_item_id=line["menu_item_id"],
+            )
+        except MissingRecipe:
+            if not allow_missing:
+                raise
+            connection.execute(
+                """UPDATE sales_order_items SET stock_skipped = 1,
+                   unit_cost_snapshot = NULL, cost_total_snapshot = NULL WHERE id = ?""",
+                (line["id"],),
+            )
+
+    connection.execute(
+        "UPDATE sales_orders SET stock_processed_at = ? WHERE id = ?",
+        (vietnam_now(), order_id),
+    )
+
+
+def stock_processed(order: sqlite3.Row) -> bool:
+    # Legacy orders only have SALE movements. New orders may skip every line.
+    return order["stock_processed_at"] is not None or bool(order["stock_deducted"])
 
 
 def update_order_items(
@@ -1046,7 +1073,7 @@ def update_order_items(
         available_ids.remove(line.id)
 
     keep_stock = (
-        existing["stock_deducted"]
+        stock_processed(existing)
         and order_time == existing["order_time"]
         and len(previous_items) == len(items)
         and all(
@@ -1827,7 +1854,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
             closed_day_reason=payload.closed_day_reason,
         )
         if not existing_debt:
-            if not bool(order["stock_deducted"]):
+            if not stock_processed(order):
                 record_order_stock(connection, order_id, movement_time=order["order_time"])
             if customer_id is not None:
                 connection.execute(

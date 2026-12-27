@@ -109,6 +109,13 @@ def menu_item_identity(connection, menu_item_id: int):
     return row
 
 
+class MissingRecipe(HTTPException):
+    """Only an empty recipe may be skipped when recording a sale."""
+
+    def __init__(self, name: str):
+        super().__init__(409, f'Món "{name}" chưa có nguyên liệu trừ kho.')
+
+
 def expand_menu_item_to_raw_items(
     connection,
     menu_item_id: int,
@@ -117,10 +124,7 @@ def expand_menu_item_to_raw_items(
     identity = menu_item_identity(connection, menu_item_id)
     ingredients = select_menu_ingredients(connection, int(identity["menu_item_id"]))
     if not ingredients:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Món chưa có nguyên liệu trừ kho.",
-        )
+        raise MissingRecipe(identity["menu_item_name"])
 
     quantities: dict[int, float] = defaultdict(float)
     for ingredient in ingredients:
@@ -177,10 +181,7 @@ def expand_menu_option_to_raw_items(
     ingredients = select_menu_ingredients(connection, int(identity["menu_item_id"]))
     components = select_components(connection, menu_item_option_id)
     if not ingredients and not components:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Món/kiểu chế biến chưa có định lượng.",
-        )
+        raise MissingRecipe(f"{identity['menu_item_name']} - {identity['service_option_name']}")
 
     quantities: dict[int, float] = defaultdict(float)
 
