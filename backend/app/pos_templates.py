@@ -261,9 +261,12 @@ def render_money_template(order: dict, items: list[dict],
             lines.append("Thanh toán: " + method)
             if order.get("actual_received_amount") is not None:
                 lines.append("THỰC THU: " + plain_money(order["actual_received_amount"]))
-        lines.append(
-            "GHI NỢ - CHƯA THU" if order.get("settlement_status") == "DEBT" else "ĐÃ THANH TOÁN"
-        )
+        if order.get("settlement_status") == "DEBT" and order.get("actual_received_amount"):
+            lines.append("CÒN NỢ: " + plain_money(order["total_amount"] - order["actual_received_amount"]))
+        else:
+            lines.append(
+                "GHI NỢ - CHƯA THU" if order.get("settlement_status") == "DEBT" else "ĐÃ THANH TOÁN"
+            )
     if tpl.show_footer and tpl.footer_text.strip():
         lines += _rows(tpl.footer_text.strip())
     lines += ["=" * 32, "", "", ""]

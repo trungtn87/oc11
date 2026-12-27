@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def get_db_path() -> Path:
@@ -898,6 +898,8 @@ def init_db() -> None:
                 "PRAGMA table_info(sales_orders)"
             ).fetchall()
         }
+        if "received_difference" not in sales_order_columns:
+            connection.execute("ALTER TABLE sales_orders ADD COLUMN received_difference INTEGER")
         if "settlement_status" not in sales_order_columns:
             connection.execute(
                 "ALTER TABLE sales_orders ADD COLUMN settlement_status TEXT NOT NULL DEFAULT 'DEBT' "
@@ -1299,13 +1301,21 @@ def init_db() -> None:
             """
         )
 
+        if connection.execute("PRAGMA user_version").fetchone()[0] < 6:
+            connection.execute("DROP INDEX IF EXISTS ux_fund_transactions_sale_active")
         connection.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_fund_transactions_sale_active
             ON fund_transactions (source_type, source_id)
-            WHERE source_type = 'SALE'
-              AND direction = 'IN'
-              AND is_void = 0
+            WHERE source_type = 'SALE' AND direction = 'IN' AND is_void = 0
+              AND (source_component IS NULL OR source_component = 'SALE_PAYMENT')
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS ix_sale_receipts
+            ON fund_transactions (source_id, id)
+            WHERE source_type = 'SALE' AND direction = 'IN' AND is_void = 0
             """
         )
 

@@ -26,7 +26,7 @@ export const reports: Record<
     title: "Biến động doanh thu",
     lines: ["revenue"],
     ring: "Cơ cấu thanh toán",
-    views: ["orders", "dishes", "revenueDay"],
+    views: ["orders", "dishes", "revenueDay", "differences"],
     hint: "Theo ngày bán, gồm đơn đã chốt còn nợ. Loại đơn mở và hủy. Đã thu tính theo số thực nhận của các đơn trong kỳ đến nay. Cơ cấu chia theo giá trị đơn. Phụ thu cấp đơn được tính vào doanh thu chung, không phân bổ lại cho từng món.",
   },
   purchases: {
@@ -63,7 +63,8 @@ export const reports: Record<
   },
 };
 export const tables = {
-  orders: ["Đơn hàng", "code stamp place customer method revenue collected status"],
+  orders: ["Đơn hàng", "code stamp place customer method revenue collected debt status"],
+  differences: ["Đơn thu lệch", "code stamp revenue collected difference account"],
   dishes: ["Món bán", "dish group_name unit qty revenue cost gross grossRate"],
   revenueDay: ["Theo ngày", "day orders guests revenue collected debt difference"],
   receipts: ["Phiếu nhập", "code stamp vendor goods shipping purchases paid due status"],

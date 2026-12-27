@@ -27,6 +27,7 @@ import SuppliersPage from "./SuppliersPage";
 import ModuleBoundary from "./ModuleBoundary";
 import { localDay, useBusinessClock } from "./dashboardData";
 import BusinessDaySettings from "./BusinessDaySettings";
+import PaymentSettings from "./PaymentSettings";
 import "./Manager.css";
 
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
@@ -394,6 +395,11 @@ function App() {
               key: "business-day",
               label: "Ngày kinh doanh",
               children: <BusinessDaySettings />
+            },
+            {
+              key: "payments",
+              label: "Thanh toán",
+              children: <PaymentSettings />
             },
             {
               key: "einvoice",

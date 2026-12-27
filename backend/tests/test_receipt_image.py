@@ -100,7 +100,11 @@ def test_debt_image_only_after_collection(client, tmp_path):
     assert debt.status_code == 200 and debt.json()["receipt_image_saved"] is None
     assert not (tmp_path / "hoa-don" / NAME).exists()
     assert client.get(PNG).status_code == 409
-    assert charge(client)["receipt_image_saved"] is True
+    partial = client.post(URL + "/pay", json={"fund_account_id": 2, "actual_received_amount": 100000})
+    assert partial.json()["receipt_image_saved"] is None
+    assert client.get(PNG).status_code == 409 and not (tmp_path / "hoa-don" / NAME).exists()
+    final = client.post(URL + "/pay", json={"fund_account_id": 2}).json()
+    assert final["receipt_image_saved"] is True and len(final["payments"]) == 2
     assert (tmp_path / "hoa-don" / NAME).exists()
     converted = client.put(
         URL,

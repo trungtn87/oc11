@@ -171,13 +171,12 @@ export default function Details({ target, period, onOpen, onClose, back }: Props
               ))}
               <Pair name="Tổng đơn" value={money(sale.total_amount)} />
               <Pair
-                name={sale.settlement_status === "DEBT" ? "Còn nợ" : "Đã thu"}
-                value={money(
-                  sale.settlement_status === "DEBT"
-                    ? sale.total_amount
-                    : (sale.actual_received_amount ?? sale.total_amount),
-                )}
+                name="Đã thu"
+                value={money(sale.actual_received_amount ?? (sale.settlement_status === "DEBT" ? 0 : sale.total_amount))}
               />
+              {sale.settlement_status === "DEBT" && (
+                <Pair name="Còn nợ" value={money(sale.debt_remaining ?? sale.total_amount)} />
+              )}
               <ReceiptImageButton order={sale} />
               {entries}
             </>

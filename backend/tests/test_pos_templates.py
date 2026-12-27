@@ -387,6 +387,10 @@ def test_debt_receipt_includes_hidden_surcharge_totals_and_warns_on_invalid_conf
         order, [line], [{"name": "Giao hàng", "amount": 3000}], "RECEIPT", tpl,
     )
     assert "GHI NỢ - CHƯA THU" in receipt and "ĐÃ THANH TOÁN" not in receipt
+    partial = render_money_template(
+        {**order, "actual_received_amount": 5000}, [line], [], "RECEIPT", tpl,
+    )
+    assert "CÒN NỢ: 10.000 đ" in partial and "CHƯA THU" not in partial
     assert "Tiền hàng: 10.000 đ" in receipt and "Phụ thu: 5.000 đ" in receipt
     assert "TỔNG THANH TOÁN: 15.000 đ" in receipt
     assert "Giao hàng" not in receipt and "Đá" not in receipt

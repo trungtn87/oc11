@@ -22,6 +22,7 @@ from .backup import backup_database
 from .business_time import VIETNAM
 from .database import connect
 from .inventory import normalize_stock_search
+from .report_queries import SALE_METHOD
 from .settings import load_settings, update_settings
 
 router = APIRouter(prefix="/api/reports/tax-ledger", tags=["tax-ledger"])
@@ -34,7 +35,7 @@ TAX_CODE_RE = re.compile(r"^[0-9A-Za-z-]*$")
 GroupingMode = Literal["DAILY", "ORDER"]
 DecisionValue = Literal["INCLUDE", "EXCLUDE"]
 
-ORDERS_BASE_SQL = """
+ORDERS_BASE_SQL = f"""
 SELECT
     s.id,
     s.order_code,
@@ -46,18 +47,10 @@ SELECT
     ) AS place,
     COALESCE(c.name, 'Khách lẻ') AS customer,
     s.total_amount AS pos_amount,
-    CASE
-        WHEN s.settlement_status = 'PAID'
-            THEN COALESCE(s.actual_received_amount, s.total_amount)
-        ELSE 0
-    END AS collected_amount,
+    COALESCE(s.actual_received_amount,
+             CASE WHEN s.settlement_status = 'PAID' THEN s.total_amount ELSE 0 END) AS collected_amount,
     s.settlement_status,
-    CASE
-        WHEN s.settlement_status = 'DEBT' THEN 'Ghi nợ'
-        WHEN f.type = 'BANK' THEN 'Chuyển khoản'
-        WHEN f.type = 'CASH' THEN 'Tiền mặt'
-        ELSE 'Chưa rõ quỹ'
-    END AS payment_method,
+    {SALE_METHOD} AS payment_method,
     COALESCE(s.note, '') AS order_note,
     COALESCE(d.decision, 'INCLUDE') AS decision,
     COALESCE(d.reason, '') AS reason,
@@ -184,7 +177,7 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
         ledger_revenue += amount
         included_orders += 1
         if rec["settlement_status"] == "DEBT":
-            debt_ledger_amount += amount
+            debt_ledger_amount += amount - int(rec["collected_amount"])
         else:
             received_diff += int(rec["collected_amount"]) - amount
 
