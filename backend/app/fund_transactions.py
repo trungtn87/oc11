@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import business_day, edited_day, vietnam_time
 from .daily_close import ensure_business_day_open
 from .database import connect
@@ -727,7 +727,7 @@ def create_fund_transaction(
             )
         connection.commit()
 
-    backup_database(reason="fund-transaction-created")
+    request_backup(reason="fund-transaction-created")
     return FundTransactionCreateOutput(
         created_ids=created_ids,
         reference_codes=reference_codes,
@@ -844,7 +844,7 @@ def update_fund_voucher(
         )
         connection.commit()
 
-    backup_database(reason="fund-voucher-updated")
+    request_backup(reason="fund-voucher-updated")
     return {"updated": True}
 
 
@@ -944,7 +944,7 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
         )
         connection.commit()
 
-    backup_database(reason="purchase-batch-voided")
+    request_backup(reason="purchase-batch-voided")
     return batch
 
 
@@ -979,7 +979,7 @@ def void_fund_voucher(
         )
         connection.commit()
 
-    backup_database(reason="fund-voucher-voided")
+    request_backup(reason="fund-voucher-voided")
     return {"deleted": True}
 
 

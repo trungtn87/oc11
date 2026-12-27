@@ -5,7 +5,7 @@ from collections import defaultdict
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .cost_recipes import refresh_cost_alerts_for_items
 from .database import connect
 from .menu import refresh_menu_cost_alerts_for_items
@@ -428,7 +428,7 @@ def create_item(payload: ItemInput) -> ItemOutput:
         row = select_item(connection, cursor.lastrowid)
         output = row_to_output(row, select_conversions(connection, row["id"]))
 
-    backup_database(reason="item-created")
+    request_backup(reason="item-created")
     return output
 
 
@@ -518,7 +518,7 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
 
     refresh_cost_alerts_for_items([item_id])
     refresh_menu_cost_alerts_for_items([item_id])
-    backup_database(reason="item-updated")
+    request_backup(reason="item-updated")
     return output
 
 
@@ -542,5 +542,5 @@ def set_item_stock_tracking(
         connection.commit()
         output = row_to_output(select_item(connection, item_id), select_conversions(connection, item_id))
 
-    backup_database(reason="item-stock-tracking-updated")
+    request_backup(reason="item-stock-tracking-updated")
     return output

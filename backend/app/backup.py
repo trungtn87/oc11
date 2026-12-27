@@ -7,15 +7,18 @@ from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Lock
+from threading import Condition, Lock, Thread
+from time import monotonic
 
 from .database import SCHEMA_VERSION, get_db_path
 from .settings import default_backup_folder, load_settings
 
 logger = logging.getLogger(__name__)
 _backup_lock = Lock()
-_last_error: str | None = None
-_last_backup: str | None = None
+
+QUIET_SECONDS = 5
+MAX_DELAY_SECONDS = 30
+MAX_RETRY_SECONDS = 300
 
 
 def _open_readonly(path: Path, *, snapshot: bool = False) -> sqlite3.Connection:
@@ -168,38 +171,173 @@ def _prune_daily_backups(folder: Path, today: date) -> None:
         months.add(month)
 
 
-def backup_database(reason: str = "manual") -> dict:
-    global _last_error, _last_backup
+def _copy_database(settings: dict) -> None:
+    folder = Path(settings["backup_folder"])
+    folder.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    latest = folder / "oc11_latest.db"
+    daily = folder / f"oc11_{now:%Y-%m-%d}.db"
+    _write_backup(latest, kind="latest")
+    _write_backup(daily, kind="daily", copy_from=latest)
+    _prune_daily_backups(folder, now.date())
 
-    with _backup_lock:
+
+class BackupWorker:
+    def __init__(self, clock=monotonic):
+        self.clock = clock
+        self.condition = Condition()
+        self._thread: Thread | None = None
+        self._stopping = False
+        self._enabled = True
+        self._first: float | None = None
+        self._last = 0.0
+        self._reason = ""
+        self._retry_at: float | None = None
+        self._retry_delay = QUIET_SECONDS
+        self._active = False
+        self._error: str | None = None
+        self._success: datetime | None = None
+
+    def start(self) -> None:
+        with self.condition:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stopping = False
+            self._thread = Thread(target=self._loop, name="oc11-backup", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self.condition:
+            self._stopping = True
+            self.condition.notify_all()
+        if self._thread:
+            self._thread.join()
+
+    def request(self, reason: str) -> None:
+        # Never take the disk lock here, even while Drive is unavailable.
+        with self.condition:
+            if not self._enabled:
+                return
+            self._last = self.clock()
+            if self._first is None:
+                self._first = self._last
+            self._reason = reason
+            self.condition.notify_all()
+
+    def status(self) -> dict:
+        with self.condition:
+            return {
+                "pending": self._active or self._first is not None or self._retry_at is not None,
+                "last_error": self._error,
+                "last_success_at": self._success.isoformat(timespec="seconds") if self._success else None,
+            }
+
+    def _delay(self) -> float | None:
+        # Fresh writes must not defeat backoff during an outage.
+        if self._retry_at is not None:
+            due = self._retry_at
+        elif self._first is not None:
+            due = min(self._last + QUIET_SECONDS, self._first + MAX_DELAY_SECONDS)
+        else:
+            return None
+        return 0 if self._stopping else max(0, due - self.clock())
+
+    def _loop(self) -> None:
+        while True:
+            with self.condition:
+                delay = self._delay()
+                if self._stopping and delay is None:
+                    return
+                if delay != 0:
+                    self.condition.wait(delay)
+                    continue
+            with _backup_lock:
+                with self.condition:
+                    # A manual copy may have consumed this batch while we waited.
+                    if self._delay() != 0:
+                        continue
+                    final = self._stopping
+                    reason = self._reason
+                    self._claim()
+                self._run(reason)
+                if final:
+                    return  # One last attempt, even if Drive is still offline.
+
+    def _claim(self) -> None:
+        # Detach the batch before copying. Writes during I/O form a new batch.
+        self._active = True
+        # A synchronous folder change can re-enable backups mid-copy.
+        self._enabled = True
+        self._first = self._retry_at = None
+
+    def run_now(self, reason: str) -> dict:
+        with _backup_lock:
+            with self.condition:
+                if reason == "startup":
+                    self._success = None
+                    self._retry_delay = QUIET_SECONDS
+                self._claim()
+            settings = self._run(reason)
+            return _status(settings, reason)
+
+    def _run(self, reason: str) -> dict:
         settings = {}
+        error = None
+        enabled = True
+        success = None
         try:
             settings = load_settings()
-            if settings.get("backup_enabled", True):
-                folder = Path(settings["backup_folder"])
-                folder.mkdir(parents=True, exist_ok=True)
-                now = datetime.now()
-                latest = folder / "oc11_latest.db"
-                daily = folder / f"oc11_{now:%Y-%m-%d}.db"
+            enabled = settings.get("backup_enabled", True)
+            if reason == "startup":
+                # Capture the previous timestamp before a partial copy could replace latest.
+                latest = Path(settings["backup_folder"]) / "oc11_latest.db"
+                try:
+                    if latest.is_file() and not latest.is_symlink():
+                        success = datetime.fromtimestamp(latest.stat().st_mtime).astimezone()
+                except OSError:
+                    pass
+            if enabled:
+                _copy_database(settings)
+                success = datetime.now().astimezone()
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            logger.warning("Không thể sao lưu (%s): %s", reason, error)
 
-                _write_backup(latest, kind="latest")
-                _write_backup(daily, kind="daily", copy_from=latest)
-                _last_backup = now.isoformat(timespec="seconds")
-                _prune_daily_backups(folder, now.date())
-                _last_error = None
-        except Exception as exc:  # Backup errors must never break business writes.
-            _last_error = str(exc)
+        with self.condition:
+            self._active = False
+            self._enabled = enabled
+            self._error = error
+            if success is not None:
+                self._success = success
+            if error:
+                self._reason = reason
+                self._retry_at = self.clock() + self._retry_delay
+                self._retry_delay = min(self._retry_delay * 2, MAX_RETRY_SECONDS)
+            else:
+                self._retry_delay = QUIET_SECONDS
+                if not enabled:
+                    self._first = None
+            self.condition.notify_all()
+        return settings
 
-        return _status(settings, reason)
+
+worker = BackupWorker()
+
+
+def request_backup(reason: str) -> None:
+    worker.request(reason)
+
+
+def backup_database(reason: str = "manual") -> dict:
+    return worker.run_now(reason)
 
 
 def get_backup_status(reason: str | None = None) -> dict:
-    with _backup_lock:
-        try:
-            settings = load_settings()
-        except Exception as exc:
-            return _status({}, reason, str(exc))
-        return _status(settings, reason)
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        return _status({}, reason, str(exc))
+    return _status(settings, reason)
 
 
 def _status(settings: dict, reason: str | None, error: str | None = None) -> dict:
@@ -214,7 +352,7 @@ def _status(settings: dict, reason: str | None, error: str | None = None) -> dic
             if latest.exists():
                 latest_modified = datetime.fromtimestamp(
                     latest.stat().st_mtime
-                ).isoformat(timespec="seconds")
+                ).astimezone().isoformat(timespec="seconds")
             daily_count = len(_daily_files(Path(folder)))
             for path in sorted(Path(folder).glob("oc11_preserved_*.db"), reverse=True):
                 if path.is_symlink() or not path.is_file():
@@ -228,14 +366,18 @@ def _status(settings: dict, reason: str | None, error: str | None = None) -> dic
         except Exception as exc:
             error = str(exc)
 
+    state = worker.status()
+    last_success = state["last_success_at"]
     return {
         "enabled": bool(settings.get("backup_enabled", True)),
         "folder": str(folder or ""),
         "google_drive_configured": bool(settings.get("google_drive_configured", False)),
-        "latest_backup": _last_backup or latest_modified,
+        "latest_backup": last_success or latest_modified,
+        "last_success_at": last_success,
+        "pending": state["pending"],
         "latest_file_exists": latest_modified is not None,
         "daily_backup_count": daily_count,
         "preserved_files": preserved_files,
-        "last_error": error or _last_error,
+        "last_error": error or state["last_error"],
         "reason": reason,
     }

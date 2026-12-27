@@ -9,7 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictInt
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import VIETNAM, business_day, vietnam_now
 from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
@@ -182,7 +182,7 @@ def reopen_day(form: Reopening):
                VALUES (?, ?, ?, ?)""",
             (day, saved, reason, vietnam_now()),
         ).lastrowid
-    backup_database(reason="daily-reopening")
+    request_backup(reason="daily-reopening")
     return {"id": reopening}
 
 
@@ -232,5 +232,5 @@ def save_close(form: Reconciliation):
                 form.note.strip(),
             ),
         ).lastrowid
-    backup_database(reason="daily-reconciliation")
+    request_backup(reason="daily-reconciliation")
     return {"id": saved}

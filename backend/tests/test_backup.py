@@ -77,8 +77,10 @@ def test_item_group_write_triggers_backup(tmp_path, monkeypatch):
             },
         )
 
-    assert response.status_code == 201
-    assert (backup_dir / "oc11_latest.db").exists()
+        assert response.status_code == 201
+        assert client.get("/api/backup/status").json()["pending"]
+    with closing(sqlite3.connect(backup_dir / "oc11_latest.db")) as db:
+        assert db.execute("SELECT name FROM item_groups WHERE name='Hải sản'").fetchone()
 
 
 def add_orders(count):

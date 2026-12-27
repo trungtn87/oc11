@@ -105,3 +105,24 @@ test("cancelled folder selection stays silent and backup failures show an error"
   await expect(page.locator(".ant-message-error")).toHaveText("Ổ đĩa đã đầy");
   await expect(page.locator(".ant-message-success")).toHaveCount(0);
 });
+
+test("manager warns on stale backups across pages and clears the warning on recovery", async ({ page }) => {
+  let health = { last_success_at: new Date(Date.now() - 25 * 3600_000).toISOString(), has_error: false };
+  await page.route("**/api/**", (route) => route.fulfill({
+    json: route.request().url().endsWith("/backup-health") ? health : []
+  }));
+  await page.goto("/");
+  const stale = page.getByText("Đã hơn 24 giờ kể từ lần sao lưu thành công.", { exact: false });
+  await expect(stale).toBeVisible();
+  await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Sao lưu dữ liệu" })).toBeVisible();
+  await expect(stale).toBeVisible();
+  health = { last_success_at: new Date().toISOString(), has_error: true };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const error = page.getByText("Sao lưu đang gặp lỗi.", { exact: false });
+  await expect(error).toBeVisible();
+  await expect(stale).toHaveCount(0);
+  health.has_error = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(error).toHaveCount(0);
+});

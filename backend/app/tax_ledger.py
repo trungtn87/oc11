@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import VIETNAM
 from .database import connect
 from .inventory import normalize_stock_search
@@ -612,7 +612,7 @@ def create_snapshot(payload: SnapshotCreateInput) -> dict:
         ).lastrowid
         db.commit()
 
-    backup_database(reason="tax-ledger-snapshot")
+    request_backup(reason="tax-ledger-snapshot")
     return {"id": int(snapshot_id), "recorded_at": recorded_at}
 
 

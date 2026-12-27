@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .bank_catalog import BANKS, bank_name_for_bin
 from .database import connect
 
@@ -254,7 +254,7 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
             (cursor.lastrowid,),
         ).fetchone()
 
-    backup_database(reason="fund-account-created")
+    request_backup(reason="fund-account-created")
     return row_to_output(row, can_delete=True)
 
 
@@ -391,7 +391,7 @@ def update_fund_account(
 
         can_delete = not has_transactions(connection, account_id)
 
-    backup_database(reason="fund-account-updated")
+    request_backup(reason="fund-account-updated")
     return row_to_output(row, can_delete=can_delete)
 
 
@@ -443,5 +443,5 @@ def delete_fund_account(account_id: int) -> dict[str, bool]:
 
         connection.commit()
 
-    backup_database(reason="fund-account-deleted")
+    request_backup(reason="fund-account-deleted")
     return {"deleted": True}

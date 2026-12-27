@@ -5,7 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 from .numeric_inputs import PositiveQuantity
 
@@ -762,7 +762,7 @@ def create_service_option(payload: ServiceOptionInput) -> ServiceOptionOutput:
         assert row is not None
         output = service_option_to_output(connection, row)
 
-    backup_database(reason="cost-service-option-created")
+    request_backup(reason="cost-service-option-created")
     return output
 
 
@@ -850,7 +850,7 @@ def update_service_option(
 
         refresh_menu_cost_alerts_for_recipes([affected_recipe_id])
 
-    backup_database(reason="cost-service-option-updated")
+    request_backup(reason="cost-service-option-updated")
     return output
 
 
@@ -960,5 +960,5 @@ def accept_current_cost(recipe_id: int) -> RecipeOutput:
         assert updated is not None
         output = recipe_to_output(connection, updated)
 
-    backup_database(reason="cost-reference-updated")
+    request_backup(reason="cost-reference-updated")
     return output

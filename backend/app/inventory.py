@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import vietnam_now, vietnam_time
 from .database import connect
 from .numeric_inputs import NonNegativeQuantity
@@ -604,5 +604,5 @@ def create_stock_adjustment(
             created_at=created["created_at"],
         )
 
-    backup_database(reason="stock-adjustment-created")
+    request_backup(reason="stock-adjustment-created")
     return output

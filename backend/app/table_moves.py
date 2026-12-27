@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 from .pos import kitchen_lock_for, pending_kitchen_ticket
 from .sales import (
@@ -124,5 +124,5 @@ def move_table(order_id: int, payload: MoveInput) -> MoveResult:
         ).fetchone()
         result = MoveResult(move=dict(move), order=order_to_output(db, updated))
 
-    backup_database(reason="sale-order-moved")
+    request_backup(reason="sale-order-moved")
     return result
