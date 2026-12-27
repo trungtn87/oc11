@@ -214,7 +214,7 @@ def test_launcher_only_needs_allowed_host(path):
             if path == "/api/health":
                 assert reply.json() == {"status": "ok"}
             else:
-                assert set(reply.json()) == {"app", "pid", "executable", "build_version"}
+                assert set(reply.json()) == {"app", "pid", "executable", "build_version", "version", "commit"}
         for host in ("testserver", "localhost.example", "localhost:abc", "localhost:65536", ""):
             assert client.get(path, headers={"Host": host}).status_code == 403
         assert client.get(path + "/").status_code == 403

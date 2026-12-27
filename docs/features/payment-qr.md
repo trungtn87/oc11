@@ -105,7 +105,7 @@ cd manager-web
 npm install
 npm run build
 npx playwright install chromium
-npm run test:payment-qr
+npm run test:e2e
 ```
 
 Trên Windows:

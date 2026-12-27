@@ -313,6 +313,7 @@ os.environ.setdefault("OC11_ANDROID_SYNC", "1")
 
 from backend.app.logging_setup import configure_logging, server_log  # noqa: E402
 from backend.app.main import app  # noqa: E402
+from backend.app.version import COMMIT, VERSION  # noqa: E402
 import uvicorn  # noqa: E402
 
 
@@ -322,7 +323,9 @@ def main() -> None:
     args, _ = parser.parse_known_args()
 
     configure_logging()
-    server_log.info("Starting OC11", extra={"event": "startup", "version": build_version()})
+    server_log.info("Starting OC11", extra={
+        "event": "startup", "version": VERSION, "commit": COMMIT, "build_version": build_version(),
+    })
     try:
         run_server(args.startup)
     except Exception:

@@ -1,4 +1,4 @@
-import { lazy, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { Alert, Card, ConfigProvider, Layout, Menu, Tabs, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
@@ -19,6 +19,7 @@ import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import ReductionSetting from "./ReductionSetting";
 import SurchargesPage from "./SurchargesPage";
 
+import { request } from "./api";
 import { isPageKey, pageTitles, type PageKey } from "./navigation";
 import { useBackupWarning } from "./useBackupWarning";
 import Dashboard from "./Dashboard";
@@ -46,6 +47,24 @@ const BackupSettingsPage = lazy(() => import("./BackupSettingsPage"));
 
 const { Header, Content, Sider } = Layout;
 const { Title, Text } = Typography;
+
+function RuntimeVersion() {
+  const [label, setLabel] = useState("Đang đọc phiên bản OC11…");
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ version: string; commit: string }>("/api/runtime", { signal: controller.signal })
+      .then(({ version, commit }) => {
+        if (!version) throw new Error();
+        const revision = commit && commit !== "unknown" ? ` · Commit ${commit}` : "";
+        setLabel(`OC11 v${version}${revision}`);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLabel("Không đọc được phiên bản OC11.");
+      });
+    return () => controller.abort();
+  }, []);
+  return <Text type="secondary">{label}</Text>;
+}
 
 function pageItem(key: PageKey, icon: React.ReactNode, label: string = pageTitles[key]) {
   return { key, icon, label };
@@ -472,6 +491,7 @@ function App() {
         </Header>
 
         <Content className="content">
+          {page === "settings" && <RuntimeVersion />}
           {backup.message && <Alert type="warning" banner showIcon message={backup.message} />}
           {(page === "sales-pos" || editingSaleOrder !== null) && (
             <div hidden={page !== "sales-pos"}>

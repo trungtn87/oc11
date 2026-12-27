@@ -70,15 +70,18 @@ Các yêu cầu đến `/api/` phải có `X-OC11-Local: 1` và nếu có `Sec-F
 
 ### Tải bản Portable
 
-1. Mở [Actions](https://github.com/trungtn87/oc11/actions).
-2. Chọn workflow **Build Windows Portable**, lần chạy thành công của phiên bản cần sử dụng.
-3. Tải artifact **OC11-Portable** và giải nén vào một thư mục trên Windows.
-4. Chạy `OC11.exe` để mở web quản lý hoặc `OC11-POS.exe` để mở giao diện bán hàng.
+1. Mở [GitHub Releases](https://github.com/trungtn87/oc11/releases) và chọn phiên bản cần dùng. Tải `OC11-Portable-vX.Y.Z.zip` và `SHA256SUMS.txt` trong mục **Assets** của cùng một bản phát hành. Nếu chưa có Release, chủ dự án chưa phát hành bản chính thức theo quy trình này.
+2. Mở PowerShell tại thư mục tải xuống. Chạy `Get-FileHash .\OC11-Portable-vX.Y.Z.zip -Algorithm SHA256` với tên ZIP vừa tải. Đối chiếu cột `Hash` với dòng dành cho đúng tên ZIP trong `SHA256SUMS.txt`, bỏ qua khác biệt chữ hoa và chữ thường. Dừng cài đặt nếu mã khác nhau.
+3. Giải nén ZIP vào một thư mục trên Windows. Chạy `OC11.exe` để mở Web quản lý hoặc `OC11-POS.exe` để bán hàng.
+4. Vào **Web quản lý → Cài đặt** để đối chiếu phiên bản và 8 ký tự đầu của commit với tệp `VERSION` và `COMMIT` trong gói.
 
 ```text
 OC11-Portable/
 ├── OC11.exe
 ├── OC11-POS.exe
+├── VERSION
+├── COMMIT
+├── python-packages.txt
 ├── HUONG-DAN.txt
 └── data/
     ├── README.txt
@@ -94,10 +97,17 @@ Máy sử dụng Portable không cần cài Python hay Node.js. POS sẽ gọi E
 1. Sao lưu database trước khi nâng cấp.
 2. Giữ hai EXE từ cùng một bản build trong cùng thư mục.
 3. Nếu Windows khóa file đang chạy, đóng ứng dụng/process liên quan trước khi ghi đè.
-4. Thay hai EXE và giữ nguyên toàn bộ thư mục `data/`.
+4. Thay cả hai EXE và các tệp thông tin phiên bản cùng gói. Giữ nguyên toàn bộ thư mục `data/`.
 5. Khởi động lại, kiểm tra dữ liệu, POS và máy in.
 
 **Không xóa `data/oc11.db`, `data/settings.json` hoặc bản sao lưu khi cập nhật.** Không dùng database thật để thử nghiệm thay đổi schema chưa được kiểm chứng.
+
+### Quay về phiên bản cũ
+
+1. Dừng giao dịch và đồng bộ. Thoát hẳn OC11 và POS. Chép riêng cả thư mục `data/`, kể cả tệp WAL nếu có, các bản sao lưu và hai EXE hiện tại sang nơi an toàn.
+2. Tải bản cũ từ Releases, kiểm tra SHA-256 và giải nén riêng. Đối chiếu phiên bản schema mà bản cũ hỗ trợ với `PRAGMA user_version` trên bản sao database.
+3. **Nếu bản cũ dùng schema thấp hơn, phải khôi phục bản `oc11_before-upgrade_*.db` tương thích trước khi mở lại OC11.** Tìm trong thư mục sao lưu đã chọn hoặc `data/backups/`. Làm theo [hướng dẫn khôi phục thủ công](docs/features/backup-restore.md#khôi-phục-thủ-công-khi-không-dùng-được-web-quản-lý). Giữ riêng database mới để đối chiếu các giao dịch sau thời điểm sao lưu. Các giao dịch đó sẽ thiếu trong bản đã khôi phục. Nếu không có bản tương thích, dừng việc quay về bản cũ.
+4. Khi dữ liệu đã tương thích, thay cả hai EXE và các tệp thông tin phiên bản bằng bộ cũ. Kiểm tra phiên bản trên Web quản lý, đơn cuối, tồn kho và số dư quỹ trước khi bán tiếp.
 
 ### Sao lưu và khôi phục
 
@@ -188,7 +198,7 @@ Bản Portable ghi `data/logs/oc11.log` cho máy chủ và `data/logs/oc11-pos.l
 ### Kiểm thử backend (từ root repo)
 
 ```bash
-python -m pip install -r backend/requirements.txt
+python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 python -m pytest backend/tests
 ```
 
@@ -200,6 +210,8 @@ Trên Windows nếu dùng virtualenv của script setup, dùng `.venv\Scripts\py
 cd manager-web
 npm install
 npm run build
+npx playwright install chromium
+npm run test:e2e
 ```
 
 ### Build Android (từ root repo)
@@ -217,11 +229,15 @@ APK: `mobile-app/app/build/outputs/apk/debug/app-debug.apk`.
 
 | Workflow | Công việc | Artifact |
 | --- | --- | --- |
-| [OC11 CI](.github/workflows/ci.yml) | Pytest backend, build Manager Web; push/PR vào main | — |
-| [Build Windows Portable](.github/workflows/portable.yml) | Build frontend, kiểm tra CSS POS, PyInstaller, smoke test backend và nâng cấp; push main, PR liên quan hoặc chạy thủ công | `OC11-Portable` |
+| [OC11 CI](.github/workflows/ci.yml) | Workflow dùng chung do Portable gọi một lần. Chạy pytest, build web, kiểm tra CSS POS, test Node và toàn bộ Playwright | `manager-web-dist`, `playwright-report` |
+| [Build Windows Portable](.github/workflows/portable.yml) | Chạy khi có PR vào main, push main, tag `v*` hoặc chạy thủ công. Chỉ đóng gói sau khi CI đạt, dùng lại bản web đã kiểm thử. Kiểm tra khởi động, phiên bản, ZIP chẩn đoán và thay bản cũ trên Windows | `OC11-Portable` gồm ZIP và SHA-256 |
 | [Build Android APK](.github/workflows/android-apk.yml) | Build APK thử nghiệm khi thay đổi mã liên quan. Chạy thủ công với `release` để tạo bản đã ký | `OC11-NhapHang-APK`, `OC11-NhapHang-APK-Release` |
 
-Artifact Windows và Android được cấu hình lưu 30 ngày. Kiểm tra trạng thái từng workflow trước khi tải bản dùng thực tế.
+### Phát hành Windows
+
+- `VERSION` ở thư mục gốc là nguồn phiên bản ứng dụng theo mẫu `MAJOR.MINOR.PATCH`. Cập nhật qua PR trước khi phát hành. `/api/runtime` trả `version` và `commit`. Trường `build_version` vẫn dùng thời gian sửa EXE để nhận diện tiến trình cũ.
+- Chủ dự án quyết định lúc đẩy tag `v` nối với đúng nội dung `VERSION` trên commit đã duyệt. Tag sai bị từ chối trước khi chạy PyInstaller. Job `release` chỉ chạy khi push tag hợp lệ và mọi kiểm thử đạt. Chỉ job này có quyền ghi để tạo GitHub Release, đính kèm ZIP cùng `SHA256SUMS.txt`.
+- PR, push main và lần chạy thủ công tạo bản kiểm thử trong Actions. Artifact Portable và APK được giữ 30 ngày. Bản chính thức nằm trong Releases. Xem `python-packages.txt` trong ZIP để biết phiên bản PyInstaller và các gói Python đã dùng.
 
 ## 8. Quy trình phát triển nghiệp vụ
 

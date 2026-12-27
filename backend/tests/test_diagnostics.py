@@ -12,6 +12,7 @@ from fastapi import APIRouter, FastAPI, Response
 import pos_launcher
 from backend.app import backup, database, logging_setup, pos, request_logging, settings
 from backend.app.main import app
+from backend.app.version import COMMIT, VERSION
 
 URL = "/api/backup/diagnostics"
 SECRETS = ("Nguyễn Thị An", "0912345678", "token-private", "99900011122", "PAIR-473276")
@@ -84,7 +85,8 @@ def test_exception_traceback_and_bundle_are_private(logs, cashier_client, monkey
             "diagnostics.json", "logs/oc11.log", "logs/oc11-pos.log", "logs/oc11.log.1", "logs/oc11.log.2",
         }
         info = json.loads(archive.read("diagnostics.json"))
-        assert info["version"] == "123456"
+        assert info["build_version"] == "123456"
+        assert (info["version"], info["commit"]) == (VERSION, COMMIT)
         assert info["database"] == {"quick_check": "ok", "size_bytes": database.get_db_path().stat().st_size}
         assert info["backup"]["has_error"] and "folder" not in info["backup"]
         assert "pos_startup" in archive.read("logs/oc11-pos.log").decode()
@@ -151,7 +153,9 @@ def test_startup_schema_print_and_backup_errors(logs, monkeypatch, cashier_clien
         monkeypatch.setattr(launcher.uvicorn, "run", run)
         launcher.main()
         assert run.call_args.kwargs["log_config"] is None and not run.call_args.kwargs["access_log"]
-        assert records(logs)[0]["version"] == launcher.build_version()
+        startup = records(logs)[0]
+        assert startup["build_version"] == launcher.build_version()
+        assert (startup["version"], startup["commit"]) == (VERSION, COMMIT)
     database.init_db()
     with database.connect() as db:
         db.execute("PRAGMA user_version = 1")

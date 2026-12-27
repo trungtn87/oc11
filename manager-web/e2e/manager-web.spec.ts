@@ -126,3 +126,19 @@ test("manager warns on stale backups across pages and clears the warning on reco
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(error).toHaveCount(0);
 });
+
+test("settings show the running release and commit, never the EXE timestamp", async ({ page }) => {
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/runtime") {
+      return route.fulfill({ json: { version: "2.5.14", commit: "a3b4c5d6", build_version: "1798000000000" } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/");
+  await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
+  await expect(page.getByText("OC11 v2.5.14 · Commit a3b4c5d6", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
+  await expect(page.getByText("OC11 v2.5.14 · Commit a3b4c5d6", { exact: true })).toBeVisible();
+  await expect(page.getByText("1798000000000")).toHaveCount(0);
+});

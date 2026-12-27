@@ -21,6 +21,7 @@ manager-web/playwright-report/
 /build/
 /dist/
 /portable/
+/release/
 *.spec
 
 # IDE / OS
