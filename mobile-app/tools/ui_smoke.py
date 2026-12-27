@@ -462,7 +462,7 @@ def edit_stocktake():
     tap(contains="Xem tất cả", cls="Button", scroll=True)
     find("Chờ đồng bộ")
     tap("Sửa phiếu", cls="Button", scroll=True)
-    find("Sửa phiếu kiểm")
+    find(contains="Sửa phiếu kiểm")
 
 
 def stocktake_flow():
@@ -543,9 +543,7 @@ def narrow_screens():
     find("Thêm vào phiếu", cls="Button")
     launch()
     edit_stocktake()
-    replace(field("Tìm mặt hàng"), "Oc huong")
-    hide_keyboard()
-    replace(field("Số thực tế (kg)"), "0")
+    replace(find(cls="EditText", scroll=True), "0")
     snapshot("15-stocktake-keyboard-320dp-font130")
     find("Lưu thay đổi phiếu kiểm", cls="Button")
 

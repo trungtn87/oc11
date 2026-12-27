@@ -16,11 +16,13 @@ import android.text.style.StrikethroughSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -72,6 +74,7 @@ public final class StocktakeActivity extends Activity {
     private Map<Integer, JSONObject> editingConflictMap = new HashMap<>();
 
     // Shared view refs
+    private ScrollView contentScroll;
     private LinearLayout contentContainer;
     private LinearLayout footerContainer;
     private LinearLayout tabBar;
@@ -251,7 +254,8 @@ public final class StocktakeActivity extends Activity {
 
         contentContainer = ui.page();
         contentContainer.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(16));
-        root.addView(ui.scroll(contentContainer), new LinearLayout.LayoutParams(
+        contentScroll = ui.scroll(contentContainer);
+        root.addView(contentScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         root.addView(ui.divider());
@@ -366,7 +370,17 @@ public final class StocktakeActivity extends Activity {
                 : null);
     }
 
+    private void hideKeyboard() {
+        View focus = getCurrentFocus();
+        if (focus != null) {
+            InputMethodManager imm = getSystemService(InputMethodManager.class);
+            if (imm != null) imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+            focus.clearFocus();
+        }
+    }
+
     private void switchTab(String tab, String query) {
+        hideKeyboard();
         activeTab = tab;
         updateTabBadges();
         if (TAB_PENDING.equals(tab)) {
@@ -375,6 +389,9 @@ public final class StocktakeActivity extends Activity {
             renderHistoryTab();
         } else {
             renderNewTab(query);
+        }
+        if (contentScroll != null) {
+            contentScroll.post(() -> contentScroll.scrollTo(0, 0));
         }
     }
 
@@ -490,7 +507,7 @@ public final class StocktakeActivity extends Activity {
         int stroke = active ? AppUi.GREEN : (isDanger ? StocktakeHelper.CONFLICT_BORDER : AppUi.BORDER);
         chip.setTextColor(fg);
         chip.setBackground(ui.shape(bg, 20, stroke, 1));
-        chip.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7));
+        chip.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
         chip.setSingleLine(true);
         chip.setClickable(true);
         chip.setFocusable(true);
@@ -501,7 +518,7 @@ public final class StocktakeActivity extends Activity {
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMarginEnd(ui.dp(6));
+        lp.setMarginEnd(ui.dp(5));
         chipRow.addView(chip, lp);
     }
 
@@ -613,8 +630,9 @@ public final class StocktakeActivity extends Activity {
         clearBtn.setContentDescription("Xóa số thực tế của " + row.optString("item_name"));
         clearBtn.setTextSize(18);
         clearBtn.setTextColor(AppUi.MUTED);
-        clearBtn.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6));
-        clearBtn.setMinWidth(ui.dp(36));
+        clearBtn.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
+        clearBtn.setMinWidth(0);
+        clearBtn.setMinimumWidth(0);
         clearBtn.setVisibility(drafts.containsKey(id) && tracked ? View.VISIBLE : View.GONE);
         clearBtn.setOnClickListener(v -> actual.setText(""));
         fieldWrap.addView(clearBtn, new LinearLayout.LayoutParams(
@@ -1184,31 +1202,34 @@ public final class StocktakeActivity extends Activity {
         card.addView(head);
         card.addView(ui.space(8));
 
-        // 3-number comparison grid
+        // 3-number comparison grid with equal height across all 3 boxes
         LinearLayout grid = ui.row();
+        grid.setGravity(Gravity.TOP);
+        grid.setBaselineAligned(false);
 
         LinearLayout oldBox = makeNumBox("Mốc cũ", StocktakeHelper.formatQty(oldBase),
                 0xFFF6F8F7, AppUi.BORDER, true, 0xFF8A9A93);
-        grid.addView(oldBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        grid.addView(oldBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         LinearLayout newBox = makeNumBox("Tồn mới PC", StocktakeHelper.formatQty(newBase),
                 AppUi.GREEN_SOFT, StocktakeHelper.GREEN_BORDER, false, AppUi.GREEN);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
         nlp.setMarginStart(ui.dp(6));
         grid.addView(newBox, nlp);
 
         LinearLayout actualWrap = ui.column();
         actualWrap.setBackground(ui.shape(AppUi.SURFACE, 10, AppUi.GREEN, 1));
-        actualWrap.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5));
+        actualWrap.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6));
         TextView al = ui.text("Thực tế (sửa)", 10.5f, true);
         al.setTextColor(AppUi.GREEN);
         actualWrap.addView(al);
+        actualWrap.addView(ui.space(2));
         EditText actualInput = new EditText(this);
         actualInput.setSaveEnabled(false);
         actualInput.setSingleLine(true);
         actualInput.setBackground(null);
-        actualInput.setPadding(0, ui.dp(2), 0, ui.dp(2));
+        actualInput.setPadding(0, 0, 0, 0);
         actualInput.setTextSize(15);
         actualInput.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         actualInput.setTextColor(AppUi.TEXT);
@@ -1219,7 +1240,7 @@ public final class StocktakeActivity extends Activity {
         actualInput.setText(drafts.get(id));
         actualWrap.addView(actualInput);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f);
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
         alp.setMarginStart(ui.dp(6));
         grid.addView(actualWrap, alp);
         card.addView(grid);
