@@ -1,7 +1,9 @@
 import sqlite3
 import unicodedata
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from math import ceil
 from typing import Literal
-from datetime import date, datetime, time
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -234,6 +236,7 @@ def next_adjustment_code(
 # Shared as-of quantity, last valid purchase and unit selection for stock views.
 STOCK_SNAPSHOT = """
     SELECT i.id, i.name, i.is_active, i.is_stock_tracked, i.item_group_id, i.smallest_unit_id,
+        i.min_stock_quantity, i.target_stock_quantity,
         su.name AS smallest_unit_name, p.purchase_receipt_id, p.unit_id, pu.name AS purchase_unit_name,
         CASE WHEN dc.quantity_in_smallest_unit > 0 THEN du.name ELSE su.name END AS default_unit_name,
         CASE WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit ELSE 1 END AS default_factor,
@@ -255,6 +258,73 @@ STOCK_SNAPSHOT = """
         ORDER BY r.receipt_time DESC, line.id DESC LIMIT 1)
     LEFT JOIN units pu ON pu.id = p.unit_id
 """
+
+
+# Use the same threshold in both views, ignoring floating-point noise in summed movements.
+REORDER_DUE = """
+    is_active = 1 AND is_stock_tracked = 1 AND min_stock_quantity IS NOT NULL
+    AND ROUND(qty - min_stock_quantity, 12) <= 0
+"""
+
+
+class ReorderItem(BaseModel):
+    item_id: int
+    item_name: str
+    smallest_unit_name: str
+    stock_quantity: float
+    min_stock_quantity: float
+    target_stock_quantity: float | None
+    needed_quantity: float
+    average_daily_usage: float | None
+    last_purchase_unit_name: str | None
+    last_purchase_unit_price: int | None
+    last_purchase_conversion_factor: float | None
+    supplier_id: int | None
+    supplier_name: str | None
+    suggested_quantity: int | None
+
+
+@router.get("/reorder")
+def reorder() -> list[ReorderItem]:
+    now = vietnam_now()
+    first_day = date.fromisoformat(now[:10]) - timedelta(days=13)
+    # A movement on or before day one establishes coverage. No sales or an
+    # unmatched net reversal cannot establish a consumption rate.
+    with connect() as db:
+        rows = db.execute(f"""
+            WITH stock AS MATERIALIZED (
+                {STOCK_SNAPSHOT}
+                WHERE i.is_active=1 AND i.is_stock_tracked=1 AND i.min_stock_quantity IS NOT NULL
+            ), due AS (SELECT * FROM stock WHERE {REORDER_DUE})
+            SELECT d.id AS item_id, d.name AS item_name, d.smallest_unit_name,
+                   d.qty AS stock_quantity, d.min_stock_quantity, d.target_stock_quantity,
+                   ROUND(COALESCE(d.target_stock_quantity, d.min_stock_quantity) - d.qty, 12) AS needed_quantity,
+                   d.purchase_unit_name AS last_purchase_unit_name, d.unit_price AS last_purchase_unit_price,
+                   d.conversion_factor AS last_purchase_conversion_factor, s.id AS supplier_id, s.name AS supplier_name,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM inventory_movements WHERE item_id=d.id AND movement_time < :second_day
+                   ) THEN (
+                       SELECT CASE WHEN SUM(quantity_delta) <= 0 AND COUNT(*) FILTER (WHERE source_type='SALE') > 0
+                                   THEN -SUM(quantity_delta) / 14.0 END
+                       FROM inventory_movements
+                       WHERE item_id=d.id AND source_type IN ('SALE','SALE_VOID')
+                         AND movement_time BETWEEN :start AND :as_of
+                   ) END AS average_daily_usage
+            FROM due d
+            LEFT JOIN purchase_receipts r ON r.id=d.purchase_receipt_id
+            LEFT JOIN suppliers s ON s.id=r.supplier_id
+            ORDER BY s.id IS NULL, s.name COLLATE NOCASE, s.id, d.name COLLATE NOCASE, d.id
+        """, {"as_of": now, "start": first_day.isoformat(), "second_day": (first_day + timedelta(days=1)).isoformat()})
+        result = []
+        for row in rows:
+            # Only the actual receipt can tell us the purchase unit and pack size.
+            factor = row["last_purchase_conversion_factor"]
+            packs = None
+            if factor and factor > 0 and row["last_purchase_unit_name"]:
+                # Avoid an extra pack on exact decimal multiples (e.g. 2.1 / 0.3).
+                packs = ceil(Decimal(str(row["needed_quantity"])) / Decimal(str(factor)))
+            result.append(ReorderItem(**dict(row), suggested_quantity=packs))
+        return result
 
 
 @router.get("/stock", response_model=list[InventoryStockItem])

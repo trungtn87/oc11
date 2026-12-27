@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def get_db_path() -> Path:
@@ -434,6 +434,18 @@ def init_db() -> None:
                     CHECK (is_stock_tracked IN (0, 1))
                 """
             )
+
+        # Existing items are opted out until a minimum is configured.
+        if "min_stock_quantity" not in item_columns:
+            connection.execute("""
+                ALTER TABLE items ADD COLUMN min_stock_quantity REAL
+                CHECK (min_stock_quantity >= 0)
+            """)
+        if "target_stock_quantity" not in item_columns:
+            connection.execute("""
+                ALTER TABLE items ADD COLUMN target_stock_quantity REAL
+                CHECK (target_stock_quantity >= 0 AND target_stock_quantity >= min_stock_quantity)
+            """)
 
         connection.execute(
             """

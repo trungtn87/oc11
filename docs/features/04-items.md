@@ -20,6 +20,8 @@ Các dữ liệu trên thuộc các bảng nghiệp vụ riêng.
 - `item_group_id` — Nhóm hàng hóa.
 - `default_unit_id` — đơn vị mặc định khi nhập hàng/các nghiệp vụ.
 - `smallest_unit_id` — đơn vị nhỏ nhất dùng để hiển thị số lượng và làm chuẩn quy đổi.
+- `min_stock_quantity` — mức tối thiểu theo đơn vị nhỏ nhất. Để trống để tắt cảnh báo.
+- `target_stock_quantity` — mức mục tiêu theo đơn vị nhỏ nhất. Để trống để dùng mức tối thiểu.
 - `note`
 - `is_active`
 
@@ -60,6 +62,16 @@ Ví dụ Ốc hương:
 - Khi nhập hàng sau này, UI mặc định dùng `default_unit_id`, nhưng cho phép đổi sang các đơn vị quy đổi.
 - Tồn kho/cost/định lượng sẽ quy về `smallest_unit_id`.
 
+## Gợi ý đặt hàng
+
+Web quản lý nhập hai mức theo đơn vị mặc định rồi quy đổi trước khi lưu. Cả hai mức phải không âm nếu có giá trị. Mục tiêu phải lớn hơn hoặc bằng mức tối thiểu nếu đặt cả hai. Khi cập nhật qua API, bỏ qua trường để giữ giá trị cũ hoặc gửi `null` để xóa. Nâng cấp lên schema 12 để trống cả hai mức cho hàng cũ. Hai trường này không có trong danh mục đồng bộ Android.
+
+`GET /api/inventory/reorder` chỉ đọc. Danh sách và `reorder_count` của Tổng quan dùng cùng số tồn hiện tại, chỉ xét hàng đang hoạt động, theo dõi kho và có mức tối thiểu. Tồn bằng hoặc thấp hơn ngưỡng thì hàng xuất hiện, kể cả khi lượng cần mua bằng 0.
+
+- `needed_quantity` là phần thiếu để đạt mục tiêu (hoặc mức tối thiểu), tính theo đơn vị nhỏ nhất. Tồn −2 và mục tiêu 10 thì thiếu 12.
+- `suggested_quantity` là lượng thiếu chia cho hệ số trên dòng nhập gần nhất, làm tròn lên. Đơn vị, giá và nhà cung cấp lấy từ cùng lần nhập, bỏ qua phiếu đã hủy và phiếu trong tương lai. Nếu chưa từng nhập, các thông tin này và số lượng theo đơn vị nhập để trống.
+- `average_daily_usage` tính bằng lượng xuất bán trừ lượng hoàn do hủy bán, chia 14, theo đơn vị nhỏ nhất. Kỳ gồm hôm nay đến thời điểm xem và 13 ngày trước đó theo giờ Việt Nam. Để trống khi hàng chưa có biến động từ ngày đầu kỳ trở về trước, không có bán trong kỳ hoặc số hoàn lớn hơn số xuất.
+
 ## Migration
 Database cũ từ bản nháp có `item_type` + `unit_id` được tự động chuyển:
 - bỏ logic Loại hàng.
@@ -70,4 +82,5 @@ Database cũ từ bản nháp có `item_type` + `unit_id` được tự động 
 - `GET /api/items`
 - `POST /api/items`
 - `PUT /api/items/{item_id}`
+- `GET /api/inventory/reorder`
 - Không triển khai DELETE.

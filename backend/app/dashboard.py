@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from .business_time import VIETNAM
 from .database import connect
-from .inventory import STOCK_SNAPSHOT
+from .inventory import REORDER_DUE, STOCK_SNAPSHOT
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -60,7 +60,8 @@ WITH stock AS MATERIALIZED (
     {STOCK_SNAPSHOT}
     WHERE i.is_stock_tracked = 1
 ), totals AS (
-    SELECT COUNT(*) FILTER (WHERE is_active AND qty > 0) AS positive,
+    SELECT COUNT(*) FILTER (WHERE {REORDER_DUE}) AS reorder_count,
+           COUNT(*) FILTER (WHERE is_active AND qty > 0) AS positive,
            COUNT(*) FILTER (WHERE is_active AND qty = 0) AS zero,
            COUNT(*) FILTER (WHERE is_active AND qty < 0) AS negative,
            COALESCE(SUM(ROUND(qty * (1.0 * unit_price / conversion_factor)))
@@ -125,6 +126,7 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
         "from_date": from_date, "to_date": to_date, "as_of": now,
         "sales": dict(sales), "purchases": dict(purchases), "cash": dict(cash),
         "funds": dict(funds), "accounts": [dict(a, is_active=bool(a["is_active"])) for a in accounts],
+        "reorder_count": stock[0]["reorder_count"],
         "stock": {k: stock[0][k] for k in ("positive", "zero", "negative", "estimated_value")},
         "alerts": [{k: row[k] for k in ("id", "name", "quantity", "unit", "unit_price")}
                    for row in stock if row["id"] is not None],

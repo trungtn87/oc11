@@ -21,6 +21,14 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
+### Cần đặt hàng
+
+Trong **Web quản lý → Hàng hóa → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
+
+Mở **Kho → Cần đặt hàng** hoặc bấm số mặt hàng sắp hết ở **Tổng quan**. Hàng đang dùng và có theo dõi tồn sẽ xuất hiện khi tồn kho bằng hoặc dưới mức tối thiểu. Ví dụ, còn 24 lon, mục tiêu 60 lon và lần nhập gần nhất là thùng 24 lon thì cần thêm 36 lon, tương ứng 2 thùng. Nếu chưa có phiếu nhập hợp lệ, trang chỉ hiện lượng thiếu theo đơn vị nhỏ nhất.
+
+Bạn có thể sao chép từng nhóm nhà cung cấp, sao chép cả danh sách hoặc xuất CSV. Trang không tự tạo phiếu nhập hay gửi tin nhắn.
+
 ### Nhật ký thao tác
 
 Trên máy thu ngân, mở **Web quản lý → Nhật ký thao tác**. Chọn khoảng ngày, loại thao tác hoặc nhập mã chứng từ rồi bấm **Lọc**. Nhật ký dùng giờ Việt Nam theo thời điểm thao tác, kể cả khi sửa chứng từ của ngày kinh doanh khác. Mỗi trang có 25 dòng, mới nhất trước. Mở dấu **+** để xem mã yêu cầu và danh sách đơn nếu thao tác gộp.

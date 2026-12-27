@@ -242,3 +242,18 @@ def test_closed_day_purchase_can_retry_once_after_reopening(services, tmp_path):
         assert db.execute("SELECT COUNT(*) FROM purchase_receipts").fetchone()[0] == 1
         assert db.execute("SELECT SUM(quantity_delta) FROM inventory_movements").fetchone()[0] == 3
         assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (fund["id"],)).fetchone()[0] == 970000
+
+
+def test_reorder_settings_leave_android_catalog_unchanged(services):
+    pc, hub, mobile = services
+    connect(hub, mobile)
+    item, _ = create_item(pc)
+    original = mobile.get(BASE + "snapshot")
+    assert pc.put(f"/api/items/{item['id']}", json={
+        **item, "min_stock_quantity": 2, "target_stock_quantity": 5,
+    }).is_success
+    updated = mobile.get(BASE + "snapshot")
+    assert updated.status_code == 200
+    assert updated.content == original.content
+    assert "min_stock_quantity" not in updated.json()["items"][0]
+    assert mobile.get(BASE + "snapshot", headers={"If-None-Match": original.headers["etag"]}).status_code == 304

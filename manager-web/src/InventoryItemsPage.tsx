@@ -1,4 +1,4 @@
-import { buildItemPayload, ensureDefaultRow, ensureSmallestRow, type InventoryItemForm, type ConversionDraft } from "./itemConversions";
+import { buildItemPayload, ensureDefaultRow, ensureSmallestRow, stockLevelBinding, type InventoryItemForm, type ConversionDraft } from "./itemConversions";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Card, Form, Input, InputNumber, message, Modal, Select, Switch, Table, Tag, Typography } from "antd";
 import type { TableProps } from "antd";
@@ -216,6 +216,8 @@ export default function InventoryItemsPage() {
       item_group_id: item.item_group_id,
       default_unit_id: item.default_unit_id,
       smallest_unit_id: item.smallest_unit_id,
+      min_stock_quantity: item.min_stock_quantity,
+      target_stock_quantity: item.target_stock_quantity,
       note: item.note ?? "",
       is_active: item.is_active,
       is_stock_tracked: item.is_stock_tracked
@@ -404,7 +406,10 @@ export default function InventoryItemsPage() {
 
   const missingMasterData = activeGroups.length === 0 || activeUnits.length === 0;
   const selectedSmallestUnitId = form.getFieldValue("smallest_unit_id") as number | undefined;
-  const selectedDefaultUnitId = form.getFieldValue("default_unit_id") as number | undefined;
+  const selectedDefaultUnitId = Form.useWatch("default_unit_id", form);
+  const factor = conversions.find(row => row.unit_id === selectedDefaultUnitId)?.quantity_in_smallest_unit ?? null;
+  const levelBinding = stockLevelBinding(factor);
+  const unit = selectedDefaultUnitId ? unitLabel(selectedDefaultUnitId) : "";
 
   return (
     <>
@@ -598,6 +603,19 @@ export default function InventoryItemsPage() {
               />
             </Form.Item>
           </div>
+
+          <div className="item-form-grid">
+            <Form.Item label={`Tồn tối thiểu (${unit})`} name="min_stock_quantity" {...levelBinding}>
+              <InputNumber style={{ width: "100%" }} disabled={!factor} placeholder="Không cảnh báo" />
+            </Form.Item>
+            <Form.Item label={`Tồn mục tiêu (${unit})`} name="target_stock_quantity" {...levelBinding}>
+              <InputNumber style={{ width: "100%" }} disabled={!factor} placeholder="Dùng mức tối thiểu" />
+            </Form.Item>
+          </div>
+          <Typography.Paragraph type="secondary">
+            {factor ? "Khi tồn kho bằng hoặc dưới mức tối thiểu, hàng đang theo dõi sẽ hiện trong Cần đặt hàng."
+              : "Nhập hệ số quy đổi cho đơn vị mặc định bên dưới để đặt mức tồn."}
+          </Typography.Paragraph>
 
           <Form.Item
             label="Ghi chú"
