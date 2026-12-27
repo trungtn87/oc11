@@ -1,10 +1,10 @@
 name: OC11 CI
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   backend-test:
@@ -43,19 +43,33 @@ jobs:
         working-directory: manager-web
         run: npm run build
 
-      - name: Install browser for payment QR UI checks
+      - name: Verify POS styles and run web unit tests
+        working-directory: manager-web
+        run: |
+          node scripts/verify-pos-styles.mjs
+          node --test scripts/test-api.mjs scripts/test-item-conversions.mjs
+
+      - name: Install Chromium for Playwright
         working-directory: manager-web
         run: npx playwright install --with-deps chromium
 
-      - name: Verify optional QR on provisional bills
+      - name: Run all Playwright tests
         working-directory: manager-web
-        run: npm run test:payment-qr
+        run: npm run test:e2e
 
-      - name: Upload payment QR UI evidence
+      - name: Upload tested web build for Portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-web-dist
+          path: manager-web/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Playwright evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: payment-qr-ui
+          name: playwright-report
           path: |
             manager-web/test-results/
             manager-web/playwright-report/

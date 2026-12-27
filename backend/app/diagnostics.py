@@ -9,6 +9,7 @@ from .backup import _open_readonly, get_backup_status
 from .database import get_db_path
 from .logging_setup import BACKUPS, EVENT_FIELDS, MAX_BYTES, POS_LOG, SERVER_LOG, build_version
 from .settings import get_data_dir
+from .version import COMMIT, VERSION
 
 
 def _database_status() -> dict:
@@ -64,7 +65,9 @@ def _add_logs(archive: ZipFile) -> None:
 def diagnostics_zip() -> bytes:
     state = get_backup_status()
     summary = {
-        "version": build_version(),
+        "version": VERSION,
+        "commit": COMMIT,
+        "build_version": build_version(),
         "database": _database_status(),
         "backup": {
             "enabled": state["enabled"],

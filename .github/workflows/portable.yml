@@ -4,53 +4,48 @@ on:
   workflow_dispatch:
   pull_request:
     branches: ["main"]
-    paths:
-      - "backend/**"
-      - "manager-web/**"
-      - "launcher.py"
-      - "pos_launcher.py"
-      - ".github/workflows/portable.yml"
   push:
     branches: ["main"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
 
 concurrency:
   group: oc11-portable-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build-portable:
+    needs: checks
     runs-on: windows-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install manager web dependencies
-        working-directory: manager-web
-        run: npm ci
-
-      - name: Build manager web
-        working-directory: manager-web
-        run: npm run build
-
-      - name: Verify large POS controls in bundled CSS
-        run: node manager-web/scripts/verify-pos-styles.mjs
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Validate tag against VERSION and record commit
+        run: python -m scripts.portable prepare
+
+      - name: Download the tested web build
+        uses: actions/download-artifact@v4
+        with:
+          name: manager-web-dist
+          path: manager-web/dist
+
       - name: Install backend and packaging dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt
-          python -m pip install pyinstaller
+          python -m pip install -r backend/requirements.txt pyinstaller==6.22.3
+          python -m pip freeze --all | Set-Content -Encoding utf8 portable/OC11-Portable/python-packages.txt
 
       - name: Check native QR drawing without a printer
         run: python backend/scripts/check_payment_qr_windows.py
@@ -58,7 +53,9 @@ jobs:
       - name: Build OC11.exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name OC11 --collect-all zeroconf --add-data "manager-web/dist;static" launcher.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name OC11 --collect-all zeroconf `
+            --add-data "manager-web/dist;static" --add-data "portable/OC11-Portable/VERSION;." `
+            --add-data "portable/OC11-Portable/COMMIT;." launcher.py
 
       - name: Build OC11-POS.exe
         shell: pwsh
@@ -92,6 +89,10 @@ jobs:
 
             $runtime = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/runtime" -TimeoutSec 5
             $runtimePid = [int]$runtime.pid
+            if ($runtime.version -cne (Get-Content VERSION -Raw).Trim() -or
+                $runtime.commit -cne $env:GITHUB_SHA.Substring(0, 8) -or -not $runtime.build_version) {
+              throw "Portable version, commit or build fingerprint is incorrect."
+            }
 
             $android = Invoke-RestMethod -Method Post -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/android/status" -TimeoutSec 5
             if (-not $android.pc) { throw "Android HTTPS listener unavailable." }
@@ -113,7 +114,8 @@ jobs:
             Invoke-WebRequest -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/backup/diagnostics" -OutFile "$bundle.zip" -TimeoutSec 15
             Expand-Archive -Path "$bundle.zip" -DestinationPath $bundle
             $summary = Get-Content "$bundle/diagnostics.json" -Raw | ConvertFrom-Json
-            if ($summary.database.quick_check -ne "ok" -or $summary.version -ne $runtime.build_version) {
+            if ($summary.database.quick_check -ne "ok" -or $summary.version -cne $runtime.version -or
+                $summary.commit -cne $runtime.commit -or $summary.build_version -ne $runtime.build_version) {
               throw "Wrong diagnostics version or database status."
             }
             if (-not (Select-String -Path "$bundle/logs/oc11.log" -Pattern "schema_ready" -Quiet) -or
@@ -244,11 +246,11 @@ jobs:
           Copy-Item "dist/OC11-POS.exe" "portable/OC11-Portable/OC11-POS.exe"
 
           @"
-          OC11 Portable
+          OC11 Portable v$(Get-Content VERSION) - $($env:GITHUB_SHA.Substring(0, 8))
           =============
 
           Cach dung:
-          1. Giai nen file OC11-Portable.zip vao mot thu muc tren Windows.
+          1. Giai nen file OC11-Portable-v$(Get-Content VERSION).zip vao mot thu muc tren Windows.
           2. Chay OC11.exe de mo trang quan ly.
           3. Chay OC11-POS.exe de mo app ban hang PC. POS se tu khoi dong OC11.exe ngam neu backend chua chay.
           4. POS dung bo cuc Order / So do / Ban hang va dung chung database voi web quan ly.
@@ -281,7 +283,7 @@ jobs:
           - Khi can dung, bam OC11.exe; neu server dang chay, trinh duyet se mo ngay.
 
           Cap nhat:
-          - Tai ban OC11-Portable.zip moi.
+          - Tai ban OC11-Portable-v$(Get-Content VERSION).zip moi.
           - Khong can vao Task Manager de dong ban cu.
           - Chay OC11.exe ban moi; ban moi se nhan dien va tu thay the OC11 cu dang chiem cong 8000.
           - Neu OC11 da la dung ban moi, bam OC11.exe chi mo giao dien, khong khoi dong server lan 2.
@@ -295,10 +297,34 @@ jobs:
           Khong xoa cac file nay khi cap nhat ung dung.
           "@ | Set-Content -Encoding UTF8 "portable/OC11-Portable/data/README.txt"
 
-      - name: Upload portable ZIP
+      - name: Package Portable and generate SHA256SUMS.txt
+        run: python -m scripts.portable package
+
+      - name: Upload portable ZIP and checksum
         uses: actions/upload-artifact@v4
         with:
           name: OC11-Portable
-          path: portable/OC11-Portable/
+          path: release/
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build-portable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download smoke-tested ZIP and checksum
+        uses: actions/download-artifact@v4
+        with:
+          name: OC11-Portable
+      - name: Verify checksum and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="OC11-Portable-${GITHUB_REF_NAME}.zip"
+          sha256sum --check --strict SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$archive" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

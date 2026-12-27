@@ -64,4 +64,4 @@ Mở **Web quản lý → Cài đặt → Kết nối HĐĐT → Thử SePay eIn
 
 ## Kiểm thử
 
-Chạy `python -m pytest backend/tests` ở thư mục gốc. Trong `manager-web`, chạy `npm ci`, `npm run build`, `node scripts/verify-pos-styles.mjs` và `npm run test:payment-qr` với Chromium của Playwright. Thử nghiệm trên dữ liệu giả, sau đó kiểm tra lại bản Portable với máy in của quán.
+Chạy `python -m pytest backend/tests` ở thư mục gốc. Trong `manager-web`, chạy `npm ci`, `npm run build`, `node scripts/verify-pos-styles.mjs` và `npm run test:e2e` với Chromium của Playwright. Thử nghiệm trên dữ liệu giả, sau đó kiểm tra lại bản Portable với máy in của quán.

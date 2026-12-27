@@ -40,6 +40,7 @@ from .employees import router as employees_router
 from .suppliers import router as suppliers_router
 from .surcharge_presets import router as surcharge_presets_router
 from .units import router as units_router
+from .version import COMMIT, VERSION
 
 
 def _upgrade_and_initialize() -> None:
@@ -72,7 +73,8 @@ enable_docs = os.getenv("OC11_ENABLE_DOCS", "0" if portable else "1") == "1"
 
 app = FastAPI(
     title="OC11 API",
-    version="0.1.0",
+    version=VERSION,
+    description=f"OC11 commit {COMMIT}",
     lifespan=lifespan,
     openapi_url="/openapi.json" if enable_docs else None,
     docs_url="/docs" if enable_docs else None,
@@ -149,6 +151,8 @@ def health() -> dict[str, str]:
 def runtime_info() -> dict[str, str | int]:
     return {
         "app": "OC11",
+        "version": VERSION,
+        "commit": COMMIT,
         "pid": os.getpid(),
         "executable": os.getenv("OC11_EXECUTABLE", ""),
         "build_version": os.getenv("OC11_BUILD_VERSION", ""),

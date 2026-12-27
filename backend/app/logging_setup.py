@@ -13,7 +13,7 @@ from .settings import get_data_dir
 
 SERVER_LOG = "oc11.log"
 POS_LOG = "oc11-pos.log"
-EVENT_FIELDS = ("method", "route", "status", "duration_ms", "version", "schema_from", "schema_to")
+EVENT_FIELDS = ("method", "route", "status", "duration_ms", "version", "commit", "build_version", "schema_from", "schema_to")
 MAX_BYTES = 5 * 1024 * 1024
 BACKUPS = 4  # Five files including the active one.
 request_id = ContextVar("request_id", default=None)
