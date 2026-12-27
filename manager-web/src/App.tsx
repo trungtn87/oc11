@@ -16,6 +16,7 @@ import InventoryStockPage from "./InventoryStockPage";
 import ConsumptionPage from "./ConsumptionPage";
 import MenuGroupsPage from "./MenuGroupsPage";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
+import ReductionSetting from "./ReductionSetting";
 import SurchargesPage from "./SurchargesPage";
 
 import { isPageKey, pageTitles, type PageKey } from "./navigation";
@@ -119,6 +120,7 @@ const menuItems: NonNullable<MenuProps["items"]> = [
     children: [
       pageItem("report-closing", <AuditOutlined />, "Chốt ngày"),
       pageItem("report-revenue", <FileTextOutlined />, "Doanh thu"),
+      pageItem("report-kitchen", <FileTextOutlined />, "Giảm/hủy món"),
       pageItem("report-stock", <FileTextOutlined />, "Tồn kho"),
       pageItem("report-purchases", <FileTextOutlined />, "Nhập hàng"),
       pageItem("report-cash", <FileTextOutlined />, "Thu chi"),
@@ -189,7 +191,7 @@ function App() {
 
     if (page === "report-revenue" || page === "report-purchases" ||
         page === "report-stock" || page === "report-cash" ||
-        page === "report-profit" || page === "report-closing") {
+        page === "report-profit" || page === "report-kitchen" || page === "report-closing") {
       const reportDay = page === "report-stock" ? calendarDay : todayKey;
       return <ReportsPage key={reportDay} page={page} today={reportDay} />;
     }
@@ -243,7 +245,7 @@ function App() {
     }
 
     if (page === "menu-kitchen-print") {
-      return <MenuKitchenPrintSettings />;
+      return <><ReductionSetting /><MenuKitchenPrintSettings /></>;
     }
 
     if (page === "menu-groups") {

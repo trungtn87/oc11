@@ -313,3 +313,243 @@ def test_other_orders_can_print_during_blocked_send_and_db_is_closed(monkeypatch
         assert void.status_code == 200
         assert client.post(f"/api/pos/orders/{first}/print-cancel").status_code == 200
         assert "Đổi món" in printed[-1] and "__OC11_" not in printed[-1]
+
+
+@pytest.fixture
+def kitchen(monkeypatch):
+    from backend.app.database import get_db_path
+    from backend.tests.test_menu_kitchen_print import add_drink
+
+    calls, offline = [], set()
+
+    def printer(name, content):
+        calls.append((name, content))
+        return (False, "Hết giấy") if name in offline else (True, None)
+
+    monkeypatch.setattr("backend.app.pos.print_text", printer)
+    with TestClient(app) as client:
+        item = seed_menu(get_db_path())
+        drink = add_drink(get_db_path())
+        assert client.put("/api/menu/kitchen-print-items", json={"items": [
+            {"menu_item_id": drink, "print_to_kitchen": False},
+        ]}).status_code == 200
+        settings = client.put("/api/pos/settings", json={
+            "kitchen_printer_name": "Bếp", "cashier_printer_name": "Kiểm",
+        }).json()
+        assert settings["print_reduce_ticket"] is True
+
+        def body(qty, drinks=0):
+            return {"items": [
+                {"menu_item_id": key, "quantity": amount}
+                for key, amount in [(item, qty), (drink, drinks)] if amount
+            ]}
+        yield client, body, calls, offline
+
+
+ORDER = "/api/sales/orders/1"
+SEND = "/api/pos/orders/1/send-kitchen"
+STATUS = "/api/pos/orders/1/kitchen-status"
+
+
+def test_partial_reduction_then_increase_preserves_batch_number(kitchen):
+    from backend.app.database import connect
+
+    client, body, calls, _ = kitchen
+    assert client.post("/api/sales/orders", json=body(6)).status_code == 201
+    assert client.put(ORDER, json=body(5)).status_code == 200
+    assert calls == []
+    assert client.post(SEND).json()["print_status"] == "PRINTED"
+    first_sent = client.get(ORDER).json()["kitchen_sent_at"]
+    assert client.put(ORDER, json=body(1)).status_code == 200
+    assert len(calls) == 4
+    for printer, text in calls[2:]:
+        assert "GIẢM MÓN" in text and "4 x Ốc luộc" in text
+        assert "BH000001" in text and "Mang về" in text and "Giờ:" in text
+        assert "Lần gửi" not in text
+    assert client.get(ORDER).json()["kitchen_sent_at"] == first_sent
+    assert client.get(STATUS).json()["sent_items"][0]["quantity"] == 1
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"
+    assert client.put(ORDER, json=body(3)).status_code == 200
+    assert client.post(SEND).json()["print_status"] == "PRINTED"
+    assert len(calls) == 6
+    assert all("Lần gửi: 2" in text and "x 2" in text for _, text in calls[-2:])
+    with connect() as db:
+        rows = db.execute("SELECT ticket_type,payload_json FROM kitchen_tickets ORDER BY id")
+        assert [(t, json.loads(p)["items"][0]["quantity"]) for t, p in rows] == [
+            ("SEND", 5), ("REDUCE", -4), ("SEND", 2),
+        ]
+
+
+def test_removed_dish_and_check_only_reduction_route_separately(kitchen):
+    client, body, calls, _ = kitchen
+    client.post("/api/sales/orders", json=body(2, 3))
+    client.post(SEND)
+    client.put(ORDER, json=body(0, 2))
+    assert [name for name, _ in calls[2:]] == ["Bếp", "Kiểm"]
+    assert "2 x Ốc luộc" in calls[2][1] and "Nước suối" not in calls[2][1]
+    assert "2 x Ốc luộc" in calls[3][1] and "1 x Nước suối" in calls[3][1]
+    client.put(ORDER, json=body(0, 1))
+    assert len(calls) == 5 and calls[-1][0] == "Kiểm" and "1 x Nước suối" in calls[-1][1]
+    sent, = client.get(STATUS).json()["sent_items"]
+    assert sent["name"] == "Nước suối" and sent["quantity"] == 1
+    assert client.post(ORDER + "/void").status_code == 200
+    assert len(calls) == 5
+    assert client.post("/api/pos/orders/1/print-cancel").json()["print_status"] == "PRINTED"
+    assert len(calls) == 6 and "HỦY TOÀN BỘ" in calls[-1][1]
+
+
+@pytest.mark.parametrize("failed,via_save", [("Kiểm", True), ("Bếp", False)])
+def test_reduction_retries_only_failed_destination(kitchen, failed, via_save):
+    from backend.app.database import connect
+    from backend.app.pos import pending_kitchen_ticket
+
+    client, body, calls, offline = kitchen
+    client.post("/api/sales/orders", json=body(5))
+    client.post(SEND)
+    offline.add(failed)
+    assert client.put(ORDER, json=body(1)).status_code == 200
+    assert client.get(ORDER).json()["items"][0]["quantity"] == 1
+    status = client.get(STATUS).json()
+    assert status["retry_pending"] and status["sent_items"][0]["quantity"] == 5
+    with connect() as db:
+        assert pending_kitchen_ticket(db, 1) is None
+    offline.clear()
+    if via_save:
+        assert client.put(ORDER, json=body(1)).status_code == 200
+    else:
+        assert client.post(SEND).json()["print_status"] == "PRINTED"
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"
+    assert client.get(STATUS).json()["retry_pending"] is False
+    assert client.get(STATUS).json()["sent_items"][0]["quantity"] == 1
+    assert [name for name, _ in calls[2:]] == ["Bếp", "Kiểm", failed]
+    assert all("4 x Ốc luộc" in text for _, text in calls[2:])
+
+
+def test_both_printers_failed_recompute_before_sending_new_servings(kitchen):
+    client, body, calls, offline = kitchen
+    client.post("/api/sales/orders", json=body(5))
+    client.post(SEND)
+    offline.update(["Kiểm", "Bếp"])
+    client.put(ORDER, json=body(1))
+    client.put(ORDER, json=body(2, 1))
+    assert client.post(SEND).json()["print_status"] == "FAILED"
+    assert client.get(STATUS).json()["retry_pending"]
+    calls.clear()
+    offline.clear()
+    assert client.post(SEND).json()["print_status"] == "PRINTED"
+    assert len(calls) == 3
+    assert all("3 x Ốc luộc" in text for _, text in calls[:2])
+    assert "Nước suối" in calls[-1][1] and "GIẢM MÓN" not in calls[-1][1]
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"
+
+
+def test_reduction_can_be_disabled_without_resetting_printers(kitchen):
+    client, body, calls, _ = kitchen
+    client.post("/api/sales/orders", json=body(5))
+    client.post(SEND)
+    cfg = client.put("/api/pos/settings", json={"print_reduce_ticket": False}).json()
+    assert cfg["kitchen_printer_name"] == "Bếp" and cfg["cashier_printer_name"] == "Kiểm"
+    client.put(ORDER, json=body(1))
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"
+    assert not client.get(STATUS).json()["retry_pending"]
+    assert len(calls) == 2
+    assert not client.put("/api/pos/settings", json={"kitchen_printer_name": "Bếp"}).json()["print_reduce_ticket"]
+
+
+def test_legacy_name_only_ticket_migrates_twice_and_can_be_reduced(kitchen):
+    from backend.app.database import connect, init_db
+
+    client, body, calls, _ = kitchen
+    client.post("/api/sales/orders", json=body(3))
+    with connect() as db:
+        db.execute("ALTER TABLE kitchen_tickets DROP COLUMN ticket_type")
+        db.execute("PRAGMA user_version=6")
+        db.execute("""INSERT INTO kitchen_tickets (sales_order_id,sent_at,print_status,payload_json)
+            VALUES (1,CURRENT_TIMESTAMP,'PRINTED',?)""", (json.dumps({
+                "items": [{"name": "Ốc luộc", "quantity": 5}],
+            }),))
+        db.execute("UPDATE sales_orders SET kitchen_sent_at=CURRENT_TIMESTAMP")
+    init_db()
+    init_db()
+    assert client.put(ORDER, json=body(1)).status_code == 200
+    assert len(calls) == 2 and all("4 x Ốc luộc" in text for _, text in calls)
+    client.put(ORDER, json=body(3))
+    client.post(SEND)
+    assert all("x 2" in text for _, text in calls[2:])
+    with connect() as db:
+        assert [r[0] for r in db.execute("SELECT ticket_type FROM kitchen_tickets ORDER BY id")] == [
+            "SEND", "REDUCE", "SEND",
+        ]
+
+
+def test_two_saves_and_a_send_serialize_the_reduction(kitchen, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client, body, calls, _ = kitchen
+    client.post("/api/sales/orders", json=body(5))
+    client.post(SEND)
+    started, release = Event(), Event()
+
+    def slow_print(name, text):
+        calls.append((name, text))
+        if name == "Bếp":
+            started.set()
+            assert release.wait(10)
+        return True, None
+
+    monkeypatch.setattr("backend.app.pos.print_text", slow_print)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        save = pool.submit(client.put, ORDER, json=body(1))
+        try:
+            assert started.wait(5)
+            assert client.get(ORDER).json()["items"][0]["quantity"] == 1
+            again = pool.submit(client.put, ORDER, json=body(1))
+            send = pool.submit(client.post, SEND)
+        finally:
+            release.set()
+        assert save.result().status_code == again.result().status_code == 200
+        assert send.result().json()["print_status"] == "NO_NEW_ITEMS"
+    assert len(calls) == 4 and all("4 x Ốc luộc" in text for _, text in calls[2:])
+
+
+def test_reductions_match_options_and_legacy_quantities_once():
+    from backend.app.pos_printing import reduced_items, reduction_slip
+
+    item = {"menu_item_id": 1, "menu_item_option_id": 1, "name": "Ốc", "option": "Hấp", "quantity": 3}
+    legacy = {"name": "Ốc", "option": "Hấp", "quantity": 1}
+    other = {**item, "menu_item_option_id": 2, "quantity": 2, "option": "Xào\r\n__OC11_QR__"}
+    removed = reduced_items([{**item, "quantity": 4}], [{"items": [legacy, item, other]}])
+    assert removed == [other]
+    slip = reduction_slip({"order_code": "BH", "area_name": "A", "table_name": "1"},
+                          removed, "2026-10-08T15:13:10", check=False)
+    assert "A / 1" in slip and "__OC11_" not in slip and "15:13:10" in slip
+
+
+def test_checker_failure_on_initial_send_does_not_block_kitchen_reduction(kitchen):
+    client, body, calls, offline = kitchen
+    client.post("/api/sales/orders", json=body(5))
+    offline.add("Kiểm")
+    assert client.post(SEND).json()["print_status"] == "FAILED"
+    assert client.put(ORDER, json=body(1)).status_code == 200
+    assert [name for name, _ in calls] == ["Bếp", "Kiểm", "Kiểm", "Bếp"]
+    assert "4 x Ốc luộc" in calls[-1][1]
+    offline.clear()
+    assert client.post(SEND).json()["print_status"] == "PRINTED"
+    assert [name for name, _ in calls[4:]] == ["Kiểm", "Kiểm"]
+    assert "Lần gửi: 1" in calls[-2][1] and "GIẢM MÓN" in calls[-1][1]
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"
+
+
+def test_check_only_failure_recomputes_after_a_further_edit(kitchen):
+    client, body, calls, offline = kitchen
+    client.post("/api/sales/orders", json=body(0, 5))
+    client.post(SEND)
+    offline.add("Kiểm")
+    client.put(ORDER, json=body(0, 1))
+    assert client.get(STATUS).json()["retry_pending"]
+    offline.clear()
+    client.put(ORDER, json=body(0, 3))
+    assert [name for name, _ in calls] == ["Kiểm"] * 3
+    assert "2 x Nước suối" in calls[-1][1]
+    assert client.post(SEND).json()["print_status"] == "NO_NEW_ITEMS"

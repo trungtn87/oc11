@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def get_db_path() -> Path:
@@ -1133,6 +1133,11 @@ def init_db() -> None:
                 "PRAGMA table_info(kitchen_tickets)"
             ).fetchall()
         }
+        if "ticket_type" not in ticket_columns:
+            connection.execute(
+                "ALTER TABLE kitchen_tickets ADD COLUMN ticket_type TEXT NOT NULL DEFAULT 'SEND' "
+                "CHECK (ticket_type IN ('SEND', 'REDUCE'))"
+            )
         if "kitchen_print_ok" not in ticket_columns:
             connection.execute(
                 "ALTER TABLE kitchen_tickets ADD COLUMN kitchen_print_ok INTEGER"
@@ -1292,6 +1297,12 @@ def init_db() -> None:
                 FOREIGN KEY (sales_order_id)
                     REFERENCES sales_orders(id) ON DELETE CASCADE
             )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sales_order_revisions_time
+            ON sales_order_revisions (created_at, id)
             """
         )
         connection.execute(

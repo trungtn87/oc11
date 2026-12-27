@@ -6,7 +6,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -844,16 +844,47 @@ def ensure_not_invoiced(row: sqlite3.Row) -> None:
         )
 
 
+def revision_items(connection: sqlite3.Connection, order_id: int) -> list[dict]:
+    extras = defaultdict(list)
+    for extra in connection.execute(
+        """SELECT e.sales_order_item_id, e.name, e.amount
+           FROM sales_order_item_surcharges e
+           JOIN sales_order_items l ON l.id=e.sales_order_item_id
+           WHERE l.sales_order_id=? ORDER BY e.id""", (order_id,),
+    ):
+        extras[extra["sales_order_item_id"]].append({"name": extra["name"], "amount": extra["amount"]})
+    return [
+        {
+            "menu_item_id": line["menu_item_id"],
+            "menu_item_option_id": line["menu_item_option_id"],
+            "name": line["item_name_snapshot"],
+            "option": line["option_name_snapshot"],
+            "quantity": line["quantity"],
+            "unit_price": line["unit_price"],
+            "note": line["note"],
+            "surcharges": extras[line["id"]],
+        }
+        for line in select_order_items(connection, order_id)
+    ]
+
+
 def record_order_revision(
     connection: sqlite3.Connection,
     row: sqlite3.Row,
     *,
     action: str,
     new_total_amount: int | None,
+    items_before: list[dict],
+    items_after: list[dict],
+    changed_at: str,
     reason: str | None = None,
 ) -> None:
     snapshot = {
         "order_code": row["order_code"],
+        "items_before": items_before,
+        "items_after": items_after,
+        "after_kitchen": bool(row["kitchen_sent_at"]),
+        "business_day": business_day(changed_at).isoformat(),
         "status": row["status"],
         "total_amount": int(row["total_amount"]),
         "actual_received_amount": (
@@ -877,9 +908,10 @@ def record_order_revision(
             previous_total_amount,
             new_total_amount,
             reason,
-            snapshot_json
+            snapshot_json,
+            created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (
             int(row["id"]),
@@ -888,6 +920,7 @@ def record_order_revision(
             new_total_amount,
             clean_text(reason),
             json.dumps(snapshot, ensure_ascii=False),
+            changed_at,
         ),
     )
 
@@ -1405,7 +1438,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
 
 
 @router.put("/orders/{order_id}", response_model=SaleOrderOutput)
-def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
+def update_order(order_id: int, payload: SaleOrderInput, background_tasks: BackgroundTasks) -> SaleOrderOutput:
     changed_at = normalize_datetime(None)
 
     with connect() as connection:
@@ -1509,6 +1542,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             closed_day_reason=payload.closed_day_reason,
         )
 
+        items_before = revision_items(connection, order_id)
         total = update_order_items(connection, existing, payload.items, order_time)
         connection.execute(
             "DELETE FROM sales_order_surcharges WHERE sales_order_id = ?",
@@ -1575,6 +1609,9 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             existing,
             action="UPDATE",
             new_total_amount=total,
+            items_before=items_before,
+            items_after=revision_items(connection, order_id),
+            changed_at=changed_at,
         )
 
         connection.execute(
@@ -1642,6 +1679,15 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
+
+        # A check-only slip has no kitchen_sent_at. A previous print failure
+        # must also be retried on a subsequent save with no item changes.
+        if output.status == "OPEN" and connection.execute(
+            "SELECT 1 FROM kitchen_tickets WHERE sales_order_id=? LIMIT 1", (order_id,),
+        ).fetchone():
+            from .pos import print_order_reductions
+
+            background_tasks.add_task(print_order_reductions, order_id)
 
     if receipt_image.paid(output) or old_fund_account_id is not None:
         output.receipt_image_saved = receipt_image.sync_archive(output)
@@ -1848,6 +1894,9 @@ def void_order(
             order,
             action="DELETE",
             new_total_amount=None,
+            items_before=revision_items(connection, order_id),
+            items_after=[],
+            changed_at=voided_at,
             reason=reason_clean,
         )
 
