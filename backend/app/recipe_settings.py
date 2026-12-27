@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, StrictBool
 
 from .database import connect
-from .settings import load_settings, update_settings
+from .settings import load_settings
+from .audited_settings import update_settings
 from .sync_service import local_only
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(local_only)])
@@ -19,7 +20,7 @@ def get_recipe_settings() -> RecipeSettings:
 
 @router.put("/recipes")
 def set_recipe_settings(form: RecipeSettings) -> RecipeSettings:
-    update_settings(lambda settings: settings.update(form.model_dump()))
+    update_settings("recipes", lambda settings: settings.update(form.model_dump()))
     return form
 
 

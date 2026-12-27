@@ -10,6 +10,7 @@ import socket
 import tempfile
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import ifaddr
@@ -22,6 +23,8 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
+from .audited_settings import commit_file, recover_file
+from .database import connect
 from .api_access import api_request_allowed
 from .request_logging import install_request_logging
 from .settings import get_data_dir
@@ -132,6 +135,16 @@ class Hub:
         tmp.write_text(json.dumps(obj, ensure_ascii=False), "utf8")
         tmp.replace(self.folder / (name + ".json"))
 
+    def change_devices(self, devices, action):
+        if devices == self.devices:
+            return
+        path = self.folder / "devices.json"
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            recover_file(db, path)
+            commit_file(db, path, lambda: self.save("devices", devices), "android_" + action)
+        self.devices = devices
+
     def command(self, action, identifier=""):
         with self.lock:
             if self.until <= time.monotonic():
@@ -143,14 +156,12 @@ class Hub:
             elif action == "approve":
                 if not self.pending or self.pending["id"] != identifier:
                     raise HTTPException(409, "Yêu cầu đã hết hạn.")
-                self.devices[identifier] = self.pending["model"]
-                self.save("devices", self.devices)
+                self.change_devices({**self.devices, identifier: self.pending["model"]}, action)
                 self.pending = None
             elif action == "cancel":
                 self.pending = self.ticket = None
             elif action == "revoke":
-                self.devices.pop(identifier, None)
-                self.save("devices", self.devices)
+                self.change_devices({k: v for k, v in self.devices.items() if k != identifier}, action)
             qr = dict(pc=self.pc, name=self.name, pin=self.pin, port=PORT,
                       ips=addresses(), ticket=self.ticket) if self.ticket else None
             return dict(name=self.name, pc=self.pc, qr=qr, pending=self.pending,
@@ -270,7 +281,7 @@ def phone_app(hub):
     def identity_check():
         return {"pc": hub.pc}
 
-    install_request_logging(app)
+    install_request_logging(app, android=True)
     app.include_router(data_router)
     return app
 

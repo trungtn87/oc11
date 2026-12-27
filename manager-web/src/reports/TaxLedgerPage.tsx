@@ -30,7 +30,7 @@ import {
   SearchOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
-import { request } from "../api";
+import { clientHeaders, request } from "../api";
 import { dateText, money, n } from "./model";
 import "./taxLedger.css";
 
@@ -474,7 +474,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         kind,
       });
       const response = await fetch(`${API}/export.csv?${params}`, {
-        headers: { "X-OC11-Local": "1" },
+        headers: clientHeaders,
       });
       if (!response.ok) {
         throw new Error("Không xuất được tệp CSV.");

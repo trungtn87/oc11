@@ -4,6 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
+from .audit import record
 from .backup import request_backup
 from .cost_recipes import (
     calculate_recipe,
@@ -1313,18 +1314,22 @@ def save_kitchen_print_items(payload: KitchenPrintBatch) -> list[KitchenPrintIte
     if len(ids) != len(set(ids)):
         raise HTTPException(status_code=422, detail="Món bị lặp trong danh sách.")
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         existing = {
-            int(row["id"]) for row in connection.execute(
-                f"SELECT id FROM menu_items WHERE id IN ({','.join('?' for _ in ids)})",
+            int(row["id"]): bool(row["print_to_kitchen"]) for row in connection.execute(
+                f"SELECT id, print_to_kitchen FROM menu_items WHERE id IN ({','.join('?' for _ in ids)})",
                 ids,
             )
         }
-        if existing != set(ids):
+        if existing.keys() != set(ids):
             raise HTTPException(status_code=404, detail="Có món không còn tồn tại. Vui lòng tải lại.")
         connection.executemany(
             "UPDATE menu_items SET print_to_kitchen = ? WHERE id = ?",
             [(int(row.print_to_kitchen), row.menu_item_id) for row in payload.items],
         )
+        changed = [row.menu_item_id for row in payload.items if existing[row.menu_item_id] != row.print_to_kitchen]
+        if changed:
+            record(connection, "SETTINGS_CHANGE", "SETTINGS", "kitchen_items", ids=changed, count=len(changed))
         connection.commit()
     request_backup(reason="menu-kitchen-print-settings")
     return list_kitchen_print_items()
@@ -1499,6 +1504,17 @@ def update_menu_item(
             ),
         )
         replace_menu_item_ingredients(connection, menu_item_id, payload.ingredients)
+        old_prices = {row["service_option_id"]: row["extra_price"]
+                      for row in select_options(connection, menu_item_id)}
+        new_prices = {option.service_option_id: option.extra_price for option in payload.options}
+        changes = [
+            {"option": key, "before": old_prices.get(key), "after": new_prices.get(key)}
+            for key in sorted(old_prices.keys() | new_prices.keys())
+            if old_prices.get(key, 0) != new_prices.get(key, 0)
+        ]
+        if changes or existing["base_price"] != payload.base_price:
+            record(connection, "MENU_PRICE", "MENU", menu_item_id, code=name,
+                   previous=existing["base_price"], amount=payload.base_price, options=changes)
         replace_menu_item_options(connection, menu_item_id, payload.options)
         if ingredients_changed:
             set_menu_item_base_reference_to_current(connection, menu_item_id)

@@ -6,6 +6,7 @@ from datetime import date, datetime, time
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from .audit import record
 from .backup import request_backup
 from .business_time import vietnam_now, vietnam_time
 from .database import connect
@@ -578,6 +579,8 @@ def create_stock_adjustment(
                 reason if note is None else f"{reason} - {note}",
             ),
         )
+        record(connection, "STOCK_ADJUST", "STOCK", adjustment_id, code=adjustment_code,
+               item_id=payload.item_id, system=system_quantity, actual=actual_quantity, reason=reason)
         connection.commit()
 
         created = connection.execute(

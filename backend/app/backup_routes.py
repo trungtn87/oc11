@@ -10,7 +10,8 @@ from . import backup_restore
 from .backup import backup_database, get_backup_status
 from .diagnostics import diagnostics_zip
 from .pos_reports import export_pos
-from .settings import default_backup_folder, update_settings
+from .settings import default_backup_folder
+from .audited_settings import update_settings
 from .sync_service import local_only
 
 router = APIRouter(
@@ -24,7 +25,7 @@ def _set_backup_folder(folder: Path, *, google_drive: bool) -> None:
         settings["backup_enabled"] = True
         settings["google_drive_configured"] = google_drive
 
-    update_settings(apply)
+    update_settings("backup", apply)
 
 
 @router.get("/diagnostics", response_class=Response)

@@ -1,3 +1,4 @@
+import { clientHeaders } from "./api";
 import { useEffect, useState } from "react";
 import { Alert, Button, Modal, Spin, message } from "antd";
 import { CopyOutlined, DownloadOutlined, PictureOutlined } from "@ant-design/icons";
@@ -48,7 +49,7 @@ function ReceiptPreview({ order, close }: { order: Receipt; close: () => void })
     setError("");
     async function load() {
       const response = await fetch("/api/sales/orders/" + order.id + "/receipt.png", {
-        headers: { "X-OC11-Local": "1" },
+        headers: clientHeaders,
         signal: controller.signal,
         cache: "no-store",
       });

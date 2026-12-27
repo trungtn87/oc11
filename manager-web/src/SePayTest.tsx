@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Tag, Typography } from "antd";
-import { request } from "./api";
+import { clientHeaders, request } from "./api";
 import "./sepayTest.css";
 
 const root = "/api/einvoice/sepay-test";
@@ -124,7 +124,7 @@ export function SePayTest({ onClose, fromOrders = false }: { onClose: () => void
   async function download(kind: "pdf" | "xml") {
     if (!session || !run) return;
     const res = await fetch(path + "/files/" + kind, {
-      headers: { ...headers(session), "X-OC11-Local": "1" }, cache: "no-store", signal: AbortSignal.timeout(100000),
+      headers: { ...headers(session), ...clientHeaders }, cache: "no-store", signal: AbortSignal.timeout(100000),
     });
     if (!res.ok || !res.headers.get("Content-Type")?.startsWith("application/" + kind))
       throw new Error("Chưa tải được tệp. Thử tải lại sau hoặc kết nối lại. Không phát hành lại.");

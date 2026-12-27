@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import sync_service
+from backend.app.database import connect as connect_db
 from backend.app.main import app
 from backend.app.sync_service import Hub, phone_app
 from backend.tests.test_purchase_receipts import (
@@ -134,13 +135,17 @@ def test_stale_stocktake_and_replay(services):
     line = dict(item_id=item["id"], expected_quantity=0, expected_revision=0, actual_quantity=3)
     body = dict(client_sync_id="test-stock-001", items=[line])
     path = BASE + "stocktake/"
-    first = mobile.post(path+"send", json=body)
+    first = mobile.post(path+"send", json=body, headers={"X-OC11-Channel": "MANAGER"})
     assert first.status_code == 200
     assert mobile.post(path+"check", json=body).json() == first.json()
     assert mobile.post(path+"send", json=body).json() == first.json()
     stale = mobile.post(path+"send", json=dict(body, client_sync_id="test-stock-002"))
     assert stale.status_code == 409
     assert stale.json()["detail"]["items"][0]["item_id"] == item["id"]
+    with connect_db() as db:
+        row, = db.execute("SELECT * FROM audit_log WHERE action='STOCK_ADJUST'")
+        assert row["request_id"] == first.headers["X-Request-ID"]
+        assert row["channel"] == "ANDROID" and row["actor"] is None
 
 
 @pytest.mark.parametrize("devices, history", [

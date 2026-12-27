@@ -301,7 +301,13 @@ def test_print_refuses_changed_recipient_after_preview(checkout, monkeypatch, ch
     assert not attempts
     assert database_snapshot(db_path) == before
 
-    client.put("/api/pos/settings", json={"cashier_printer_name": "Thu ngân"})
+    settings = client.put("/api/pos/settings", json={"cashier_printer_name": "Thu ngân"})
+    assert settings.status_code == 200
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT action, entity_id FROM audit_log WHERE request_id=?",
+                          (settings.headers["X-Request-ID"],)).fetchall() == [("SETTINGS_CHANGE", "printing")]
+    # Start the read-only check after the audited printer change.
+    before = database_snapshot(db_path)
     refreshed = client.post(url + "/payment-qr", json=request_body(order, account)).json()
     assert refreshed["qr_payload"] != preview["qr_payload"]
     printed = client.post(url + "/print-payment-qr", json={

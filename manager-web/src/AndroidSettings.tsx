@@ -1,3 +1,4 @@
+import { clientHeaders } from "./api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Flex, List, Popconfirm, QRCode, Space, Typography } from "antd";
 
@@ -21,7 +22,7 @@ export default function AndroidSettings() {
     const n = ++latest.current;
     try {
       const reply = await fetch("/api/android/" + action + "?identifier=" + encodeURIComponent(id),
-        { method: "POST", headers: { "X-OC11-Local": "1" }, cache: "no-store" });
+        { method: "POST", headers: clientHeaders, cache: "no-store" });
       const data = await reply.json().catch(() => null);
       if (n !== latest.current) return;
       if (!reply.ok) {
