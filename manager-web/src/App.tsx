@@ -1,5 +1,5 @@
 import { lazy, useState } from "react";
-import { Card, ConfigProvider, Layout, Menu, Tabs, Typography } from "antd";
+import { Alert, Card, ConfigProvider, Layout, Menu, Tabs, Typography } from "antd";
 import type { MenuProps } from "antd";
 import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
 import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
@@ -20,6 +20,7 @@ import ReductionSetting from "./ReductionSetting";
 import SurchargesPage from "./SurchargesPage";
 
 import { isPageKey, pageTitles, type PageKey } from "./navigation";
+import { useBackupWarning } from "./useBackupWarning";
 import Dashboard from "./Dashboard";
 import ItemGroupsPage from "./ItemGroupsPage";
 import UnitsPage from "./UnitsPage";
@@ -169,6 +170,7 @@ function PlaceholderPage({ title }: { title: string }) {
 }
 
 function App() {
+  const backup = useBackupWarning();
   const [ledgerTab, setLedgerTab] = useState("cash");
   const [page, setPage] = useState<PageKey>("dashboard");
   const [voucherPrefill, setVoucherPrefill] = useState<VoucherPrefill | null>(null);
@@ -391,7 +393,7 @@ function App() {
             {
               key: "backup",
               label: "Sao lưu dữ liệu",
-              children: <BackupSettingsPage />
+              children: <BackupSettingsPage onStatus={backup.onStatus} />
             },
             {
               key: "business-day",
@@ -470,6 +472,7 @@ function App() {
         </Header>
 
         <Content className="content">
+          {backup.message && <Alert type="warning" banner showIcon message={backup.message} />}
           {(page === "sales-pos" || editingSaleOrder !== null) && (
             <div hidden={page !== "sales-pos"}>
               <SalesPosPage

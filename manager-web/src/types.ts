@@ -25,6 +25,8 @@ export type BackupStatus = {
   folder: string;
   google_drive_configured: boolean;
   latest_backup: string | null;
+  last_success_at: string | null;
+  pending: boolean;
   latest_file_exists: boolean;
   daily_backup_count: number;
   preserved_files: { name: string; modified_at: string; size_bytes: number }[];

@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import receipt_image
-from .backup import backup_database
+from .backup import request_backup
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import record_sale_consumption
@@ -1433,7 +1433,7 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
         assert row is not None
         output = order_to_output(connection, row)
 
-    backup_database(reason="sale-order-created")
+    request_backup(reason="sale-order-created")
     return output
 
 
@@ -1691,7 +1691,7 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
 
     if receipt_image.paid(output) or old_fund_account_id is not None:
         output.receipt_image_saved = receipt_image.sync_archive(output)
-    backup_database(reason="sale-order-updated")
+    request_backup(reason="sale-order-updated")
     return output
 
 
@@ -1832,7 +1832,7 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
 
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
-    backup_database(reason="sale-order-paid" if method != "DEBT" else "sale-order-debt")
+    request_backup(reason="sale-order-paid" if method != "DEBT" else "sale-order-debt")
     return output
 
 
@@ -1919,7 +1919,7 @@ def void_order(
 
     if order["status"] == "PAID" and order["settlement_status"] == "PAID":
         output.receipt_image_saved = receipt_image.sync_archive(output)
-    backup_database(reason="sale-order-voided")
+    request_backup(reason="sale-order-voided")
     return output
 
 

@@ -4,7 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .cost_recipes import (
     calculate_recipe,
     get_item_conversion,
@@ -1221,7 +1221,7 @@ def create_menu_group(payload: MenuGroupInput) -> MenuGroupOutput:
         connection.commit()
         group_id = int(cursor.lastrowid)
 
-    backup_database(reason="menu-group-created")
+    request_backup(reason="menu-group-created")
     return MenuGroupOutput(
         id=group_id,
         name=name,
@@ -1262,7 +1262,7 @@ def update_menu_group(
         )
         connection.commit()
 
-    backup_database(reason="menu-group-updated")
+    request_backup(reason="menu-group-updated")
     return MenuGroupOutput(
         id=group_id,
         name=name,
@@ -1326,7 +1326,7 @@ def save_kitchen_print_items(payload: KitchenPrintBatch) -> list[KitchenPrintIte
             [(int(row.print_to_kitchen), row.menu_item_id) for row in payload.items],
         )
         connection.commit()
-    backup_database(reason="menu-kitchen-print-settings")
+    request_backup(reason="menu-kitchen-print-settings")
     return list_kitchen_print_items()
 
 
@@ -1433,7 +1433,7 @@ def create_menu_item(payload: MenuItemInput) -> MenuItemOutput:
         assert row is not None
         output = menu_item_to_output(connection, row)
 
-    backup_database(reason="menu-item-created")
+    request_backup(reason="menu-item-created")
     return output
 
 
@@ -1511,7 +1511,7 @@ def update_menu_item(
         assert row is not None
         output = menu_item_to_output(connection, row)
 
-    backup_database(reason="menu-item-updated")
+    request_backup(reason="menu-item-updated")
     return output
 
 
@@ -1587,7 +1587,7 @@ def accept_menu_item_current_cost(
         assert updated is not None
         output = menu_item_to_output(connection, updated)
 
-    backup_database(reason="menu-cost-reference-updated")
+    request_backup(reason="menu-cost-reference-updated")
     return output
 
 
@@ -1630,5 +1630,5 @@ def accept_menu_option_current_cost(
             if option.id == menu_item_option_id
         )
 
-    backup_database(reason="menu-cost-reference-updated")
+    request_backup(reason="menu-cost-reference-updated")
     return output

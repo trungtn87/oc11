@@ -4,7 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 
 router = APIRouter(
@@ -156,7 +156,7 @@ def create_category(
             detail="Tên loại thu/chi đã tồn tại.",
         )
 
-    backup_database(reason="fund-transaction-category-created")
+    request_backup(reason="fund-transaction-category-created")
     return result
 
 
@@ -219,5 +219,5 @@ def update_category(
             detail="Tên loại thu/chi đã tồn tại.",
         )
 
-    backup_database(reason="fund-transaction-category-updated")
+    request_backup(reason="fund-transaction-category-updated")
     return result

@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, BeforeValidator, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .cost_recipes import refresh_cost_alerts_for_items
 from .daily_close import ensure_business_day_open
@@ -1047,7 +1047,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
     affected_item_ids = [line.item_id for line in payload.items]
     refresh_cost_alerts_for_items(affected_item_ids)
     refresh_menu_cost_alerts_for_items(affected_item_ids)
-    backup_database(reason="purchase-receipt-created")
+    request_backup(reason="purchase-receipt-created")
     return output
 
 
@@ -1257,7 +1257,7 @@ def update_purchase_receipt(
     if affected_item_ids:
         refresh_cost_alerts_for_items(affected_item_ids)
         refresh_menu_cost_alerts_for_items(affected_item_ids)
-    backup_database(reason=backup_reason)
+    request_backup(reason=backup_reason)
     return output
 
 
@@ -1346,5 +1346,5 @@ def void_purchase_receipt_for_reentry(
 
     refresh_cost_alerts_for_items(affected_item_ids)
     refresh_menu_cost_alerts_for_items(affected_item_ids)
-    backup_database(reason="purchase-receipt-voided")
+    request_backup(reason="purchase-receipt-voided")
     return output

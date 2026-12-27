@@ -103,7 +103,9 @@ Máy sử dụng Portable không cần cài Python hay Node.js. POS sẽ gọi E
 
 Để khôi phục trên máy chạy OC11, vào **Cài đặt → Sao lưu dữ liệu → Khôi phục dữ liệu**. Xem [hướng dẫn xác nhận, hủy yêu cầu và khôi phục thủ công](docs/features/backup-restore.md) trước khi thực hiện. Sao lưu riêng thư mục ảnh hóa đơn `data/hoa-don/`.
 
-Backend tạo snapshot SQLite khi khởi động và sau các thao tác ghi nghiệp vụ có gọi backup; có thể sao lưu thủ công trong **Cài đặt > Sao lưu dữ liệu**.
+OC11 sao lưu ngay khi khởi động, khi đổi thư mục và khi chọn **Cài đặt > Sao lưu dữ liệu > Sao lưu ngay**. Sau mỗi lần ghi nghiệp vụ, OC11 gộp các thay đổi và bắt đầu sao lưu nền sau 5 giây không có lần ghi mới hoặc sau tối đa 30 giây kể từ lần ghi đầu tiên. Khi đóng bình thường, OC11 sao lưu nốt các thay đổi còn chờ.
+
+Nếu ổ đĩa chứa dữ liệu chính hỏng, bản sao lưu có thể thiếu khoảng 30 giây dữ liệu cộng thời gian chép cuối cùng. Khoảng này có thể dài hơn khi thư mục sao lưu gặp lỗi. OC11 tự thử lại sau 5 giây, tăng gấp đôi thời gian chờ sau mỗi lần thất bại đến tối đa 5 phút. Web quản lý cảnh báo khi có lỗi hoặc đã quá 24 giờ kể từ lần sao lưu thành công gần nhất. Khi cập nhật buộc dừng ứng dụng, bản mới sao lưu lại từ dữ liệu đã ghi vào SQLite lúc khởi động.
 
 - Mặc định lưu tại `data/backups/`.
 - Có thể chọn thư mục Google Drive for desktop để Drive tự đồng bộ lên cloud. OC11 không gọi trực tiếp Google Drive API.

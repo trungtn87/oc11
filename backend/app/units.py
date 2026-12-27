@@ -4,7 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 
 router = APIRouter(prefix="/api/units", tags=["units"])
@@ -109,7 +109,7 @@ def create_unit(payload: UnitInput) -> UnitOutput:
             (cursor.lastrowid,),
         ).fetchone()
 
-    backup_database(reason="unit-created")
+    request_backup(reason="unit-created")
     return row_to_output(row)
 
 
@@ -162,5 +162,5 @@ def update_unit(unit_id: int, payload: UnitInput) -> UnitOutput:
             (unit_id,),
         ).fetchone()
 
-    backup_database(reason="unit-updated")
+    request_backup(reason="unit-updated")
     return row_to_output(row)

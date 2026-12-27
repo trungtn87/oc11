@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
@@ -85,7 +85,7 @@ def update_settings(payload: Settings):
         )
         log_event(db, "SETTINGS", details={"from": old["enabled"], "to": payload.enabled})
         result = _settings(db)
-    backup_database(reason="einvoice-settings-updated")
+    request_backup(reason="einvoice-settings-updated")
     return result
 
 
@@ -122,7 +122,7 @@ def save_profile(payload: Profile, profile_id: int | None = None):
             raise HTTPException(409, "Tên kết nối đã tồn tại.") from exc
         result = dict(db.execute("SELECT * FROM einvoice_connections WHERE id=?", (profile_id,)).fetchone())
         log_event(db, "PROFILE_SAVED", details=result)
-    backup_database(reason="einvoice-profile")
+    request_backup(reason="einvoice-profile")
     return result
 
 
@@ -154,7 +154,7 @@ def select_profile(payload: Selection):
                    updated_at=CURRENT_TIMESTAMP WHERE id=1""", (payload.connection_id,))
         log_event(db, "SELECTION", details={"from": current["connection_id"], **payload.model_dump()})
         result = _settings(db)
-    backup_database(reason="einvoice-selection")
+    request_backup(reason="einvoice-selection")
     return result
 
 
@@ -238,7 +238,7 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         invoice_id = create_draft(db, order_id, buyer)
-    backup_database(reason="einvoice-draft-created")
+    request_backup(reason="einvoice-draft-created")
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
 
 

@@ -6,7 +6,7 @@ import type { BackupStatus } from "./types";
 
 const { Title, Text } = Typography;
 
-export default function BackupSettingsPage() {
+export default function BackupSettingsPage({ onStatus }: { onStatus: (status: BackupStatus) => void }) {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
@@ -28,6 +28,28 @@ export default function BackupSettingsPage() {
   useEffect(() => {
     void loadStatus();
   }, []);
+
+  useEffect(() => {
+    if (!status || working || loading) return;
+    onStatus(status);
+    if (!status.pending && !status.last_error) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await getBackupStatus(controller.signal);
+        if (!controller.signal.aborted && (next.last_success_at !== status.last_success_at ||
+          next.pending !== status.pending || next.last_error !== status.last_error)) {
+          setStatus(next);
+        }
+      } catch {
+        // A disconnected Drive must not clear the previous error.
+      }
+    }, 5_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [status, working, loading, onStatus]);
 
   const doAction = async (
     action: () => Promise<BackupStatus>,
@@ -55,8 +77,9 @@ export default function BackupSettingsPage() {
     dateStyle: "short",
     timeStyle: "medium"
   });
-  const latestText = status?.latest_backup
-    ? dateTime.format(new Date(status.latest_backup))
+  const latest = status?.last_success_at ?? status?.latest_backup;
+  const latestText = latest
+    ? dateTime.format(new Date(latest))
     : "Chưa có";
   const preserved = status?.preserved_files ?? [];
 
@@ -107,6 +130,8 @@ export default function BackupSettingsPage() {
             <div>
               {status?.last_error ? (
                 <Tag color="error">Có lỗi sao lưu</Tag>
+              ) : status?.pending ? (
+                <Tag color="processing">Đang chờ sao lưu</Tag>
               ) : status?.latest_file_exists ? (
                 <Tag color="success">Hoạt động</Tag>
               ) : (
@@ -147,7 +172,8 @@ export default function BackupSettingsPage() {
 
         <div className="backup-explain">
           <Text>
-            Sau mỗi lần dữ liệu được ghi thành công, OC11 cập nhật
+            OC11 bắt đầu sao lưu sau 5 giây không có thay đổi hoặc sau tối đa 30 giây
+            nếu ghi liên tục. Mỗi lần sao lưu cập nhật
             <Text strong> oc11_latest.db</Text> và một bản
             <Text strong> oc11_YYYY-MM-DD.db</Text>. Khi thư mục này nằm trong
             Google Drive Desktop, Google Drive sẽ tự đồng bộ các file lên cloud.

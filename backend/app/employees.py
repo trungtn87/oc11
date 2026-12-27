@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 
 router = APIRouter(prefix="/api", tags=["employees"])
@@ -164,7 +164,7 @@ def create_employee(payload: EmployeeCreate) -> dict:
         )
         save_salary(connection, employee_id, payload.start_date.replace(day=1), payload.monthly_salary)
         result = employee_profiles(connection, shop_now().date().replace(day=1), employee_id)[0]
-    backup_database(reason="employee-created")
+    request_backup(reason="employee-created")
     return result
 
 
@@ -198,7 +198,7 @@ def update_employee(employee_id: str, payload: EmployeeProfile) -> dict:
             else:
                 save_salary(connection, employee_id, effective, payload.monthly_salary)
         result = employee_profiles(connection, month, employee_id)[0]
-    backup_database(reason="employee-updated")
+    request_backup(reason="employee-updated")
     return result
 
 
@@ -219,7 +219,7 @@ def stop_employee(employee_id: str) -> dict:
             )
         result = employee_profiles(connection, today.replace(day=1), employee_id)[0]
     if employee["is_active"]:
-        backup_database(reason="employee-stopped")
+        request_backup(reason="employee-stopped")
     return result
 
 
@@ -359,7 +359,7 @@ def update_shift_settings(payload: ShiftSettings) -> ShiftSettings:
             """,
             (payload.shift_start,),
         )
-    backup_database(reason="employee-shift-updated")
+    request_backup(reason="employee-shift-updated")
     return payload
 
 
@@ -413,7 +413,7 @@ def edit_attendance(work_date: date, employee_id: str, payload: AttendanceEdit) 
             connection, employee, work_date, payload.state, "WEB",
             shift_start, clock_in, clock_out, minutes,
         )
-    backup_database(reason="employee-attendance-updated")
+    request_backup(reason="employee-attendance-updated")
     return result
 
 
@@ -518,7 +518,7 @@ def save_pos_attendance_day(payload: PosDaySave) -> dict:
             "rows": pos_day_rows(connection, work_date, shift_start),
         }
     if changed:
-        backup_database(reason="pos-employee-attendance")
+        request_backup(reason="pos-employee-attendance")
     return result
 
 
@@ -581,7 +581,7 @@ def clock_pos_attendance(payload: PosClock) -> dict:
             connection, employee, payload.work_date, "PRESENT", "POS",
             shift_start, clock_in, clock_out, minutes,
         )
-    backup_database(reason="pos-employee-attendance")
+    request_backup(reason="pos-employee-attendance")
     return result
 
 

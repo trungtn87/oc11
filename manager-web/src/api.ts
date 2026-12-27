@@ -149,8 +149,8 @@ export function updateItemGroup(
   });
 }
 
-export function getBackupStatus(): Promise<BackupStatus> {
-  return request<BackupStatus>("/api/backup/status");
+export function getBackupStatus(signal?: AbortSignal): Promise<BackupStatus> {
+  return request<BackupStatus>("/api/backup/status", { signal });
 }
 
 export function getBackupFiles(signal: AbortSignal) {

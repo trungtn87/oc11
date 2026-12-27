@@ -44,6 +44,7 @@ def test_restore_paid_sale_on_next_startup(cashier_client):
         assert paid.status_code == 200
         receipt = client.get(order_url + "/receipt.png").content
         assert receipt.startswith(b"\x89PNG")
+        assert client.post("/api/backup/run").json()["last_error"] is None
         shutil.copyfile(folder / LATEST, folder / YESTERDAY)
 
         assert client.post(order_url + "/void").status_code == 200

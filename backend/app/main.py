@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import sync_service
 from .api_access import api_request_allowed
-from .backup import backup_before_upgrade, backup_database
+from .backup import backup_before_upgrade, backup_database, worker as backup_worker
 from .backup_restore import initialize_database
 from .backup_routes import router as backup_router
 from .business_day_settings import router as business_day_router
@@ -49,11 +49,15 @@ def _upgrade_and_initialize() -> None:
 async def lifespan(_: FastAPI):
     initialize_database(_upgrade_and_initialize)
     backup_database(reason="startup")
-    sync_service.start()
+    backup_worker.start()
     try:
-        yield
+        sync_service.start()
+        try:
+            yield
+        finally:
+            sync_service.stop()
     finally:
-        sync_service.stop()
+        backup_worker.stop()
 
 
 portable = getattr(sys, "frozen", False) or bool(os.getenv("OC11_PORTABLE_ROOT"))
@@ -118,6 +122,13 @@ app.include_router(units_router)
 app.include_router(backup_router)
 app.include_router(business_day_router)
 app.include_router(payment_settings_router)
+
+
+@app.get("/api/backup-health")
+def backup_health() -> dict:
+    # Managers on the LAN may see a warning, never paths or raw Drive errors.
+    state = backup_worker.status()
+    return {"has_error": bool(state["last_error"]), "last_success_at": state["last_success_at"]}
 
 
 @app.get("/api/health")

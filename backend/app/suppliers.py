@@ -4,7 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
@@ -195,7 +195,7 @@ def create_supplier(payload: SupplierInput) -> SupplierOutput:
             (cursor.lastrowid,),
         ).fetchone()
 
-    backup_database(reason="supplier-created")
+    request_backup(reason="supplier-created")
     return row_to_output(row, can_delete=True)
 
 
@@ -262,7 +262,7 @@ def update_supplier(
 
         can_delete = not linked_supplier_ids(connection, supplier_id)
 
-    backup_database(reason="supplier-updated")
+    request_backup(reason="supplier-updated")
     return row_to_output(row, can_delete=can_delete)
 
 
@@ -295,5 +295,5 @@ def delete_supplier(supplier_id: int) -> dict[str, bool]:
         )
         connection.commit()
 
-    backup_database(reason="supplier-deleted")
+    request_backup(reason="supplier-deleted")
     return {"deleted": True}

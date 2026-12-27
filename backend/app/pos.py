@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .bank_catalog import bank_name_for_bin
 from .business_time import vietnam_now
 from .database import connect
@@ -105,7 +105,7 @@ def create_pos_customer(payload: PosCustomerInput) -> dict:
         ).fetchone()
         connection.commit()
         result = dict(row)
-    backup_database(reason="pos-customer-created")
+    request_backup(reason="pos-customer-created")
     return result
 
 
@@ -335,7 +335,7 @@ def create_area(payload: AreaInput) -> AreaOutput:
         ).fetchone()
         assert row is not None
         result = area_row_to_output(row)
-    backup_database(reason="pos-area-created")
+    request_backup(reason="pos-area-created")
     return result
 
 
@@ -391,7 +391,7 @@ def update_area(area_id: int, payload: AreaInput) -> AreaOutput:
         ).fetchone()
         assert row is not None
         result = area_row_to_output(row)
-    backup_database(reason="pos-area-updated")
+    request_backup(reason="pos-area-updated")
     return result
 
 
@@ -466,7 +466,7 @@ def create_table(payload: RestaurantTableInput) -> RestaurantTableOutput:
         row = select_table(connection, int(cursor.lastrowid))
         assert row is not None
         result = table_row_to_output(row)
-    backup_database(reason="pos-table-created")
+    request_backup(reason="pos-table-created")
     return result
 
 
@@ -543,7 +543,7 @@ def create_tables_bulk(payload: BulkTableCreateInput) -> list[RestaurantTableOut
             assert row is not None
             results.append(table_row_to_output(row))
 
-    backup_database(reason="pos-tables-bulk-created")
+    request_backup(reason="pos-tables-bulk-created")
     return results
 
 
@@ -594,7 +594,7 @@ def update_table(table_id: int, payload: RestaurantTableInput) -> RestaurantTabl
         row = select_table(connection, table_id)
         assert row is not None
         result = table_row_to_output(row)
-    backup_database(reason="pos-table-updated")
+    request_backup(reason="pos-table-updated")
     return result
 
 
@@ -1304,7 +1304,7 @@ def send_order_to_kitchen(
     with kitchen_lock_for(order_id):
         result = process_kitchen_tickets(order_id, payload, reductions_only=False)
     if result.ticket_id is not None:
-        backup_database(reason="kitchen-ticket")
+        request_backup(reason="kitchen-ticket")
     return result
 
 
@@ -1314,7 +1314,7 @@ def print_order_reductions(order_id: int) -> None:
         with kitchen_lock_for(order_id):
             result = process_kitchen_tickets(order_id, None, reductions_only=True)
         if result and result.ticket_id is not None:
-            backup_database(reason="kitchen-reduction")
+            request_backup(reason="kitchen-reduction")
     except Exception:
         logging.getLogger(__name__).exception("Could not print reductions for order %s", order_id)
 

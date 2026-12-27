@@ -10,7 +10,7 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .business_time import vietnam_now
 from .database import connect
 from .inventory import current_quantity, current_revision, next_adjustment_code
@@ -240,5 +240,5 @@ def create_stocktake_batch(payload: StocktakeBatchInput) -> StocktakeBatchOutput
         result = get_response(connection, inserted, already_synced=False)
         connection.commit()
 
-    backup_database(reason="stocktake-batch-created")
+    request_backup(reason="stocktake-batch-created")
     return result

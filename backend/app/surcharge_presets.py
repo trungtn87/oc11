@@ -4,7 +4,7 @@ import unicodedata
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from .backup import backup_database
+from .backup import request_backup
 from .database import connect
 
 router = APIRouter(prefix="/api/sales/surcharges", tags=["sales-surcharges"])
@@ -84,7 +84,7 @@ def create_surcharge_preset(
             (int(cursor.lastrowid),),
         ).fetchone()
 
-    backup_database(reason="sale-surcharge-created")
+    request_backup(reason="sale-surcharge-created")
     assert row is not None
     return row_to_output(row)
 
@@ -145,7 +145,7 @@ def update_surcharge_preset(
             (preset_id,),
         ).fetchone()
 
-    backup_database(reason="sale-surcharge-updated")
+    request_backup(reason="sale-surcharge-updated")
     assert row is not None
     return row_to_output(row)
 
@@ -169,5 +169,5 @@ def delete_surcharge_preset(preset_id: int) -> dict[str, bool]:
         )
         connection.commit()
 
-    backup_database(reason="sale-surcharge-deleted")
+    request_backup(reason="sale-surcharge-deleted")
     return {"deleted": True}
