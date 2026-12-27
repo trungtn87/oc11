@@ -14,7 +14,7 @@ import java.util.List;
 
 public final class LocalStore extends SQLiteOpenHelper {
     private static final String DB_NAME = "oc11_mobile.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
     static final int READY = 0, RECEIVED = 1, UNCERTAIN = 2, CONFLICT = 3, RECOUNT = 4, REVIEWED = 5;
     static final String[] GROUPS = {"suppliers", "items", "fund_accounts", "item_groups",
                                     "inventory", "purchase_defaults"};
@@ -44,14 +44,17 @@ public final class LocalStore extends SQLiteOpenHelper {
         public final int synced;
         public final String serverCode;
         public final String error;
+        public final String conflictJson;
 
-        PendingStocktake(long id, String payload, String createdAt, int synced, String serverCode, String error) {
+        PendingStocktake(long id, String payload, String createdAt, int synced,
+                         String serverCode, String error, String conflictJson) {
             this.id = id;
             this.payload = payload;
             this.createdAt = createdAt;
             this.synced = synced;
             this.serverCode = serverCode;
             this.error = error;
+            this.conflictJson = conflictJson;
         }
     }
 
@@ -79,7 +82,17 @@ public final class LocalStore extends SQLiteOpenHelper {
                 "created_at TEXT NOT NULL," +
                 "synced INTEGER NOT NULL DEFAULT 0," +
                 "server_code TEXT," +
-                "error TEXT)");
+                "error TEXT," +
+                "conflict_json TEXT)");
+    }
+
+    private void addColumnIfMissing(SQLiteDatabase db, String table, String column, String definition) {
+        try (Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            while (c.moveToNext()) {
+                if (column.equals(c.getString(1))) return;
+            }
+        }
+        db.execSQL("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
     }
 
     @Override
@@ -90,6 +103,9 @@ public final class LocalStore extends SQLiteOpenHelper {
             for (String table : new String[]{"receipts", "stocktakes"}) {
                 db.execSQL("UPDATE " + table + " SET synced=2 WHERE synced=0 AND error IS NOT NULL");
             }
+        }
+        if (oldVersion < 4) {
+            addColumnIfMissing(db, "stocktakes", "conflict_json", "TEXT");
         }
     }
 
@@ -189,6 +205,7 @@ public final class LocalStore extends SQLiteOpenHelper {
         ContentValues values = new ContentValues();
         values.put("payload", payload.toString());
         values.putNull("error");
+        values.putNull("conflict_json");
         // Editing always uses a new client_sync_id supplied by the screen.
         values.put("synced", READY);
         if (getWritableDatabase().update("stocktakes", values, "id=? AND synced IN (0,4)",
@@ -204,14 +221,15 @@ public final class LocalStore extends SQLiteOpenHelper {
         List<PendingStocktake> rows = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query(
                 "stocktakes",
-                new String[]{"id", "payload", "created_at", "synced", "server_code", "error"},
+                new String[]{"id", "payload", "created_at", "synced", "server_code", "error", "conflict_json"},
                 pendingOnly ? "synced NOT IN (1,5)" : null,
                 null, null, null, pendingOnly ? "id ASC" : "id DESC")) {
             while (c.moveToNext()) {
                 rows.add(new PendingStocktake(
                         c.getLong(0), c.getString(1), c.getString(2), c.getInt(3),
                         c.isNull(4) ? null : c.getString(4),
-                        c.isNull(5) ? null : c.getString(5)
+                        c.isNull(5) ? null : c.getString(5),
+                        c.isNull(6) ? null : c.getString(6)
                 ));
             }
         }
@@ -233,6 +251,20 @@ public final class LocalStore extends SQLiteOpenHelper {
         }
     }
 
+    public int actionNeededStocktakeCount() {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM stocktakes WHERE synced IN (3,4)", null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    public int readyStocktakeCount() {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM stocktakes WHERE synced IN (0,2)", null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
     boolean claim(boolean purchase, long id, String payload) {
         ContentValues v = new ContentValues();
         v.put("synced", UNCERTAIN);
@@ -242,13 +274,31 @@ public final class LocalStore extends SQLiteOpenHelper {
     }
 
     void finish(boolean purchase, long id, int state, String code, String error) {
+        finish(purchase, id, state, code, error, null);
+    }
+
+    void finish(boolean purchase, long id, int state, String code, String error, String conflictJson) {
         ContentValues v = new ContentValues();
         v.put("synced", state);
         v.put("server_code", code);
         v.put("error", error);
+        if (!purchase) {
+            if (conflictJson == null) v.putNull("conflict_json");
+            else v.put("conflict_json", conflictJson);
+        }
         if (getWritableDatabase().update(purchase ? "receipts" : "stocktakes", v,
                 "id=? AND synced=2", new String[]{String.valueOf(id)}) != 1)
             throw new IllegalStateException("Không lưu được biên nhận.");
+    }
+
+    void markStocktakeRecount(long id, String error, String conflictJson) {
+        ContentValues v = new ContentValues();
+        v.put("synced", RECOUNT);
+        v.put("error", error);
+        if (conflictJson == null) v.putNull("conflict_json");
+        else v.put("conflict_json", conflictJson);
+        getWritableDatabase().update("stocktakes", v,
+                "id=? AND synced=0", new String[]{String.valueOf(id)});
     }
 
     void reviewed(boolean purchase, long id, String code) {

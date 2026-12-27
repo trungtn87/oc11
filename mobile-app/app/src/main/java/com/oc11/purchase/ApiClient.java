@@ -41,12 +41,16 @@ final class ApiClient {
 
     static final class Problem extends Exception {
         final int status;
-        final String reason, code;
+        final String reason, code, conflictItems;
         Problem(int status, String reason, String message, String code) {
+            this(status, reason, message, code, null);
+        }
+        Problem(int status, String reason, String message, String code, String conflictItems) {
             super(message);
             this.status = status;
             this.reason = reason;
             this.code = code;
+            this.conflictItems = conflictItems;
         }
     }
 
@@ -122,7 +126,7 @@ final class ApiClient {
             String text = new String(bytes, StandardCharsets.UTF_8);
             if (status != 200) {
                 String message = status == 401 ? "Hãy ghép lại điện thoại trên PC." : "HTTP " + status;
-                String reason = "", code = "";
+                String reason = "", code = "", conflictItems = null;
                 try {
                     Object detail = new JSONObject(text).opt("detail");
                     if (detail instanceof String) message = (String) detail;
@@ -133,6 +137,7 @@ final class ApiClient {
                         message = d.optString("message", message);
                         JSONArray rows = d.optJSONArray("items");
                         if (rows != null) {
+                            conflictItems = rows.toString();
                             StringBuilder details = new StringBuilder(message);
                             for (int i = 0; i < rows.length(); i++) {
                                 String name = rows.getJSONObject(i).optString("item_name", "");
@@ -142,7 +147,7 @@ final class ApiClient {
                         }
                     }
                 } catch (Exception ignored) {}
-                throw new Problem(status, reason, message, code);
+                throw new Problem(status, reason, message, code, conflictItems);
             }
             if (!path.equals("pair") && !pc.equals(c.getHeaderField("X-OC11-PC")))
                 throw new IOException("PC");

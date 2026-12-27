@@ -133,11 +133,32 @@ final class SyncRun {
         prefs.edit().putString("ip", api.ip).apply();
     }
 
-    private void send(boolean purchase, long id, int state, String raw) throws Exception {
-        if (state != LocalStore.READY && state != LocalStore.UNCERTAIN) return;
+    static final int ACTION_SEND = 0;
+    static final int ACTION_DEFER_PENDING_PURCHASE = 1;
+    static final int ACTION_RECOUNT_STALE_REVISION = 2;
+
+    static int planStocktakeAction(
+            int state,
+            java.util.Set<Integer> stocktakeItems,
+            java.util.Set<Integer> pendingPurchaseItems,
+            java.util.Set<Integer> syncedPurchaseItems,
+            java.util.Set<Integer> syncedStocktakeItems) {
+        if (state == LocalStore.UNCERTAIN) return ACTION_SEND;
+        if (!java.util.Collections.disjoint(pendingPurchaseItems, stocktakeItems))
+            return ACTION_DEFER_PENDING_PURCHASE;
+        // A purchase or stocktake accepted earlier in this same run incremented
+        // stock_revision on the PC; sending an older count would guarantee HTTP 409.
+        if (!java.util.Collections.disjoint(syncedPurchaseItems, stocktakeItems)
+                || !java.util.Collections.disjoint(syncedStocktakeItems, stocktakeItems))
+            return ACTION_RECOUNT_STALE_REVISION;
+        return ACTION_SEND;
+    }
+
+    private boolean send(boolean purchase, long id, int state, String raw) throws Exception {
+        if (state != LocalStore.READY && state != LocalStore.UNCERTAIN) return false;
         JSONObject body = new JSONObject(raw);
         String key = body.getString("client_sync_id");
-        if (!store.claim(purchase, id, raw)) return;
+        if (!store.claim(purchase, id, raw)) return false;
         String prefix = purchase ? "purchase/" : "stocktake/";
         try {
             if (state == LocalStore.UNCERTAIN) {
@@ -146,17 +167,20 @@ final class SyncRun {
                 if (!key.equals(found.getString("client_sync_id"))) throw new IOException();
                 if (found.getBoolean("received")) {
                     accept(found, purchase, id, key);
-                    return;
+                    return true;
                 }
             }
             stage(purchase ? "Gửi phiếu nhập" : "Gửi phiếu kiểm");
             accept(api.call(prefix + "send", body, null), purchase, id, key);
+            return true;
         } catch (ApiClient.Problem err) {
             if (err.status != 409 && err.status != 422 && err.status != 404 && err.status != 400) throw err;
             int next = "SYNC_ID_REUSED".equals(err.reason) ? LocalStore.CONFLICT :
                     "STOCK_CHANGED".equals(err.reason) ? LocalStore.RECOUNT : LocalStore.READY;
-            store.finish(purchase, id, next, err.code.isEmpty() ? null : err.code, err.getMessage());
+            String conflictJson = (!purchase && next == LocalStore.RECOUNT) ? err.conflictItems : null;
+            store.finish(purchase, id, next, err.code.isEmpty() ? null : err.code, err.getMessage(), conflictJson);
             issue = step + " HTTP " + err.status;
+            return false;
         }
     }
 
@@ -177,15 +201,34 @@ final class SyncRun {
     private void transfer() throws Exception {
         boolean refreshFirst = needsSnapshot(prefs, store);
         if (!refreshFirst && !loadOnly && !loading) {
-            for (LocalStore.PendingReceipt row : store.listUnsynced())
-                send(true, row.id, row.synced, row.payload);
-            java.util.Set<Integer> waiting = new java.util.HashSet<>();
-            for (LocalStore.PendingReceipt pending : store.listUnsynced())
-                waiting.addAll(itemIds(pending.payload));
+            java.util.Set<Integer> syncedPurchaseItems = new java.util.HashSet<>();
+            for (LocalStore.PendingReceipt row : store.listUnsynced()) {
+                if (send(true, row.id, row.synced, row.payload)) {
+                    syncedPurchaseItems.addAll(itemIds(row.payload));
+                }
+            }
+            java.util.Set<Integer> pendingPurchaseItems = new java.util.HashSet<>();
+            for (LocalStore.PendingReceipt pending : store.listUnsynced()) {
+                pendingPurchaseItems.addAll(itemIds(pending.payload));
+            }
+            java.util.Set<Integer> syncedStocktakeItems = new java.util.HashSet<>();
             for (LocalStore.PendingStocktake row : store.listUnsyncedStocktakes()) {
-                if (row.synced == LocalStore.UNCERTAIN || java.util.Collections.disjoint(waiting, itemIds(row.payload)))
-                    send(false, row.id, row.synced, row.payload);
-                else issue = "Hoãn phiếu kiểm do còn phiếu nhập liên quan.";
+                java.util.Set<Integer> items = itemIds(row.payload);
+                int action = planStocktakeAction(
+                        row.synced, items, pendingPurchaseItems, syncedPurchaseItems, syncedStocktakeItems);
+                if (action == ACTION_SEND) {
+                    if (send(false, row.id, row.synced, row.payload)) {
+                        syncedStocktakeItems.addAll(items);
+                    }
+                } else if (action == ACTION_DEFER_PENDING_PURCHASE) {
+                    issue = "Hoãn phiếu kiểm do còn phiếu nhập cùng mặt hàng chưa gửi.";
+                } else {
+                    store.markStocktakeRecount(
+                            row.id,
+                            "Tồn trên PC vừa cập nhật từ phiếu nhập/kiểm trước đó. Vui lòng xác nhận mốc tồn mới.",
+                            null);
+                    issue = "Đã cập nhật tồn mới từ phiếu vừa gửi — hãy xác nhận mốc kiểm kho.";
+                }
             }
         }
         loading = true;

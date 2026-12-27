@@ -60,6 +60,9 @@ public class MainActivity extends Activity {
     private TextView connectionText;
     private TextView pendingText;
     private TextView cacheText;
+    private TextView stocktakeActionBadge;
+    private LinearLayout pendingSection;
+    private LinearLayout pendingList;
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
     private Button syncButton, retryScan;
@@ -165,14 +168,31 @@ public class MainActivity extends Activity {
         addButton.setOnClickListener(v -> { if (canStartForm()) showReceiptForm(null); });
         quickActions.addView(addButton, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+
+        android.widget.FrameLayout stockWrap = new android.widget.FrameLayout(this);
         Button stocktakeButton = button("Kiểm kho");
         stocktakeButton.setOnClickListener(v -> {
             if (canStartForm()) startActivity(new Intent(this, StocktakeActivity.class));
         });
+        stockWrap.addView(stocktakeButton, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        stocktakeActionBadge = ui.badge("0", android.graphics.Color.WHITE, AppUi.ERROR);
+        stocktakeActionBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        stocktakeActionBadge.setTextSize(11);
+        stocktakeActionBadge.setVisibility(View.GONE);
+        android.widget.FrameLayout.LayoutParams badgeLp = new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        badgeLp.setMargins(0, dp(-4), dp(-4), 0);
+        stockWrap.addView(stocktakeActionBadge, badgeLp);
+        stockWrap.setClipChildren(false);
+        stockWrap.setClipToPadding(false);
         LinearLayout.LayoutParams stockActionLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         stockActionLp.setMargins(dp(10), 0, 0, 0);
-        quickActions.addView(stocktakeButton, stockActionLp);
+        quickActions.setClipChildren(false);
+        quickActions.addView(stockWrap, stockActionLp);
+        root.setClipChildren(false);
         root.addView(quickActions);
         root.addView(spacer(16));
 
@@ -199,13 +219,50 @@ public class MainActivity extends Activity {
         history.setOnClickListener(v -> showHistory());
         status.addView(history);
         root.addView(status);
+
+        // Prominent pending sync queue above receipt history so conflicts are never buried.
+        pendingSection = vertical();
+        pendingSection.setVisibility(View.GONE);
+        LinearLayout pendingHead = ui.row();
+        pendingHead.addView(text("Cần đồng bộ", 20, true), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button viewAllPending = ui.button("Xem tất cả ›", AppUi.BUTTON_QUIET);
+        viewAllPending.setPadding(dp(8), dp(6), dp(4), dp(6));
+        viewAllPending.setOnClickListener(v -> {
+            if (!canStartForm()) return;
+            Intent intent = new Intent(this, StocktakeActivity.class);
+            intent.putExtra(StocktakeActivity.EXTRA_INITIAL_TAB, StocktakeActivity.TAB_PENDING);
+            startActivity(intent);
+        });
+        pendingHead.addView(viewAllPending, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pendingSection.addView(pendingHead);
+        pendingSection.addView(spacer(8));
+        pendingList = vertical();
+        pendingSection.addView(pendingList);
+        pendingSection.addView(spacer(12));
+        root.addView(pendingSection);
+
         root.addView(spacer(4));
         root.addView(text("Phiếu nhập", 20, true));
         root.addView(spacer(12));
         receiptList = vertical();
         root.addView(receiptList);
         root.addView(spacer(20));
-        root.addView(text("Phiếu kiểm kho", 20, true));
+        LinearLayout stockHead = ui.row();
+        stockHead.addView(text("Phiếu kiểm kho", 20, true), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button openStockHistory = ui.button("Quản lý ›", AppUi.BUTTON_QUIET);
+        openStockHistory.setPadding(dp(8), dp(6), dp(4), dp(6));
+        openStockHistory.setOnClickListener(v -> {
+            if (!canStartForm()) return;
+            Intent intent = new Intent(this, StocktakeActivity.class);
+            intent.putExtra(StocktakeActivity.EXTRA_INITIAL_TAB, StocktakeActivity.TAB_PENDING);
+            startActivity(intent);
+        });
+        stockHead.addView(openStockHistory, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(stockHead);
         root.addView(spacer(12));
         stocktakeList = vertical();
         root.addView(stocktakeList);
@@ -214,6 +271,8 @@ public class MainActivity extends Activity {
 
     private void refreshHome() {
         int pending = store.pendingCount();
+        int pendingStock = store.pendingStocktakeCount();
+        int actionStock = store.actionNeededStocktakeCount();
         String updated = store.getCacheUpdatedAt("items");
         SharedPreferences pc = SyncRun.prefs(this);
         boolean busy = SyncRun.busy.get();
@@ -226,9 +285,20 @@ public class MainActivity extends Activity {
                 + pc.getString("summary", "Mở Cài đặt → Kết nối Android trên PC."));
         if (busy) watchSync.run();
         pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập · " +
-                store.pendingStocktakeCount() + " phiếu kiểm");
+                pendingStock + " phiếu kiểm" + (actionStock > 0 ? " (" + actionStock + " lỗi)" : ""));
+        if (stocktakeActionBadge != null) {
+            if (pendingStock > 0) {
+                stocktakeActionBadge.setVisibility(View.VISIBLE);
+                stocktakeActionBadge.setText(String.valueOf(pendingStock));
+                stocktakeActionBadge.setBackground(ui.shape(
+                        actionStock > 0 ? AppUi.ERROR : AppUi.WARNING, 20, android.graphics.Color.TRANSPARENT, 0));
+            } else {
+                stocktakeActionBadge.setVisibility(View.GONE);
+            }
+        }
         cacheText.setText(updated == null ? "Chưa tải dữ liệu nền" : "Dữ liệu nền: " + updated);
 
+        refreshPendingSection();
         refreshStocktakeList();
         refreshReceiptList();
     }
@@ -450,65 +520,194 @@ public class MainActivity extends Activity {
         return ui.badge("Chờ đồng bộ", AppUi.WARNING, AppUi.WARNING_SOFT);
     }
 
-    private void refreshStocktakeList() {
-        stocktakeList.removeAllViews();
-        List<LocalStore.PendingStocktake> rows = store.listStocktakes();
-        if (rows.isEmpty()) {
-            stocktakeList.addView(ui.emptyState("Chưa có phiếu kiểm kho",
-                    "Mở Kiểm kho để ghi lại số lượng thực tế tại quán."));
+    private void refreshPendingSection() {
+        if (pendingSection == null || pendingList == null) return;
+        pendingList.removeAllViews();
+        List<LocalStore.PendingStocktake> pendingStocktakes = store.listUnsyncedStocktakes();
+        List<LocalStore.PendingReceipt> pendingReceipts = store.listUnsynced();
+        if (pendingStocktakes.isEmpty() && pendingReceipts.isEmpty()) {
+            pendingSection.setVisibility(View.GONE);
             return;
         }
+        pendingSection.setVisibility(View.VISIBLE);
+        Map<Integer, JSONObject> invMap = StocktakeHelper.inventoryMap(
+                LocalStore.asArray(store.getCache("inventory")));
+
+        // Show conflicts/recounts first so urgent 409 items are immediately visible.
+        pendingStocktakes.sort((a, b) -> {
+            int pa = (a.synced == LocalStore.RECOUNT || a.synced == LocalStore.CONFLICT) ? 0 : 1;
+            int pb = (b.synced == LocalStore.RECOUNT || b.synced == LocalStore.CONFLICT) ? 0 : 1;
+            return pa != pb ? Integer.compare(pa, pb) : Long.compare(b.id, a.id);
+        });
+
+        for (LocalStore.PendingStocktake row : pendingStocktakes) {
+            pendingList.addView(buildPendingStocktakeSummaryCard(row, invMap));
+        }
+
+        if (!pendingReceipts.isEmpty()) {
+            int conflictReceipts = 0;
+            for (LocalStore.PendingReceipt r : pendingReceipts) {
+                if (r.synced == LocalStore.CONFLICT) conflictReceipts++;
+            }
+            LinearLayout rc = ui.column();
+            rc.setBackground(ui.shape(
+                    conflictReceipts > 0 ? StocktakeHelper.CONFLICT_SURFACE : StocktakeHelper.PENDING_SURFACE,
+                    14,
+                    conflictReceipts > 0 ? StocktakeHelper.CONFLICT_BORDER : StocktakeHelper.PENDING_BORDER,
+                    1));
+            rc.setPadding(dp(13), dp(11), dp(13), dp(11));
+            LinearLayout head = ui.row();
+            head.addView(text("Phiếu nhập chờ gửi · " + pendingReceipts.size() + " phiếu", 15, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(ui.badge(
+                    conflictReceipts > 0 ? conflictReceipts + " cần đối chiếu" : "Chờ gửi",
+                    conflictReceipts > 0 ? AppUi.ERROR : AppUi.WARNING,
+                    conflictReceipts > 0 ? AppUi.ERROR_SOFT : AppUi.WARNING_SOFT));
+            rc.addView(head);
+            rc.addView(spacer(4));
+            rc.addView(ui.muted("Bấm Đồng bộ với máy tính để gửi hoặc mở mục Phiếu nhập bên dưới để sửa/xóa."));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(10);
+            pendingList.addView(rc, rlp);
+        }
+    }
+
+    private LinearLayout buildPendingStocktakeSummaryCard(
+            LocalStore.PendingStocktake row, Map<Integer, JSONObject> invMap) {
+        boolean isRecount = row.synced == LocalStore.RECOUNT;
+        boolean isConflict = row.synced == LocalStore.CONFLICT;
+        LinearLayout c = ui.column();
+        c.setBackground(ui.shape(
+                (isRecount || isConflict) ? StocktakeHelper.CONFLICT_SURFACE : StocktakeHelper.PENDING_SURFACE,
+                14,
+                (isRecount || isConflict) ? StocktakeHelper.CONFLICT_BORDER : StocktakeHelper.PENDING_BORDER,
+                isRecount ? 2 : 1));
+        c.setPadding(dp(13), dp(11), dp(13), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(10);
+        c.setLayoutParams(lp);
+
+        JSONArray lines = new JSONArray();
+        try {
+            JSONArray parsed = new JSONObject(row.payload).optJSONArray("items");
+            if (parsed != null) lines = parsed;
+        } catch (Exception ignored) {}
+
+        LinearLayout head = ui.row();
+        head.addView(text("Kiểm kho · " + lines.length() + " mặt hàng", 15.5f, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(syncBadge(row.synced, row.error));
+        c.addView(head);
+
+        if (isRecount && row.error != null) {
+            c.addView(spacer(4));
+            TextView err = text(row.error, 12.5f, false);
+            err.setTextColor(AppUi.ERROR);
+            c.addView(err);
+        } else if (lines.length() > 0) {
+            c.addView(spacer(4));
+            c.addView(ui.muted(formatReceiptTime(row.createdAt, "HH:mm") + " · "
+                    + buildStocktakePreviewText(lines, invMap)));
+        }
+
+        if (isConflict) {
+            review(c, false, row.id, row.serverCode);
+        } else if (row.synced == LocalStore.READY || isRecount) {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setPadding(0, dp(10), 0, 0);
+            Button edit = ui.button(isRecount ? "Xử lý mốc mới" : "Sửa",
+                    isRecount ? AppUi.BUTTON_PRIMARY : AppUi.BUTTON_SECONDARY);
+            if (isRecount) {
+                edit.setBackground(ui.shape(AppUi.ERROR, 12, android.graphics.Color.TRANSPARENT, 0));
+                edit.setTextColor(android.graphics.Color.WHITE);
+            }
+            edit.setOnClickListener(v -> {
+                if (!canStartForm()) return;
+                Intent intent = new Intent(this, StocktakeActivity.class);
+                intent.putExtra(StocktakeActivity.EXTRA_STOCKTAKE_ID, row.id);
+                startActivity(intent);
+            });
+            Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
+            delete.setOnClickListener(v -> confirmDeleteStocktake(row.id));
+            actions.addView(edit, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, isRecount ? 1.45f : 1f));
+            LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            deleteLp.setMargins(dp(8), 0, 0, 0);
+            actions.addView(delete, deleteLp);
+            c.addView(actions);
+        }
+        return c;
+    }
+
+    private String buildStocktakePreviewText(JSONArray lines, Map<Integer, JSONObject> invMap) {
+        StringBuilder sb = new StringBuilder();
+        int max = Math.min(lines.length(), 2);
+        for (int i = 0; i < max; i++) {
+            JSONObject line = lines.optJSONObject(i);
+            if (line == null) continue;
+            int id = line.optInt("item_id");
+            JSONObject inv = invMap.get(id);
+            String name = StocktakeHelper.itemDisplayName(id, inv, null);
+            String unit = inv == null ? "" : inv.optString("smallest_unit_name", "");
+            double delta = line.optDouble("actual_quantity", 0) - line.optDouble("expected_quantity", 0);
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(name).append(" (").append(StocktakeHelper.formatDelta(delta, unit)).append(")");
+        }
+        if (lines.length() > max) sb.append(" +").append(lines.length() - max);
+        return sb.toString();
+    }
+
+    private void confirmDeleteStocktake(long id) {
+        AlertDialog confirmation = ui.show(ui.dialog("Xóa phiếu kiểm chưa đồng bộ?")
+                .setMessage("Phiếu lưu trên điện thoại sẽ bị xóa. Dữ liệu đã đồng bộ trên máy tính không bị tác động.")
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Xóa", (d, w) -> {
+                    store.deleteUnsyncedStocktake(id);
+                    refreshHome();
+                }));
+        ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
+    }
+
+    private void refreshStocktakeList() {
+        stocktakeList.removeAllViews();
+        List<LocalStore.PendingStocktake> rows = new ArrayList<>();
+        for (LocalStore.PendingStocktake row : store.listStocktakes()) {
+            if (row.synced == LocalStore.RECEIVED || row.synced == LocalStore.REVIEWED) {
+                rows.add(row);
+            }
+        }
+        if (rows.isEmpty()) {
+            stocktakeList.addView(ui.emptyState(
+                    store.pendingStocktakeCount() > 0
+                            ? "Các phiếu đang chờ nằm ở mục Cần đồng bộ phía trên"
+                            : "Chưa có phiếu kiểm kho đã đồng bộ",
+                    "Mở Kiểm kho để ghi lại số lượng thực tế hoặc xem danh sách chờ đồng bộ."));
+            return;
+        }
+        Map<Integer, JSONObject> invMap = StocktakeHelper.inventoryMap(
+                LocalStore.asArray(store.getCache("inventory")));
         int shown = 0;
         for (LocalStore.PendingStocktake row : rows) {
-            if (shown++ >= 30) break;
+            if (shown++ >= 20) break;
             try {
                 JSONObject payload = new JSONObject(row.payload);
                 JSONArray lines = payload.optJSONArray("items");
                 int counted = lines == null ? 0 : lines.length();
                 LinearLayout c = card();
-                c.addView(text("Kiểm kho · " + counted + " mặt hàng", 17, true));
-                c.addView(spacer(8));
+                c.addView(text("Kiểm kho · " + counted + " mặt hàng", 16, true));
+                c.addView(spacer(4));
                 c.addView(ui.muted(formatReceiptTime(row.createdAt) +
                         (row.serverCode == null ? "" : " · " + row.serverCode)));
-                c.addView(spacer(10));
+                if (lines != null && lines.length() > 0) {
+                    c.addView(spacer(4));
+                    c.addView(ui.muted(buildStocktakePreviewText(lines, invMap)));
+                }
+                c.addView(spacer(8));
                 c.addView(syncBadge(row.synced, row.error));
-                if (row.error != null) {
-                    c.addView(spacer(8));
-                    TextView t = text(row.error, 13, false);
-                    t.setTextColor(AppUi.ERROR);
-                    c.addView(t);
-                }
-                if (row.synced == LocalStore.CONFLICT) review(c, false, row.id, row.serverCode);
-                if (row.synced == 0 || row.synced == LocalStore.RECOUNT) {
-                    LinearLayout actions = new LinearLayout(this);
-                    actions.setOrientation(LinearLayout.HORIZONTAL);
-                    actions.setPadding(0, dp(12), 0, 0);
-                    Button edit = button("Sửa");
-                    edit.setOnClickListener(v -> {
-                        if (!canStartForm()) return;
-                        Intent intent = new Intent(this, StocktakeActivity.class);
-                        intent.putExtra("stocktake_id", row.id);
-                        startActivity(intent);
-                    });
-                    Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
-                    delete.setOnClickListener(v -> {
-                        AlertDialog confirmation = ui.show(ui.dialog("Xóa phiếu kiểm chưa đồng bộ?")
-                            .setMessage("Phiếu lưu trên điện thoại sẽ bị xóa. Dữ liệu đã đồng bộ trên máy tính không bị tác động.")
-                            .setNegativeButton("Hủy", null)
-                            .setPositiveButton("Xóa", (d, w) -> {
-                                store.deleteUnsyncedStocktake(row.id);
-                                refreshHome();
-                            }));
-                        ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
-                    });
-                    actions.addView(edit, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    deleteLp.setMargins(dp(10), 0, 0, 0);
-                    actions.addView(delete, deleteLp);
-                    c.addView(actions);
-                }
                 stocktakeList.addView(c);
             } catch (Exception ignored) {}
         }
