@@ -548,6 +548,14 @@ def insert_order_items(
     return total
 
 
+ORDER_JOINS = """
+FROM sales_orders AS so
+LEFT JOIN customers AS c ON c.id = so.customer_id
+LEFT JOIN fund_accounts AS fa ON fa.id = so.fund_account_id
+LEFT JOIN restaurant_tables AS rt ON rt.id = so.table_id
+LEFT JOIN restaurant_areas AS ra ON ra.id = rt.area_id
+"""
+
 ORDER_HEADERS = """
 SELECT
     so.id,
@@ -601,12 +609,7 @@ SELECT
         WHERE ei.sales_order_id = so.id
           AND ei.issued_at IS NOT NULL
     ) AS einvoice_issued_at
-FROM sales_orders AS so
-LEFT JOIN customers AS c ON c.id = so.customer_id
-LEFT JOIN fund_accounts AS fa ON fa.id = so.fund_account_id
-LEFT JOIN restaurant_tables AS rt ON rt.id = so.table_id
-LEFT JOIN restaurant_areas AS ra ON ra.id = rt.area_id
-"""
+""" + ORDER_JOINS
 
 
 def select_order(
@@ -1224,13 +1227,37 @@ def apply_payment(
     )
 
 
+def order_totals(connection, conditions, params, fund_account_id):
+    # Match the order list, including split receipts and legacy paid orders.
+    received = """COALESCE(so.actual_received_amount, CASE WHEN so.status='PAID'
+        AND so.settlement_status='PAID' THEN so.total_amount ELSE 0 END)"""
+    if fund_account_id is not None:
+        received = f"""COALESCE((
+            SELECT SUM(CASE WHEN t.fund_account_id=? THEN t.amount ELSE 0 END)
+            FROM fund_transactions t WHERE t.source_type='SALE'
+              AND t.source_id=CAST(so.id AS TEXT) AND t.direction='IN' AND t.is_void=0
+        ), {received})"""
+        params = [fund_account_id, *params]
+    where = " AND ".join(["so.status != 'VOID'", *conditions])
+    row = connection.execute(f"""
+        SELECT COUNT(*) AS count, COALESCE(SUM(so.total_amount),0) AS total,
+               COALESCE(SUM({received}),0) AS received
+        {ORDER_JOINS} WHERE {where}
+    """, params).fetchone()
+    return dict(row)
+
+
 @router.get("/orders", response_model=list[SaleOrderOutput])
 def list_orders(
+    response: Response,
     order_status: str | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None),
     from_date: str | None = Query(default=None),
     to_date: str | None = Query(default=None),
     fund_account_id: int | None = Query(default=None, ge=1),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    before_id: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    include_totals: bool = False,
 ) -> list[SaleOrderOutput]:
     conditions: list[str] = []
     params: list[object] = []
@@ -1279,13 +1306,33 @@ def list_orders(
         ))""")
         params.extend([fund_account_id, fund_account_id])
 
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    # Existing filtered consumers (notably POS status=OPEN) need the entire set.
+    if not conditions:
+        limit = min(limit or 200, 200)
 
     with connect() as connection:
         connection.execute("BEGIN")
-        rows = connection.execute(
-            ORDER_HEADERS + f" {where} ORDER BY so.order_time DESC, so.id DESC", params
-        ).fetchall()
+        if include_totals and before_id is None:
+            totals = order_totals(connection, conditions, params, fund_account_id)
+            response.headers["X-Order-Totals"] = json.dumps(totals)
+        if before_id is not None:
+            cursor = connection.execute(
+                "SELECT order_time FROM sales_orders WHERE id=?", (before_id,)
+            ).fetchone()
+            if cursor is None:
+                raise HTTPException(422, "Không tìm thấy đơn làm mốc phân trang.")
+            # IDs can be out of chronological order, especially after backdating.
+            conditions.append("(so.order_time, so.id) < (?, ?)")
+            params.extend([cursor["order_time"], before_id])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = ORDER_HEADERS + f" {where} ORDER BY so.order_time DESC, so.id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit + 1)
+        rows = connection.execute(sql, params).fetchall()
+        if limit is not None and len(rows) > limit:
+            rows.pop()
+            response.headers["X-Has-More"] = "1"
         if not rows:
             return []
         # Bind the ID set once per query, including lists beyond SQLite's host-parameter limit.

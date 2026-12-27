@@ -97,10 +97,13 @@ function errorMessage(payload: ApiErrorPayload | null): string {
   return detail?.message || fallback;
 }
 
-type RequestOptions = RequestInit & { timeoutMs?: number | null };
+type RequestOptions = RequestInit & {
+  timeoutMs?: number | null;
+  onHeaders?: (headers: Headers) => void;
+};
 
 export async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = 30_000, signal, ...init } = options;
+  const { timeoutMs = 30_000, signal, onHeaders, ...init } = options;
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   if (signal?.aborted) cancel();
@@ -118,6 +121,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
       const payload = await response.json().catch(() => null);
       throw new Error(errorMessage(payload));
     }
+    onHeaders?.(response.headers);
     return (await response.json()) as T;
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
@@ -681,13 +685,15 @@ export function getConsumptionSummary(params: {
 }
 
 
-export function getSaleOrders(params?: {
+export type SaleOrderFilters = {
   status?: "OPEN" | "PAID" | "DEBT" | "VOID";
   search?: string;
   from_date?: string;
   to_date?: string;
   fund_account_id?: number;
-}, signal?: AbortSignal): Promise<SaleOrder[]> {
+};
+
+function saleOrderQuery(params?: SaleOrderFilters) {
   const query = new URLSearchParams();
   if (params?.status) query.set("status", params.status);
   if (params?.search?.trim()) query.set("search", params.search.trim());
@@ -695,8 +701,32 @@ export function getSaleOrders(params?: {
   if (params?.to_date) query.set("to_date", params.to_date);
   if (params?.fund_account_id !== undefined)
     query.set("fund_account_id", String(params.fund_account_id));
-  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return query;
+}
+
+export function getSaleOrders(params?: SaleOrderFilters, signal?: AbortSignal): Promise<SaleOrder[]> {
+  const query = saleOrderQuery(params);
+  const suffix = query.toString() ? `?${query}` : "";
   return request<SaleOrder[]>(`/api/sales/orders${suffix}`, { signal });
+}
+
+export type OrderTotals = { count: number; total: number; received: number };
+
+export async function getSaleOrdersPage(filters: SaleOrderFilters, limit: number, beforeId?: number) {
+  const query = saleOrderQuery(filters);
+  query.set("limit", String(limit));
+  if (beforeId !== undefined) query.set("before_id", String(beforeId));
+  else query.set("include_totals", "true");
+  let hasMore = false;
+  let totals: OrderTotals | undefined;
+  const orders = await request<SaleOrder[]>(`/api/sales/orders?${query}`, {
+    onHeaders(headers) {
+      hasMore = headers.get("X-Has-More") === "1";
+      const value = headers.get("X-Order-Totals");
+      if (value) totals = JSON.parse(value);
+    }
+  });
+  return { orders, totals, hasMore };
 }
 
 export type TableMove = {

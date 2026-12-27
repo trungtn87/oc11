@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def get_db_path() -> Path:
@@ -1493,10 +1493,11 @@ def init_db() -> None:
         )
         connection.execute(
             """
-            CREATE INDEX IF NOT EXISTS idx_inventory_movements_item_time
-            ON inventory_movements (item_id, movement_time)
+            CREATE INDEX IF NOT EXISTS idx_inventory_movements_item_time_qty
+            ON inventory_movements (item_id, movement_time, quantity_delta)
             """
         )
+        connection.execute("DROP INDEX IF EXISTS idx_inventory_movements_item_time")
 
         connection.execute(
             """
@@ -1608,6 +1609,11 @@ def init_db() -> None:
             )
 
         migrate_business_days(connection)
+        # The dashboard's partial index excludes open and voided orders.
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_sales_orders_day_time
+            ON sales_orders (business_day, order_time, id)
+        """)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_receipt_payment_source "
             "ON fund_transactions(source_id, source_component, id DESC) WHERE source_type = 'PURCHASE_RECEIPT' AND direction = 'OUT'"

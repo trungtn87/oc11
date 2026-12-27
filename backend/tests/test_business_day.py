@@ -193,6 +193,7 @@ def test_upgrade_keeps_calendar_days_and_closed_record_after_restart(tmp_path, v
         ("fund_transactions", "transaction_time", "cash"),
     ]
     with closing(database.connect()) as db, db:
+        db.execute("DROP INDEX idx_sales_orders_day_time")
         for table, stamp, name in columns:
             db.execute(f"DROP TRIGGER {table}_legacy_day")
             db.execute(f"DROP INDEX idx_dashboard_{name}_day")
