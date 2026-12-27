@@ -8,6 +8,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from backend.app.logging_setup import configure_logging, pos_log
+
 
 APP_URL = "http://127.0.0.1:8000"
 POS_URL = APP_URL + "/?mode=pos"
@@ -94,6 +96,7 @@ def ensure_server() -> bool:
             creationflags=windows_creation_flags(),
         )
     except OSError as exc:
+        pos_log.exception("Server launch failed", extra={"event": "server_launch_failed"})
         notify_error(f"Không khởi động được OC11.exe: {exc}")
         return False
 
@@ -155,14 +158,23 @@ def launch_pos() -> None:
             )
             return
         except OSError:
-            pass
+            pos_log.exception("Edge launch failed", extra={"event": "edge_launch_failed"})
 
-    webbrowser.open(url)
+    if not webbrowser.open(url):
+        pos_log.error("Browser launch failed", extra={"event": "browser_launch_failed"})
 
 
 def main() -> None:
-    if ensure_server():
-        launch_pos()
+    configure_logging(pos=True)
+    pos_log.info("Starting POS", extra={"event": "pos_startup"})
+    try:
+        if ensure_server():
+            launch_pos()
+        else:
+            pos_log.error("Backend unavailable", extra={"event": "backend_unavailable"})
+    except Exception:
+        pos_log.exception("POS startup failed", extra={"event": "pos_startup_failed"})
+        raise
 
 
 if __name__ == "__main__":

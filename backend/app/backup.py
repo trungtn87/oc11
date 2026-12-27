@@ -126,6 +126,9 @@ def backup_before_upgrade() -> None:
     if version >= SCHEMA_VERSION:
         return
 
+    logger.info("Upgrading schema", extra={
+        "event": "schema_upgrade", "schema_from": version, "schema_to": SCHEMA_VERSION,
+    })
     # Mandatory even if routine backups were disabled.
     name = f"oc11_before-upgrade_v{version}-v{SCHEMA_VERSION}_{datetime.now():%Y%m%d-%H%M%S-%f}.db"
     try:
@@ -138,6 +141,7 @@ def backup_before_upgrade() -> None:
             target.mkdir(parents=True, exist_ok=True)
             _write_backup(target / name)
         except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.exception("Pre-upgrade backup failed", extra={"event": "upgrade_backup_failed"})
             errors.append(f"{target}: {exc}")
             continue
         try:
@@ -301,7 +305,7 @@ class BackupWorker:
                 success = datetime.now().astimezone()
         except Exception as exc:
             error = str(exc) or type(exc).__name__
-            logger.warning("Không thể sao lưu (%s): %s", reason, error)
+            logger.exception("Backup failed", extra={"event": "backup_failed"})
 
         with self.condition:
             self._active = False

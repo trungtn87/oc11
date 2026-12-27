@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, message, Space, Tag, Typography } from "antd";
-import { getBackupStatus, runBackup, selectBackupFolder, useLocalBackupFolder } from "./api";
+import { DownloadOutlined } from "@ant-design/icons";
+import { getBackupStatus, getDiagnostics, runBackup, selectBackupFolder, useLocalBackupFolder } from "./api";
 import BackupRestorePanel from "./BackupRestorePanel";
 import type { BackupStatus } from "./types";
 
@@ -9,6 +10,7 @@ const { Title, Text } = Typography;
 export default function BackupSettingsPage({ onStatus }: { onStatus: (status: BackupStatus) => void }) {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const [working, setWorking] = useState(false);
   const [messageApi, messageContext] = message.useMessage();
 
@@ -50,6 +52,22 @@ export default function BackupSettingsPage({ onStatus }: { onStatus: (status: Ba
       window.clearInterval(timer);
     };
   }, [status, working, loading, onStatus]);
+
+  const downloadDiagnostics = async () => {
+    setDownloading(true);
+    try {
+      const url = URL.createObjectURL(await getDiagnostics());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "oc11-diagnostics.zip";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không tải được gói chẩn đoán.");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const doAction = async (
     action: () => Promise<BackupStatus>,
@@ -213,6 +231,13 @@ export default function BackupSettingsPage({ onStatus }: { onStatus: (status: Ba
             }
           >
             Dùng thư mục local
+          </Button>
+          <Button
+            icon={<DownloadOutlined />}
+            loading={downloading}
+            onClick={() => void downloadDiagnostics()}
+          >
+            Tải gói chẩn đoán
           </Button>
         </Space>
       </Card>

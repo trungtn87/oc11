@@ -179,6 +179,12 @@ Khi chạy source, dữ liệu mặc định nằm trong `backend/data/`. Bản 
 - `OC11_DATA_DIR` đặt thư mục chứa `settings.json` và thư mục sao lưu mặc định `backups/`. Nếu đã chọn thư mục sao lưu riêng trong cài đặt, OC11 dùng thư mục đó.
 - `OC11_DB_PATH` đặt đường dẫn đầy đủ tới tệp SQLite. Nếu bỏ trống, OC11 vẫn dùng `backend/data/oc11.db` khi chạy source hoặc `data/oc11.db` cạnh EXE khi chạy Portable, kể cả khi đã đặt `OC11_DATA_DIR`.
 
+### Chẩn đoán lỗi trên máy thu ngân
+
+Khi gặp lỗi, ghi lại giờ xảy ra và mã yêu cầu nếu có. Trên máy thu ngân, mở **Web quản lý → Cài đặt → Sao lưu dữ liệu → Tải gói chẩn đoán**. Tệp `oc11-diagnostics.zip` chứa nhật ký, phiên bản ứng dụng, dung lượng tệp SQLite, kết quả kiểm tra nhanh và trạng thái sao lưu. Gói này không chứa database hoặc `settings.json`. Chỉ gửi cho người hỗ trợ mà bạn tin cậy.
+
+Bản Portable ghi `data/logs/oc11.log` cho máy chủ và `data/logs/oc11-pos.log` cho trình mở POS. Mỗi loại giữ tối đa 5 tệp, mỗi tệp khoảng 5 MB, theo giờ Việt Nam. Nhật ký HTTP ghi lỗi và yêu cầu trên 2 giây, dùng mẫu đường dẫn và mã `X-Request-ID`. Traceback chỉ lưu loại lỗi, tên file, hàm và số dòng. Nếu không ghi được nhật ký, ứng dụng vẫn chạy và gói ZIP có thể thiếu log.
+
 ### Kiểm thử backend (từ root repo)
 
 ```bash

@@ -232,5 +232,5 @@ def export_pos(*, check_yesterday=False):
                 return {"status": "disabled"}
             return refresh(root, datetime.now(VN), check_yesterday=check_yesterday)
         except Exception:
-            logging.exception("Không thể lưu báo cáo POS vào thư mục Drive")
+            logging.getLogger(__name__).exception("Không thể lưu báo cáo POS vào thư mục Drive")
             return {"status": "error"}
