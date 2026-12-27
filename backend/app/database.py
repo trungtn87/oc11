@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def get_db_path() -> Path:
@@ -1676,6 +1676,38 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_ledger_order_decisions_decision "
             "ON ledger_order_decisions (decision)"
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ledger_order_decision_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sales_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+                old_decision TEXT CHECK (old_decision IN ('INCLUDE', 'EXCLUDE')),
+                new_decision TEXT NOT NULL CHECK (new_decision IN ('INCLUDE', 'EXCLUDE')),
+                reason TEXT NOT NULL,
+                changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_ledger_decision_history_order
+            ON ledger_order_decision_history (sales_order_id, id)
+        """)
+        for action in ("UPDATE", "DELETE"):
+            connection.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS ledger_history_no_{action.lower()}
+                BEFORE {action} ON ledger_order_decision_history
+                BEGIN
+                    SELECT RAISE(ABORT, 'Ledger decision history is append-only');
+                END
+            """)
+        if connection.execute("PRAGMA user_version").fetchone()[0] < 9:
+            # Preserve the last known decision and timestamp. Earlier states are unknown.
+            connection.execute("""
+                INSERT INTO ledger_order_decision_history
+                    (sales_order_id, old_decision, new_decision, reason, changed_at)
+                SELECT d.sales_order_id, NULL, d.decision, d.reason, d.updated_at
+                FROM ledger_order_decisions d
+                WHERE NOT EXISTS (SELECT 1 FROM ledger_order_decision_history h
+                                  WHERE h.sales_order_id = d.sales_order_id)
+            """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS tax_ledger_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

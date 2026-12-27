@@ -36,7 +36,7 @@ import "./taxLedger.css";
 
 type GroupingMode = "DAILY" | "ORDER";
 type DecisionValue = "INCLUDE" | "EXCLUDE";
-type FilterKey = "all" | "included" | "excluded";
+type FilterKey = "all" | "included" | "excluded" | "missing_reason";
 
 type LedgerHeader = {
   business_name: string;
@@ -122,7 +122,7 @@ type LedgerOrder = {
 type OrdersPage = {
   items: LedgerOrder[];
   total: number;
-  counts: { all: number; included: number; excluded: number };
+  counts: Record<FilterKey, number>;
   snapshot_overlap: boolean;
 };
 
@@ -152,6 +152,53 @@ type SnapshotDetail = SnapshotMeta & {
 
 const API = "/api/reports/tax-ledger";
 
+const validReason = (reason: string) => Array.from(reason.trim()).length >= 5;
+const decisionLabel = { INCLUDE: "Vào sổ", EXCLUDE: "Loại khỏi sổ" };
+
+type HistoryItem = {
+  id: number;
+  old_decision: DecisionValue | null;
+  new_decision: DecisionValue;
+  reason: string;
+  changed_at: string;
+};
+
+function DecisionHistory({ order, onClose }: { order: LedgerOrder; onClose: () => void }) {
+  const [items, setItems] = useState<HistoryItem[]>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<HistoryItem[]>(`${API}/orders/${order.id}/history`, { signal: controller.signal })
+      .then((rows) => {
+        if (!controller.signal.aborted) setItems(rows);
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setError(e.message);
+      });
+    return () => controller.abort();
+  }, [order.id]);
+
+  return (
+    <Modal open title={`Lịch sử chọn lọc đơn ${order.order_code}`} onCancel={onClose}
+      footer={<Button onClick={onClose}>Đóng</Button>}>
+      {error ? <Alert type="error" message={error} /> : !items ? <Spin /> :
+        items.length === 0 ? <p>Chưa có thay đổi.</p> : items.map((item) => (
+          <div key={item.id} className="tl-history-entry">
+            <time>{new Date(item.changed_at.replace(" ", "T") + "Z")
+              .toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}</time>
+            <strong>
+              {item.old_decision === null
+                ? "Trước nâng cấp"
+                : decisionLabel[item.old_decision]} → {decisionLabel[item.new_decision]}
+            </strong>
+            <div>{item.reason || "Không có ghi chú"}</div>
+          </div>
+        ))}
+    </Modal>
+  );
+}
+
 function S1aSheet({
   bookCode,
   legalRef,
@@ -159,6 +206,8 @@ function S1aSheet({
   header,
   rows,
   totalAmount,
+  excludedAmount,
+  excludedCount,
   onPickDay,
   mode,
 }: {
@@ -168,6 +217,8 @@ function S1aSheet({
   header: LedgerHeader;
   rows: LedgerRow[];
   totalAmount: number;
+  excludedAmount: number;
+  excludedCount: number;
   onPickDay?: (day: string) => void;
   mode: GroupingMode;
 }) {
@@ -249,6 +300,9 @@ function S1aSheet({
         </tbody>
       </table>
 
+      <div className="tl-reconciliation">
+        Đối chiếu POS · Đã loại {n(excludedCount)} đơn · Tổng tiền đã loại {money(excludedAmount)}
+      </div>
       <div className="tl-sheet-note">
         Lưu trữ tối thiểu 05 năm (bản giấy hoặc điện tử). Dùng làm căn cứ lập thông báo doanh thu năm (mẫu 01/TKN-CNKD).
       </div>
@@ -294,9 +348,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
   const [orderPage, setOrderPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [reasonDrafts, setReasonDrafts] = useState<Record<number, string>>({});
-  const [bulkReason, setBulkReason] = useState("");
-  const [bulkModal, setBulkModal] = useState<DecisionValue | null>(null);
-  const [savingOrderId, setSavingOrderId] = useState<number | null>(null);
+  const [exclusion, setExclusion] = useState<LedgerOrder | number[] | null>(null);
+  const [reason, setReason] = useState("");
+  const [savingDecision, setSavingDecision] = useState(false);
+  const [historyOrder, setHistoryOrder] = useState<LedgerOrder | null>(null);
 
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
@@ -376,6 +431,11 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
     request<OrdersPage>(`${API}/orders?${params}`, { signal: controller.signal })
       .then((data) => {
         if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(data.total / pageSize));
+        if (orderPage > lastPage) {
+          setOrderPage(lastPage);
+          return;
+        }
         setOrdersData(data);
         setSelectedIds([]);
         const drafts: Record<number, string> = {};
@@ -434,53 +494,33 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
     }
   }
 
-  async function updateSingleOrder(order: LedgerOrder, decision: DecisionValue, reason: string) {
-    setSavingOrderId(order.id);
+  async function saveDecision(target: LedgerOrder | number[], decision: DecisionValue, note = "") {
+    if (savingDecision) return;
+    if (decision === "EXCLUDE" && !validReason(note)) {
+      msg.error("Lý do loại đơn phải có ít nhất 5 ký tự.");
+      return;
+    }
+    setSavingDecision(true);
+    const bulk = Array.isArray(target);
     try {
-      const res = await request<{ snapshot_warning: boolean }>(`${API}/orders/${order.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, reason }),
-      });
-      if (res.snapshot_warning) {
-        msg.warning(
-          `Đã cập nhật ${order.order_code}. Ngày này đã có bản chốt sổ cũ — hãy chốt bản mới nếu cần in lại.`
-        );
+      const result = await request<{ snapshot_warning: boolean }>(
+        `${API}/orders/${bulk ? "bulk" : target.id}`, {
+          method: bulk ? "POST" : "PUT",
+          body: JSON.stringify({ order_ids: bulk ? target : undefined, decision, reason: note.trim() }),
+        }
+      );
+      setExclusion(null);
+      setSelectedIds([]);
+      if (result.snapshot_warning) {
+        msg.warning("Đã cập nhật đơn thuộc kỳ đã chốt. Bản chốt cũ vẫn giữ nguyên.");
       } else {
-        msg.success(`Đã cập nhật ${order.order_code}.`);
+        msg.success(`Đã cập nhật ${bulk ? target.length + " đơn" : target.order_code}.`);
       }
       reload();
     } catch (e) {
       msg.error(e instanceof Error ? e.message : "Không cập nhật được đơn.");
     } finally {
-      setSavingOrderId(null);
-    }
-  }
-
-  async function applyBulk(decision: DecisionValue) {
-    try {
-      const res = await request<{ updated: number; snapshot_warning: boolean }>(`${API}/orders/bulk`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          order_ids: selectedIds,
-          decision,
-          reason: decision === "EXCLUDE" ? bulkReason : "",
-        }),
-      });
-      setBulkModal(null);
-      setBulkReason("");
-      setSelectedIds([]);
-      if (res.snapshot_warning) {
-        msg.warning(
-          `Đã cập nhật ${res.updated} đơn. Một số đơn thuộc kỳ đã chốt — hãy lập bản chốt mới nếu cần.`
-        );
-      } else {
-        msg.success(`Đã cập nhật ${res.updated} đơn.`);
-      }
-      reload();
-    } catch (e) {
-      msg.error(e instanceof Error ? e.message : "Không cập nhật được hàng loạt.");
+      setSavingDecision(false);
     }
   }
 
@@ -542,6 +582,11 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       render: (code: string, row) => (
         <div>
           <strong>{code}</strong>
+          <div>
+            <Button type="link" size="small" onClick={() => setHistoryOrder(row)}>
+              Lịch sử
+            </Button>
+          </div>
           <div style={{ fontSize: 12, color: "#6b7280" }}>{dateText(row.order_time)}</div>
         </div>
       ),
@@ -590,50 +635,59 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       render: (_, row) => (
         <Switch
           checked={row.decision === "INCLUDE"}
-          loading={savingOrderId === row.id}
+          aria-label={`Đưa đơn ${row.order_code} vào sổ`}
+          disabled={savingDecision}
           checkedChildren="Vào"
           unCheckedChildren="Loại"
-          onChange={(checked) =>
-            updateSingleOrder(
-              row,
-              checked ? "INCLUDE" : "EXCLUDE",
-              checked ? "" : reasonDrafts[row.id] ?? row.reason
-            )
-          }
+          onChange={(checked) => {
+            if (checked) void saveDecision(row, "INCLUDE");
+            else {
+              setReason(reasonDrafts[row.id] ?? row.reason);
+              setExclusion(row);
+            }
+          }}
         />
       ),
     },
     {
       title: "Lý do loại trừ / ghi chú",
       width: 240,
-      render: (_, row) => (
-        <Space.Compact style={{ width: "100%" }}>
-          <Input
-            size="small"
-            placeholder={row.decision === "EXCLUDE" ? "Vd: Bán hộ chị B" : "Ghi chú (tùy chọn)"}
-            value={reasonDrafts[row.id] ?? row.reason}
-            onChange={(e) =>
-              setReasonDrafts((prev) => ({ ...prev, [row.id]: e.target.value }))
-            }
-            onPressEnter={() =>
-              updateSingleOrder(row, row.decision, reasonDrafts[row.id] ?? row.reason)
-            }
-          />
-          <Button
-            size="small"
-            icon={<CheckOutlined />}
-            loading={savingOrderId === row.id}
-            onClick={() =>
-              updateSingleOrder(row, row.decision, reasonDrafts[row.id] ?? row.reason)
-            }
-          />
-        </Space.Compact>
-      ),
+      render: (_, row) => {
+        const draft = reasonDrafts[row.id] ?? row.reason;
+        const required = row.decision === "EXCLUDE";
+        const invalid = required && !validReason(draft);
+        return (
+          <>
+            <Space.Compact style={{ width: "100%" }}>
+              <Input
+                size="small"
+                aria-label={`Lý do hoặc ghi chú ${row.order_code}`}
+                required={required}
+                status={invalid ? "error" : undefined}
+                placeholder={required ? "Lý do loại đơn" : "Ghi chú (tùy chọn)"}
+                maxLength={300}
+                value={draft}
+                onChange={(e) => setReasonDrafts((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                onPressEnter={() => saveDecision(row, row.decision, draft)}
+              />
+              <Button
+                size="small"
+                aria-label={`Lưu lý do hoặc ghi chú ${row.order_code}`}
+                icon={<CheckOutlined />}
+                disabled={invalid || savingDecision}
+                onClick={() => saveDecision(row, row.decision, draft)}
+              />
+            </Space.Compact>
+            {invalid && <small className="tl-missing">Cần ít nhất 5 ký tự.</small>}
+          </>
+        );
+      },
     },
   ];
 
   const ytd = summary?.ytd;
-  const ytdPercent = ytd ? Math.min(100, Math.round(ytd.ratio * 1000) / 10) : 0;
+  // Avoid rounding up to 80% or 100% before POS actually reaches that threshold.
+  const ytdPercent = ytd ? Math.floor(ytd.pos_revenue * 1000 / ytd.annual_threshold) / 10 : 0;
   const ytdStroke =
     ytd?.status === "EXCEEDED" ? "#dc2626" : ytd?.status === "WARNING" ? "#d97706" : "#16a34a";
 
@@ -722,32 +776,30 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       )}
 
       {summary && (
-        <div className={showOrderSelection ? "tl-metrics" : "tl-metrics is-compact"}>
+        <div className="tl-metrics">
           <div className="tl-metric">
             <small>Doanh thu POS (gốc)</small>
             <strong>{money(summary.totals.pos_revenue)}</strong>
             <span>{n(summary.totals.total_orders)} đơn đã chốt</span>
           </div>
-          {showOrderSelection && (
-            <div className="tl-metric">
-              <small>Đơn loại trừ (bán kèm)</small>
-              <strong>{money(summary.totals.excluded_revenue)}</strong>
-              <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
-            </div>
-          )}
+          <div className="tl-metric">
+            <small>Doanh thu đã loại khỏi sổ</small>
+            <strong>{money(summary.totals.excluded_revenue)}</strong>
+            <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
+          </div>
           <div className="tl-metric is-primary">
             <small>Doanh thu vào sổ S1a-HKD</small>
             <strong>{money(summary.totals.ledger_revenue)}</strong>
             <span>{n(summary.totals.included_orders)} đơn tính sổ</span>
           </div>
           <div className="tl-metric">
-            <small>Lũy kế năm {summary.ytd.year}</small>
-            <strong>{money(summary.ytd.ledger_revenue)}</strong>
+            <small>POS lũy kế năm {summary.ytd.year}</small>
+            <strong>{money(summary.ytd.pos_revenue)}</strong>
             <Progress
-              percent={ytdPercent}
+              percent={Math.min(100, ytdPercent)}
               size="small"
               strokeColor={ytdStroke}
-              format={() => `${(summary.ytd.ratio * 100).toFixed(1)}%`}
+              format={() => `${ytdPercent.toFixed(1)}%`}
             />
             <span>Ngưỡng {money(summary.ytd.annual_threshold)}</span>
           </div>
@@ -813,6 +865,8 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                     header={summary.header}
                     rows={summary.rows}
                     totalAmount={summary.totals.ledger_revenue}
+                    excludedAmount={summary.totals.excluded_revenue}
+                    excludedCount={summary.totals.excluded_orders}
                     mode={mode}
                     onPickDay={
                       showOrderSelection
@@ -870,6 +924,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                           label: `Đã loại (${ordersData?.counts.excluded ?? 0})`,
                           value: "excluded",
                         },
+                        {
+                          label: `Thiếu lý do (${ordersData?.counts.missing_reason ?? 0})`,
+                          value: "missing_reason",
+                        },
                       ]}
                     />
                     <Input
@@ -889,7 +947,11 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         danger
                         size="small"
                         icon={<CloseOutlined />}
-                        onClick={() => setBulkModal("EXCLUDE")}
+                        disabled={savingDecision}
+                        onClick={() => {
+                          setReason("");
+                          setExclusion(selectedIds);
+                        }}
                       >
                         Loại khỏi sổ
                       </Button>
@@ -897,7 +959,8 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         type="primary"
                         size="small"
                         icon={<CheckOutlined />}
-                        onClick={() => applyBulk("INCLUDE")}
+                        disabled={savingDecision}
+                        onClick={() => saveDecision(selectedIds, "INCLUDE")}
                       >
                         Đưa vào sổ
                       </Button>
@@ -970,6 +1033,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                       <Form.Item
                         label="Ngưỡng doanh thu năm theo dõi (đ)"
                         name="annual_threshold"
+                        extra="Theo tổng doanh thu POS từ đầu năm, gồm cả các đơn đã loại. Cảnh báo từ 80% ngưỡng."
                         rules={[{ required: true, message: "Nhập ngưỡng theo dõi" }]}
                       >
                         <InputNumber<number>
@@ -989,10 +1053,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         />
                       </Form.Item>
                       <Form.Item
-                        label="Hiển thị phần Chọn lọc đơn (loại đơn bán kèm)"
+                        label="Hiển thị phần Chọn lọc đơn"
                         name="show_order_selection"
                         valuePropName="checked"
-                        extra="Khi tắt, ẩn tab Chọn lọc đơn và thẻ Đơn loại trừ. Các đơn đã loại trước đó vẫn giữ nguyên hiệu lực."
+                        extra="Khi ẩn tab này, các quyết định cũ vẫn có hiệu lực. Số đơn và tổng tiền đã loại vẫn hiển thị."
                       >
                         <Switch checkedChildren="Hiện" unCheckedChildren="Ẩn" />
                       </Form.Item>
@@ -1063,22 +1127,28 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         />
       </div>
 
-      {/* Bulk Exclude Modal */}
+      {historyOrder && (
+        <DecisionHistory order={historyOrder} onClose={() => setHistoryOrder(null)} />
+      )}
       <Modal
-        title={`Loại ${selectedIds.length} đơn khỏi sổ S1a-HKD`}
-        open={bulkModal === "EXCLUDE"}
-        onCancel={() => setBulkModal(null)}
-        onOk={() => applyBulk("EXCLUDE")}
+        title={`Loại ${Array.isArray(exclusion) ? exclusion.length + " đơn" : exclusion?.order_code ?? ""} khỏi sổ S1a-HKD`}
+        open={exclusion !== null}
+        onCancel={() => setExclusion(null)}
+        onOk={() => exclusion && saveDecision(exclusion, "EXCLUDE", reason)}
+        confirmLoading={savingDecision}
         okText="Xác nhận loại"
-        okButtonProps={{ danger: true }}
+        okButtonProps={{ danger: true, disabled: !validReason(reason) }}
         cancelText="Hủy"
       >
-        <p>Các đơn này vẫn được giữ nguyên trong báo cáo nội bộ, chốt ngày và sổ quỹ của quán.</p>
-        <Input
-          placeholder="Lý do chung (vd: Menu bán kèm chị B)"
+        <p>Hãy đối chiếu với kế toán trước khi loại đơn. Doanh thu POS và cảnh báo ngưỡng vẫn tính các đơn này.</p>
+        <label htmlFor="tl-exclusion-reason">Lý do loại đơn (bắt buộc, ít nhất 5 ký tự)</label>
+        <Input.TextArea
+          id="tl-exclusion-reason"
+          required
           maxLength={300}
-          value={bulkReason}
-          onChange={(e) => setBulkReason(e.target.value)}
+          rows={3}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
         />
       </Modal>
 
@@ -1146,6 +1216,8 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             header={viewingSnapshot.header_info}
             rows={viewingSnapshot.rows_snapshot.rows}
             totalAmount={viewingSnapshot.ledger_revenue}
+            excludedAmount={viewingSnapshot.excluded_revenue}
+            excludedCount={viewingSnapshot.excluded_orders}
             mode={viewingSnapshot.grouping_mode}
           />
         )}
