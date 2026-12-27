@@ -99,11 +99,12 @@ function errorMessage(payload: ApiErrorPayload | null): string {
 
 type RequestOptions = RequestInit & {
   timeoutMs?: number | null;
+  responseType?: "json" | "blob";
   onHeaders?: (headers: Headers) => void;
 };
 
 export async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = 30_000, signal, onHeaders, ...init } = options;
+  const { timeoutMs = 30_000, signal, onHeaders, responseType, ...init } = options;
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   if (signal?.aborted) cancel();
@@ -122,7 +123,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
       throw new Error(errorMessage(payload));
     }
     onHeaders?.(response.headers);
-    return (await response.json()) as T;
+    return (await (responseType === "blob" ? response.blob() : response.json())) as T;
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
@@ -151,6 +152,10 @@ export function updateItemGroup(
     method: "PUT",
     body: JSON.stringify(payload)
   });
+}
+
+export function getDiagnostics(): Promise<Blob> {
+  return request<Blob>("/api/backup/diagnostics", { responseType: "blob", timeoutMs: 120_000 });
 }
 
 export function getBackupStatus(signal?: AbortSignal): Promise<BackupStatus> {

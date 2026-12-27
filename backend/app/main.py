@@ -14,7 +14,9 @@ from .backup_restore import initialize_database
 from .backup_routes import router as backup_router
 from .business_day_settings import router as business_day_router
 from .payment_settings import router as payment_settings_router
-from .database import init_db
+from .database import SCHEMA_VERSION, init_db
+from .logging_setup import server_log
+from .request_logging import install_request_logging
 from .dashboard import router as dashboard_router
 from .reports import router as reports_router
 from .tax_ledger import router as tax_ledger_router
@@ -43,11 +45,16 @@ from .units import router as units_router
 def _upgrade_and_initialize() -> None:
     backup_before_upgrade()
     init_db()
+    server_log.info("Schema ready", extra={"event": "schema_ready", "schema_to": SCHEMA_VERSION})
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    initialize_database(_upgrade_and_initialize)
+    try:
+        initialize_database(_upgrade_and_initialize)
+    except Exception:
+        server_log.exception("Database initialization failed", extra={"event": "schema_failed"})
+        raise
     backup_database(reason="startup")
     backup_worker.start()
     try:
@@ -86,6 +93,8 @@ async def apply_request_policy(request: Request, call_next):
     response.headers["Expires"] = "0"
     return response
 
+
+install_request_logging(app)
 app.include_router(sync_service.admin)
 app.include_router(dashboard_router)
 app.include_router(reports_router)

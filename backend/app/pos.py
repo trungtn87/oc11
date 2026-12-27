@@ -702,6 +702,10 @@ def test_print_template(kind: TemplateKind, payload: PrintTemplate) -> dict:
     }
 
 
+def _print_failure(reason: str, *, exc_info: bool = False) -> None:
+    logging.getLogger(__name__).error("Print failed", extra={"event": reason}, exc_info=exc_info)
+
+
 def print_text(printer_name: str, content: str) -> tuple[bool, str | None]:
     """Print a Unicode receipt on a real 80 mm Windows paper size.
 
@@ -709,8 +713,10 @@ def print_text(printer_name: str, content: str) -> tuple[bool, str | None]:
     and allows Vietnamese text via the installed Consolas font.
     """
     if not printer_name.strip():
+        _print_failure("printer_missing")
         return False, "Chưa cấu hình máy in."
     if os.name != "nt":
+        _print_failure("printer_unsupported")
         return False, "In trực tiếp chỉ hỗ trợ khi chạy trên Windows."
 
     # The in-band style header lets legacy print_text(name, content) mocks keep
@@ -937,8 +943,10 @@ $text = [System.IO.File]::ReadAllText($args[1], [System.Text.Encoding]::UTF8)
         )
         if result.returncode == 0:
             return True, None
+        _print_failure("print_failed")
         return False, (result.stderr or result.stdout or "Không in được phiếu.")[-600:].strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
+        _print_failure("print_failed", exc_info=True)
         return False, str(exc)
     finally:
         for path in (text_path, script_path):
@@ -1031,6 +1039,7 @@ def dispatch_print(settings: PosSettingsOutput, target: PrinterTarget, content: 
             ))
             continue
         if not name:
+            _print_failure("printer_missing")
             outcome = PrintDestinationResult(
                 role=role, printer_name=None, ok=False,
                 error=f"Chưa cấu hình máy in {'bếp' if role == 'KITCHEN' else 'thu ngân'}.",
@@ -1216,6 +1225,7 @@ def test_kitchen_printer(
         "Nếu đọc được phiếu này, máy in đã sẵn sàng.\r\n\r\n"
     )
     if not printer_name:
+        _print_failure("printer_missing")
         return {"ok": False, "printer_name": None, "error": f"Chưa cấu hình máy in {label}."}
     ok, error = print_text(printer_name, content)
     return {"ok": ok, "printer_name": printer_name or None, "error": error}
@@ -1316,7 +1326,7 @@ def print_order_reductions(order_id: int) -> None:
         if result and result.ticket_id is not None:
             request_backup(reason="kitchen-reduction")
     except Exception:
-        logging.getLogger(__name__).exception("Could not print reductions for order %s", order_id)
+        _print_failure("reduction_print_failed", exc_info=True)
 
 
 def process_kitchen_tickets(order_id: int, payload: KitchenSendInput | None, *, reductions_only: bool):
@@ -1449,6 +1459,7 @@ def dispatch_kitchen_ticket(
                 error="Cần in phiếu kiểm đồ gốc trước khi in phiếu giảm.",
             )
         elif not printer_name:
+            _print_failure("printer_missing")
             result = PrintDestinationResult(
                 role=role, printer_name=None, ok=False,
                 error="Chưa cấu hình máy in "

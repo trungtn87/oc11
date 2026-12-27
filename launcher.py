@@ -86,11 +86,11 @@ def register_windows_startup() -> None:
                 command,
             )
     except OSError:
-        # Startup registration must never block the application itself.
-        pass
+        server_log.warning("Startup registration failed", extra={"event": "registration_failed"}, exc_info=True)
 
 
 def notify_error(message: str) -> None:
+    server_log.error("Startup failed", extra={"event": "startup_failed"})
     if os.name == "nt":
         try:
             import ctypes
@@ -311,6 +311,7 @@ os.environ["OC11_EXECUTABLE"] = str(executable_path())
 os.environ["OC11_BUILD_VERSION"] = build_version()
 os.environ.setdefault("OC11_ANDROID_SYNC", "1")
 
+from backend.app.logging_setup import configure_logging, server_log  # noqa: E402
 from backend.app.main import app  # noqa: E402
 import uvicorn  # noqa: E402
 
@@ -320,14 +321,22 @@ def main() -> None:
     parser.add_argument("--startup", action="store_true")
     args, _ = parser.parse_known_args()
 
-    (root / "data").mkdir(parents=True, exist_ok=True)
+    configure_logging()
+    server_log.info("Starting OC11", extra={"event": "startup", "version": build_version()})
+    try:
+        run_server(args.startup)
+    except Exception:
+        server_log.exception("Startup failed", extra={"event": "startup_failed"})
+        raise
 
+
+def run_server(startup: bool) -> None:
     register_windows_startup()
 
-    if handle_existing_instance(started_from_windows=args.startup):
+    if handle_existing_instance(started_from_windows=startup):
         return
 
-    if not args.startup and os.getenv("OC11_NO_BROWSER") != "1":
+    if not startup and os.getenv("OC11_NO_BROWSER") != "1":
         threading.Thread(
             target=open_manager_when_ready,
             name="oc11-browser",
@@ -340,6 +349,8 @@ def main() -> None:
         port=APP_PORT,
         proxy_headers=False,
         log_level="warning",
+        log_config=None,
+        access_log=False,
     )
 
 

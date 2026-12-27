@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
 from .api_access import api_request_allowed
+from .request_logging import install_request_logging
 from .settings import get_data_dir
 from .sync_data import router as data_router
 
@@ -269,6 +270,7 @@ def phone_app(hub):
     def identity_check():
         return {"pc": hub.pc}
 
+    install_request_logging(app)
     app.include_router(data_router)
     return app
 

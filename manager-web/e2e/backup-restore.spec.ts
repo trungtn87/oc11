@@ -59,3 +59,29 @@ test("restore requires confirmation, remains pending after reload and can be can
   await expect(restore).toBeEnabled();
   expect(pending).toBeNull();
 });
+
+test("cashier downloads diagnostics and can retry after access is denied", async ({ page }) => {
+  let allowed = false;
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/backup/diagnostics") {
+      expect(route.request().headers()["x-oc11-local"]).toBe("1");
+      if (!allowed) return route.fulfill({ status: 403, json: { detail: "Chỉ mở trên máy thu ngân." } });
+      return route.fulfill({ contentType: "application/zip", body: Buffer.from("PK\x05\x06" + "\0".repeat(18)) });
+    }
+    if (path === "/api/backup/status") return route.fulfill({ json: { folder: "Local" } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/");
+  await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
+  await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
+  const button = page.getByRole("button", { name: "Tải gói chẩn đoán" });
+  await button.click();
+  await expect(page.locator(".ant-message-error")).toHaveText("Chỉ mở trên máy thu ngân.");
+  allowed = true;
+  const download = page.waitForEvent("download");
+  await button.click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("oc11-diagnostics.zip");
+  expect(await file.failure()).toBeNull();
+});

@@ -3,11 +3,12 @@ import sqlite3
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from . import backup_restore
 from .backup import backup_database, get_backup_status
+from .diagnostics import diagnostics_zip
 from .pos_reports import export_pos
 from .settings import default_backup_folder, update_settings
 from .sync_service import local_only
@@ -24,6 +25,17 @@ def _set_backup_folder(folder: Path, *, google_drive: bool) -> None:
         settings["google_drive_configured"] = google_drive
 
     update_settings(apply)
+
+
+@router.get("/diagnostics", response_class=Response)
+def download_diagnostics() -> Response:
+    return Response(
+        diagnostics_zip(), media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="oc11-diagnostics.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/status")
