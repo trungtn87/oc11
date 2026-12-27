@@ -29,6 +29,7 @@ import {
   getMenuItems,
   getServiceOptionCosts,
   getUnits,
+  request,
   updateMenuItem
 } from "./api";
 import type {
@@ -104,7 +105,10 @@ function formatDateTime(value: string) {
   }).format(date);
 }
 
-export default function MenuItemsPage() {
+export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
+  initialEditId: number | null;
+  onEditConsumed: () => void;
+}) {
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [groups, setGroups] = useState<MenuGroup[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -333,6 +337,14 @@ export default function MenuItemsPage() {
     setModalOpen(true);
   };
 
+  useEffect(() => {
+    if (loading || initialEditId === null) return;
+    const item = menuItems.find((row) => row.id === initialEditId);
+    if (item) openEdit(item);
+    else messageApi.error("Không tìm thấy món cần sửa.");
+    onEditConsumed();
+  }, [initialEditId, loading, menuItems, onEditConsumed]);
+
   const closeModal = () => {
     setModalOpen(false);
     setIngredientModalOpen(false);
@@ -464,7 +476,8 @@ export default function MenuItemsPage() {
     return true;
   };
 
-  const validateOptions = () => {
+  const validateOptions = async () => {
+    let allowMissing: boolean | undefined;
     const selected = new Set<number>();
     for (const option of optionDrafts) {
       if (!option.service_option_id) {
@@ -478,9 +491,13 @@ export default function MenuItemsPage() {
       selected.add(option.service_option_id);
 
       if (option.components.length === 0 && ingredientDrafts.length === 0) {
-        const name = serviceOptionMap.get(option.service_option_id)?.name ?? "kiểu chế biến";
-        messageApi.error("Chưa có định lượng cho " + name + ".");
-        return false;
+        allowMissing ??= (await request<{ allow_sale_without_recipe: boolean }>("/api/settings/recipes"))
+          .allow_sale_without_recipe;
+        if (!allowMissing) {
+          const name = serviceOptionMap.get(option.service_option_id)?.name ?? "kiểu chế biến";
+          messageApi.error("Chưa có định lượng cho " + name + ".");
+          return false;
+        }
       }
 
       for (const component of option.components) {
@@ -510,7 +527,8 @@ export default function MenuItemsPage() {
   const save = async () => {
     try {
       const values = await form.validateFields();
-      if (!validateIngredients() || !validateOptions()) return;
+      setSaving(true);
+      if (!validateIngredients() || !(await validateOptions())) return;
 
       const payload: MenuItemInput = {
         name: values.name.trim(),
@@ -543,7 +561,6 @@ export default function MenuItemsPage() {
         }))
       };
 
-      setSaving(true);
       if (editingItem) {
         await updateMenuItem(editingItem.id, payload);
         messageApi.success("Đã cập nhật món và định lượng.");

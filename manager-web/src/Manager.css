@@ -605,6 +605,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep all settings reachable without shifting a tab between focus and click. */
+@media (max-width: 1200px) {
+  .manager-settings-tabs > .ant-tabs-nav .ant-tabs-nav-list {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
+    transform: none !important;
+  }
+
+  .manager-settings-tabs > .ant-tabs-nav .ant-tabs-tab {
+    justify-content: center;
+    margin: 0;
+    padding: 9px 0;
+    border-bottom: 2px solid transparent;
+  }
+
+  .manager-settings-tabs > .ant-tabs-nav .ant-tabs-tab-active {
+    border-bottom-color: var(--manager-link);
+  }
+
+  .manager-settings-tabs > .ant-tabs-nav :is(.ant-tabs-nav-operations, .ant-tabs-ink-bar),
+  .manager-settings-tabs > .ant-tabs-nav .ant-tabs-nav-wrap::before,
+  .manager-settings-tabs > .ant-tabs-nav .ant-tabs-nav-wrap::after {
+    display: none;
+  }
+}
+
 @media (max-width: 1120px) {
   .app-shell .sidebar {
     flex-basis: 205px !important;

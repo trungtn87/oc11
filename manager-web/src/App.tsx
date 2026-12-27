@@ -31,6 +31,7 @@ import ModuleBoundary from "./ModuleBoundary";
 import { localDay, useBusinessClock } from "./dashboardData";
 import BusinessDaySettings from "./BusinessDaySettings";
 import PaymentSettings from "./PaymentSettings";
+import RecipeSettings from "./RecipeSettings";
 import "./Manager.css";
 
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
@@ -194,6 +195,7 @@ function App() {
   const [page, setPage] = useState<PageKey>("dashboard");
   const [voucherPrefill, setVoucherPrefill] = useState<VoucherPrefill | null>(null);
   const [linkedPurchaseReceiptId, setLinkedPurchaseReceiptId] = useState<number | null>(null);
+  const [linkedMenuItemId, setLinkedMenuItemId] = useState<number | null>(null);
   const [linkedSaleOrderId, setLinkedSaleOrderId] = useState<number | null>(null);
   const [editingSaleOrder, setEditingSaleOrder] = useState<SaleOrder | null>(null);
   const clock = useBusinessClock();
@@ -262,7 +264,7 @@ function App() {
     }
 
     if (page === "menu-items") {
-      return <MenuItemsPage />;
+      return <MenuItemsPage initialEditId={linkedMenuItemId} onEditConsumed={() => setLinkedMenuItemId(null)} />;
     }
 
     if (page === "menu-kitchen-print") {
@@ -397,6 +399,7 @@ function App() {
     if (page === "settings") {
       return (
         <Tabs
+          className="manager-settings-tabs"
           defaultActiveKey="tables"
           items={[
             {
@@ -435,6 +438,15 @@ function App() {
               destroyOnHidden: true,
               label: "Kết nối HĐĐT",
               children: <EinvoiceConnections />
+            },
+            {
+              key: "recipes",
+              label: "Định lượng",
+              destroyOnHidden: true,
+              children: <RecipeSettings onEdit={(id) => {
+                setLinkedMenuItemId(id);
+                setPage("menu-items");
+              }} />
             }
           ]}
         />

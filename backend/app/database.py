@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def get_db_path() -> Path:
@@ -898,6 +898,8 @@ def init_db() -> None:
                 "PRAGMA table_info(sales_orders)"
             ).fetchall()
         }
+        if "stock_processed_at" not in sales_order_columns:
+            connection.execute("ALTER TABLE sales_orders ADD COLUMN stock_processed_at TEXT")
         if "received_difference" not in sales_order_columns:
             connection.execute("ALTER TABLE sales_orders ADD COLUMN received_difference INTEGER")
         if "settlement_status" not in sales_order_columns:
@@ -1037,6 +1039,11 @@ def init_db() -> None:
                 "PRAGMA table_info(sales_order_items)"
             ).fetchall()
         }
+        if "stock_skipped" not in sales_item_columns:
+            connection.execute(
+                "ALTER TABLE sales_order_items ADD COLUMN stock_skipped INTEGER NOT NULL DEFAULT 0 "
+                "CHECK (stock_skipped IN (0, 1))"
+            )
         if "print_to_kitchen" not in sales_item_columns:
             connection.execute(
                 "ALTER TABLE sales_order_items "
