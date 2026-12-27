@@ -1,5 +1,6 @@
 """Run from the checkout being measured. Only creates temporary databases."""
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ SUMMARY = ["/dashboard/summary?" + RANGE]
 
 def seed(count):
     init_db()
-    with connect() as db:
+    with closing(connect()) as db, db:
         db.execute("INSERT INTO suppliers(name) VALUES ('Benchmark')")
         db.execute("INSERT INTO units(name) VALUES ('kg')")
         db.execute("INSERT INTO item_groups(name) VALUES ('Benchmark')")
@@ -54,6 +55,39 @@ def seed(count):
         db.execute("UPDATE fund_accounts SET current_balance=?", (100 * count,))
 
 
+def seed_history(days):
+    """80 orders/day, five dishes/order and three stock movements/dish."""
+    seed(0)
+    with closing(connect()) as db, db:
+        db.execute("""INSERT INTO purchase_receipts(receipt_code,supplier_id,receipt_time,
+            goods_total,total_amount,payment_status) VALUES ('P1',1,?,40000000,40000000,'DEBT')""",
+            (f"{DAY}T00:00:00",))
+        db.execute("""INSERT INTO purchase_receipt_items(purchase_receipt_id,item_id,unit_id,quantity,
+            conversion_factor,quantity_in_smallest_unit,unit_price,line_total)
+            SELECT 1,id,1,10000,1,10000,100,1000000 FROM items""")
+        db.execute("""INSERT INTO inventory_movements(item_id,movement_time,quantity_delta,source_type,source_id)
+            SELECT id,?,10000,'PURCHASE_RECEIPT','1' FROM items""", (f"{DAY}T00:00:00",))
+        db.execute("""
+            WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1 < ?)
+            INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount)
+            SELECT 'S'||n, strftime('%Y-%m-%dT%H:%M:%S', ?, (n/80 - ? + 1)||' days',
+                    (480 + n%80*10)||' minutes'), 'PAID','PAID',500 FROM seq
+        """, (days * 80, DAY, days))
+        db.execute("""INSERT INTO sales_order_items(sales_order_id,item_name_snapshot,unit_name_snapshot,
+            quantity,unit_price,line_total)
+            SELECT id,'Dish '||column1,'kg',1,100,100 FROM sales_orders
+            CROSS JOIN (VALUES(1),(2),(3),(4),(5)) ORDER BY id""")
+        db.execute("""INSERT INTO inventory_movements(item_id,movement_time,quantity_delta,source_type,
+            source_id,source_line_id)
+            SELECT 1+(l.id*3+column1)%40,so.order_time,-0.25,'SALE',so.id,l.id
+            FROM sales_order_items l JOIN sales_orders so ON so.id=l.sales_order_id
+            CROSS JOIN (VALUES(0),(1),(2))""")
+        db.execute("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+            direction,amount,source_type,source_id)
+            SELECT 1,order_time,'NORMAL','IN',500,'SALE',id FROM sales_orders""")
+        db.execute("UPDATE fund_accounts SET current_balance=?", (days * 80 * 500,))
+
+
 def measure(client, url, repeat, plans):
     times = []
     for _ in range(repeat):
@@ -74,7 +108,7 @@ def measure(client, url, repeat, plans):
     if plans:
         import re
         seen = set()
-        with connect() as db:
+        with closing(connect()) as db, db:
             for sql in queries:
                 pattern = re.sub(r"'[^']*'|\b\d+\b", "?", sql)
                 if pattern not in seen:
@@ -88,14 +122,24 @@ if __name__ == "__main__":
     parser.add_argument("--legacy", action="store_true")
     parser.add_argument("--plans", action="store_true")
     parser.add_argument("--sizes", nargs="+", type=int, default=[100, 1000, 5000])
+    parser.add_argument("--days", type=int, help="Generate 80 orders/day with 15 stock movements each")
     parser.add_argument("--repeat", type=int, default=3)
     args = parser.parse_args()
-    for size in args.sizes:
+    if args.days is not None and args.days < 1:
+        parser.error("--days must be positive")
+    for size in [args.days * 80] if args.days else args.sizes:
         with tempfile.TemporaryDirectory() as temp:
             os.environ["OC11_DB_PATH"] = str(Path(temp) / "bench.db")
-            seed(size)
+            os.environ["OC11_DATA_DIR"] = temp
+            if args.days:
+                seed_history(args.days)
+            else:
+                seed(size)
             client = TestClient(app, base_url="http://127.0.0.1:8000", headers={"X-OC11-Local": "1"})
             groups = {"manager": MANAGER, "pos": POS} if args.legacy else {"summary": SUMMARY}
+            if args.days:
+                groups = {"summary": SUMMARY, "stock": ["/inventory/stock"],
+                          "orders": ["/sales/orders"], "day": ["/sales/orders?" + RANGE]}
             results = {url: measure(client, url, args.repeat, args.plans)
                        for url in dict.fromkeys(url for urls in groups.values() for url in urls)}
             print(json.dumps({"size": size, "apis": results, "totals": {

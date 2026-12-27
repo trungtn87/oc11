@@ -193,3 +193,38 @@ def test_partial_debt_counts_only_the_remaining_balance(client):
         db.execute("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,
             total_amount,actual_received_amount) VALUES ('BH1',?,'PAID','DEBT',300000,100000)""", (DAY,))
     assert summary(client)["sales"] == dict(count=1, revenue=300000, collected=100000, debt=200000, debt_count=1)
+
+
+def test_insights_cover_all_pages_keep_current_debt_and_distinguish_payment_day(client):
+    with connect() as db:
+        db.execute("INSERT INTO fund_accounts(name,type) VALUES ('Cash','CASH'),('Bank','BANK')")
+        db.executemany("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount)
+            VALUES (?,?,'PAID','PAID',100)""", [(f"BH{i}", DAY) for i in range(501)])
+        db.execute("""INSERT INTO sales_order_items(sales_order_id,item_name_snapshot,unit_name_snapshot,
+            quantity,unit_price,line_total,cost_total_snapshot) SELECT id,'Fish','kg',1,100,100,20 FROM sales_orders""")
+        db.execute("""INSERT INTO sales_order_item_surcharges(sales_order_item_id,name,amount)
+            VALUES (1,'Salt',5),(1,'Sauce',10)""")
+        db.execute("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount,
+            actual_received_amount) VALUES ('old','2024-01-02','PAID','DEBT',700,100),
+            ('open','2024-01-02','OPEN','DEBT',10,NULL),('void','2024-01-02','VOID','DEBT',40,NULL)""")
+        db.executemany("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+            direction,amount,source_type,source_id) VALUES (?,?,'NORMAL','IN',?,'SALE',?)""",
+            [(1, DAY, 100, "502"), (2, DAY, 60, "1"), (1, "2025-02-11", 50, "2")])
+
+    def insights():
+        response = client.get("/api/dashboard/insights", params=dict(from_date=DAY, to_date=DAY))
+        assert response.status_code == 200 and len(response.content) < 2048
+        return response.json()
+
+    detail = insights()
+    assert (detail["debt_count"], detail["customer_debt"], detail["open_count"]) == (1, 600, 1)
+    assert (detail["cash"], detail["bank"]) == (100, 60)
+    assert detail["cost"] == 10020
+    assert detail["top_items"] == detail["performance"] == [
+        dict(key="Fish", name="Fish", amount=50115, quantity=501, cost=10020)
+    ]
+    assert detail["trend"] == [dict(date=DAY, amount=50100, peak=50100)]
+    with connect() as db:
+        db.execute("UPDATE sales_order_items SET cost_total_snapshot=NULL WHERE id=1")
+    detail = insights()
+    assert detail["cost"] is None and detail["performance"][0]["cost"] is None

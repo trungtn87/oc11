@@ -131,3 +131,72 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
         "recent_receipts": [dict(r) for r in receipts],
         "recent_transactions": [dict(t) for t in transactions],
     }
+
+
+@router.get("/insights")
+def dashboard_insights(from_date: date, to_date: date):
+    """Bound the lazy Manager detail payload independently of order pagination."""
+    if from_date > to_date:
+        raise HTTPException(422, "Từ ngày không được lớn hơn đến ngày.")
+    period = (from_date.isoformat(), to_date.isoformat())
+    with connect() as db:
+        db.execute("BEGIN")
+        # Outstanding documents are current balances, independent of the period.
+        outstanding = db.execute("""
+            SELECT COUNT(*) FILTER (WHERE status='OPEN') AS open_count,
+                   COUNT(*) FILTER (WHERE status='PAID') AS debt_count,
+                   COALESCE(SUM(total_amount - COALESCE(actual_received_amount,0))
+                       FILTER (WHERE status='PAID'),0) AS customer_debt
+            FROM sales_orders WHERE status='OPEN' OR (status='PAID' AND settlement_status='DEBT')
+        """).fetchone()
+        purchases = db.execute("""
+            SELECT COUNT(*) AS purchase_count, COALESCE(SUM(total_amount),0) AS supplier_debt
+            FROM purchase_receipts WHERE payment_status='DEBT' AND is_void=0
+        """).fetchone()
+        # Payment day may differ from sale day, especially for debt collections.
+        received = db.execute("""
+            SELECT COALESCE(SUM(t.amount) FILTER (WHERE a.type='CASH'),0) AS cash,
+                   COALESCE(SUM(t.amount) FILTER (WHERE a.type='BANK'),0) AS bank
+            FROM fund_transactions t JOIN fund_accounts a ON a.id=t.fund_account_id
+            WHERE t.is_void=0 AND t.transaction_type='NORMAL' AND t.direction='IN'
+              AND t.source_type='SALE' AND t.business_day BETWEEN ? AND ?
+        """, period).fetchone()
+        daily = db.execute("""
+            SELECT business_day AS date, SUM(total_amount) AS amount,
+                   MAX(SUM(total_amount)) OVER () AS peak
+            FROM sales_orders WHERE status='PAID' AND business_day BETWEEN ? AND ?
+            GROUP BY business_day ORDER BY business_day DESC LIMIT 14
+        """, period).fetchall()
+        # Keep orders without lines in the result so missing costs stay unknown.
+        dishes = db.execute("""
+            WITH lines AS (
+                SELECT COALESCE(CAST(l.menu_item_id AS TEXT),l.item_name_snapshot) AS dish,
+                       l.item_name_snapshot AS name, l.quantity, l.cost_total_snapshot AS cost,
+                       l.line_total + COALESCE((SELECT SUM(amount) FROM sales_order_item_surcharges
+                                               WHERE sales_order_item_id=l.id),0) AS amount,
+                       s.order_time, s.id AS order_id, l.id AS line_id
+                FROM sales_orders s LEFT JOIN sales_order_items l ON l.sales_order_id=s.id
+                WHERE s.status='PAID' AND s.business_day BETWEEN ? AND ?
+            ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY dish ORDER BY order_time DESC, order_id DESC, line_id
+                ) AS position FROM lines
+            )
+            SELECT dish AS key, MAX(name) FILTER (WHERE position=1) AS name,
+                   SUM(quantity) AS quantity, SUM(amount) AS amount,
+                   CASE WHEN COUNT(cost)=COUNT(*) THEN SUM(cost) END AS cost
+            FROM ranked GROUP BY dish
+            ORDER BY MAX(order_time) FILTER (WHERE position=1) DESC,
+                     MAX(order_id) FILTER (WHERE position=1) DESC,
+                     MAX(line_id) FILTER (WHERE position=1)
+        """, period).fetchall()
+    cost = None
+    if dishes and all(row["cost"] is not None for row in dishes):
+        cost = sum(row["cost"] for row in dishes)
+    items = [dict(row) for row in dishes if row["key"] is not None]
+    return {
+        **dict(outstanding), **dict(purchases), **dict(received),
+        "cost": cost, "trend": [dict(row) for row in reversed(daily)],
+        "top_items": sorted(items, key=lambda item: -item["quantity"])[:5],
+        "performance": sorted(items, key=lambda item: -item["amount"])[:5],
+    }

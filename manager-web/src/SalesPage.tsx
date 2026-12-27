@@ -26,7 +26,9 @@ import {
   createPosCustomer,
   getMenuItems,
   getSaleOrder,
-  getSaleOrders,
+  getSaleOrdersPage,
+  type OrderTotals,
+  type SaleOrderFilters,
   getSurchargePresets,
   paySaleOrder,
   updateSaleOrder,
@@ -1270,6 +1272,8 @@ export function SalesPosPage({
   );
 }
 
+const ORDER_PAGE_SIZE = 30;
+
 export function SalesOrdersPage({
   onEditOrder,
   initialOrderId,
@@ -1280,6 +1284,9 @@ export function SalesOrdersPage({
   onInitialOrderConsumed?: () => void;
 }) {
   const [orders, setOrders] = useState<SaleOrder[]>([]);
+  const [page, setPage] = useState(1);
+  const [totals, setTotals] = useState<OrderTotals>();
+  const [nextPage, setNextPage] = useState<{ filters: SaleOrderFilters; beforeId: number }>();
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -1306,28 +1313,33 @@ export function SalesOrdersPage({
   const beginOrders = useLatestRequest();
   const beginOrderDetail = useLatestRequest();
 
-  const load = async () => {
+  const load = async (cursor?: typeof nextPage) => {
     setLoading(true);
     const isCurrent = beginOrders();
+    if (!cursor) setNextPage(undefined);
     try {
       const range = periodRange(today, period, customFrom, customTo);
-      const [nextOrders, nextAccounts] = await Promise.all([
-        getSaleOrders({
-          search: search.trim() || undefined,
-          status:
-            statusFilter === "ALL"
-              ? undefined
-              : (statusFilter as "OPEN" | "PAID" | "DEBT" | "VOID"),
-          from_date: range.from || undefined,
-          to_date: range.to || undefined,
-          fund_account_id:
-            fundAccountFilter === "ALL" ? undefined : Number(fundAccountFilter)
-        }),
-        getFundAccounts()
+      // A typed but unsubmitted search must not affect the next page.
+      const filters: SaleOrderFilters = cursor?.filters ?? {
+        search: search.trim() || undefined,
+        status: statusFilter === "ALL" ? undefined : statusFilter as SaleOrderFilters["status"],
+        from_date: range.from || undefined,
+        to_date: range.to || undefined,
+        fund_account_id: fundAccountFilter === "ALL" ? undefined : Number(fundAccountFilter)
+      };
+      const [result, nextAccounts] = await Promise.all([
+        getSaleOrdersPage(filters, ORDER_PAGE_SIZE, cursor?.beforeId),
+        cursor ? accounts : getFundAccounts()
       ]);
       if (!isCurrent()) return;
-      setOrders(nextOrders);
-      setAccounts(nextAccounts);
+      const last = result.orders.at(-1);
+      setNextPage(result.hasMore && last ? { filters, beforeId: last.id } : undefined);
+      setPage(cursor ? Math.floor(orders.length / ORDER_PAGE_SIZE) + 1 : 1);
+      setOrders(cursor ? [...orders, ...result.orders] : result.orders);
+      if (!cursor) {
+        setTotals(result.totals);
+        setAccounts(nextAccounts);
+      }
     } catch (error) {
       if (!isCurrent()) return;
       messageApi.error(
@@ -1341,6 +1353,7 @@ export function SalesOrdersPage({
   useEffect(() => {
     if (period === "CUSTOM" && (!customFrom || !customTo)) {
       beginOrders();
+      setNextPage(undefined);
       setLoading(false);
       return;
     }
@@ -1732,9 +1745,9 @@ export function SalesOrdersPage({
 
       <dl className="sales-order-summary">
         <div><dt>Khoảng thời gian</dt><dd>{periodLabel(period)}</dd></div>
-        <div><dt>Số đơn</dt><dd>{activeOrders.length}</dd></div>
-        <div><dt>Tổng tiền</dt><dd>{money(filteredTotal)} đ</dd></div>
-        <div><dt>{fundAccountFilter === "ALL" ? "Thực thu" : "Thu vào quỹ đã chọn"}</dt><dd>{money(filteredActualReceived)} đ</dd></div>
+        <div><dt>Số đơn</dt><dd>{totals?.count ?? activeOrders.length}</dd></div>
+        <div><dt>Tổng tiền</dt><dd>{money(totals?.total ?? filteredTotal)} đ</dd></div>
+        <div><dt>{fundAccountFilter === "ALL" ? "Thực thu" : "Thu vào quỹ đã chọn"}</dt><dd>{money(totals?.received ?? filteredActualReceived)} đ</dd></div>
       </dl>
 
       <div className="table-card sales-orders-table">
@@ -1745,11 +1758,16 @@ export function SalesOrdersPage({
           columns={columns}
           dataSource={orders}
           scroll={{ x: "max-content" }}
-          pagination={{ pageSize: 30 }}
+          pagination={{ pageSize: ORDER_PAGE_SIZE, current: page, onChange: setPage, showSizeChanger: false }}
           rowClassName={(row) =>
             row.status === "VOID" ? "sales-row-void" : ""
           }
         />
+        {nextPage && (
+          <Button block loading={loading} onClick={() => void load(nextPage)}>
+            Tải thêm đơn hàng
+          </Button>
+        )}
       </div>
 
       <Modal
