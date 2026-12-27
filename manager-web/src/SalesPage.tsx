@@ -406,9 +406,11 @@ export function SalesPosPage({
     [cart, orderSurcharges]
   );
 
+  const editingDebt = editingOrder?.status === "PAID" && editingOrder.settlement_status === "DEBT";
+  const due = Math.round(total) - (editingDebt ? editingOrder.actual_received_amount ?? 0 : 0);
   useEffect(() => {
-    if (!actualTouched) setActualReceived(Math.round(total));
-  }, [total, actualTouched]);
+    if (!actualTouched) setActualReceived(Math.max(0, due));
+  }, [due, actualTouched]);
 
   const addLine = (item: MenuItem, option: MenuItemOption | null) => {
     const key = cartKey(item.id, option?.id ?? null);
@@ -687,12 +689,9 @@ export function SalesPosPage({
       if (editingOrder) {
         const reopening = editingOrder.status === "PAID" && target === "OPEN";
         if (reopening) {
-          const received = editingOrder.actual_received_amount ?? editingOrder.total_amount;
-          const effect = editingOrder.settlement_status === "DEBT"
-            ? "Đơn sẽ được gỡ khỏi công nợ của khách hàng. "
-            : received > 0
-              ? `Phiếu thu ${money(received)} đ sẽ bị hủy và số dư quỹ sẽ giảm tương ứng. `
-              : "";
+          const received = editingOrder.actual_received_amount ?? (editingDebt ? 0 : editingOrder.total_amount);
+          const effect = (editingDebt ? "Đơn sẽ được gỡ khỏi công nợ của khách hàng. " : "") +
+            (received > 0 ? `Hủy toàn bộ phiếu thu và trừ tổng cộng ${money(received)} đ khỏi các quỹ đã nhận. ` : "");
           const confirmed = await modal.confirm({
             title: `Mở lại đơn ${editingOrder.order_code}?`,
             content: `${effect}Đơn sẽ trở về trạng thái chờ thanh toán.`,
@@ -714,7 +713,7 @@ export function SalesPosPage({
           updated.status === "OPEN"
             ? `Đã lưu ${updated.order_code} chờ thanh toán.`
             : updated.settlement_status === "DEBT"
-              ? `Đã ghi nợ ${updated.order_code}; chưa thu tiền vào quỹ.`
+              ? `Đơn ${updated.order_code} còn nợ ${money(updated.debt_remaining)} đ.`
               : `Đã cập nhật thanh toán ${updated.order_code}. Quỹ và kho đã cân lại.`
         );
         onEditDone?.();
@@ -1027,7 +1026,7 @@ export function SalesPosPage({
                   onChange={(value: "OPEN" | "DEBT" | "PAID") => {
                     setEditPaymentStatus(value);
                     if (value === "PAID" && actualReceived <= 0) {
-                      setActualReceived(Math.round(total));
+                      setActualReceived(Math.max(0, due));
                     }
                   }}
                   options={[
@@ -1068,7 +1067,7 @@ export function SalesPosPage({
                 </div>
 
                 <div className="sales-actual-row">
-                  <span>Tiền thực thu</span>
+                  <span>{editingDebt ? "Thu thêm lần này" : "Tiền thực thu"}</span>
                   <InputNumber<number>
                     min={0}
                     precision={0}
@@ -1089,17 +1088,19 @@ export function SalesPosPage({
                 </div>
 
                 <div className="sales-rounding-row">
-                  <Text type="secondary">Chênh lệch làm tròn</Text>
+                  <Text type="secondary">{editingDebt ? "Còn nợ sau lần thu" : "Chênh lệch làm tròn"}</Text>
                   <Text>
-                    {actualReceived - total > 0 ? "+" : ""}
-                    {money(actualReceived - total)} đ
+                    {!editingDebt && actualReceived > total ? "+" : ""}
+                    {money(editingDebt ? due - actualReceived : actualReceived - total)} đ
                   </Text>
                 </div>
               </>
             ) : (
               <Text type="secondary">
                 {editingOrder && editPaymentStatus === "DEBT"
-                  ? "Ghi nợ kết thúc đơn bán, chưa thu tiền và không tăng quỹ."
+                  ? editingDebt && editingOrder.actual_received_amount
+                    ? `Đã thu ${money(editingOrder.actual_received_amount)} đ. Còn nợ ${money(due)} đ.`
+                    : "Ghi nợ kết thúc đơn bán, chưa thu tiền và không tăng quỹ."
                   : "Đơn chờ thanh toán chưa kết thúc, không phải công nợ."}
               </Text>
             )}
@@ -1292,7 +1293,10 @@ export function SalesOrdersPage({
   const [paymentAccountType, setPaymentAccountType] =
     useState<FundAccountType>("CASH");
   const [paymentFundAccountId, setPaymentFundAccountId] = useState<number>();
-  const [paymentAmount, setPaymentAmount] = useState<number>(0);
+  const [paymentAmount, setPaymentAmount] = useState<number | null>(null);
+  const collectingDebt = paymentOrder?.status === "PAID" && paymentOrder.settlement_status === "DEBT";
+  const remaining = paymentOrder?.debt_remaining ?? paymentOrder?.total_amount ?? 0;
+  const amountToCollect = paymentAmount ?? (collectingDebt ? remaining : 0);
   const [paying, setPaying] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [messageApi, messageContext] = message.useMessage();
@@ -1405,7 +1409,7 @@ export function SalesOrdersPage({
       accounts.find((account) => account.is_active);
 
     setPaymentOrder(order);
-    setPaymentAmount(order.total_amount);
+    setPaymentAmount(order.status === "PAID" ? order.debt_remaining ?? order.total_amount : order.total_amount);
     if (preferred) {
       setPaymentAccountType(preferred.type);
       setPaymentFundAccountId(preferred.id);
@@ -1426,7 +1430,11 @@ export function SalesOrdersPage({
       messageApi.warning("Chọn quỹ/tài khoản nhận tiền.");
       return;
     }
-    if (paymentOrder.total_amount > 0 && paymentAmount <= 0) {
+    if (collectingDebt && amountToCollect > remaining) {
+      messageApi.warning("Số tiền thu vượt quá số còn nợ.");
+      return;
+    }
+    if (paymentOrder.total_amount > 0 && amountToCollect <= 0) {
       messageApi.warning("Tiền thực thu phải lớn hơn 0.");
       return;
     }
@@ -1438,7 +1446,7 @@ export function SalesOrdersPage({
         expected_total_amount: paymentOrder.total_amount,
         payment_method: paymentAccountType,
         fund_account_id: paymentFundAccountId,
-        actual_received_amount: Math.round(paymentAmount)
+        actual_received_amount: Math.round(amountToCollect)
       });
       if (paid.receipt_image_saved === false)
         messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Mở đơn để tải ảnh hóa đơn.", 7);
@@ -1446,7 +1454,9 @@ export function SalesOrdersPage({
       setPaymentOrder(null);
       await load();
       messageApi.success(
-        `Đã thanh toán ${paid.order_code}. Tiền đã ghi vào quỹ/tài khoản.`
+        paid.settlement_status === "DEBT"
+          ? `Đã thu ${money(amountToCollect)} đ. Còn nợ ${money(paid.debt_remaining)} đ.`
+          : `Đã thanh toán ${paid.order_code}. Tiền đã ghi vào quỹ/tài khoản.`
       );
     } catch (error) {
       messageApi.error(
@@ -1462,9 +1472,9 @@ export function SalesOrdersPage({
       title: `Xóa ${order.order_code}?`,
       content:
         order.status === "PAID"
-          ? (order.settlement_status === "DEBT"
+          ? (order.settlement_status === "DEBT" && !order.actual_received_amount
             ? "Đơn ghi nợ sẽ bị hủy và hoàn kho, không có khoản thu để hoàn."
-            : "Đơn sẽ được xóa mềm; tiền thu được đảo lại và nguyên liệu được hoàn kho.")
+            : "Đơn sẽ được hủy, đảo tất cả phiếu thu và hoàn kho.")
           : "Đơn chưa thanh toán sẽ được xóa mềm và nguyên liệu đã trừ sẽ được hoàn về kho.",
       okText: "Xóa đơn",
       cancelText: "Không",
@@ -1478,7 +1488,7 @@ export function SalesOrdersPage({
             messageApi.warning("Đơn đã hủy. Kiểm tra và bỏ ảnh cũ trong thư mục hóa đơn.", 7);
           await load();
           messageApi.success(
-            order.status === "PAID" && order.settlement_status === "PAID"
+            order.status === "PAID" && order.actual_received_amount
               ? "Đã xóa đơn, hoàn tiền và hoàn kho."
               : "Đã xóa đơn và hoàn kho."
           );
@@ -1504,10 +1514,18 @@ export function SalesOrdersPage({
   const filteredActualReceived = useMemo(
     () =>
       activeOrders.reduce(
-        (sum, order) => sum + (order.actual_received_amount ?? 0),
+        (sum, order) => {
+          if (fundAccountFilter !== "ALL" && order.payments?.length) {
+            return sum + order.payments.reduce(
+              (value, p) => value + (p.fund_account_id === Number(fundAccountFilter) ? p.amount : 0), 0
+            );
+          }
+          const paid = order.status === "PAID" && order.settlement_status === "PAID";
+          return sum + (order.actual_received_amount ?? (paid ? order.total_amount : 0));
+        },
         0
       ),
-    [activeOrders]
+    [activeOrders, fundAccountFilter]
   );
 
   const columns: TableProps<SaleOrder>["columns"] = [
@@ -1564,12 +1582,13 @@ export function SalesOrdersPage({
       width: 155,
       render: (_value: string | null, row) => (
         <div className="sales-order-account">
-          {row.settlement_status === "DEBT" ? <Tag color="orange">Ghi nợ</Tag>
-            : row.status !== "PAID" ? <span>—</span>
+          {row.status !== "PAID" ? <span>—</span>
+            : row.settlement_status === "DEBT" ? <Tag color="orange">Nợ {money(row.debt_remaining ?? row.total_amount)} đ</Tag>
+            : row.payments?.length > 1 ? <Tag>{row.payments.length} lần thu</Tag>
             : row.fund_account_type === "CASH" ? <Tag color="green">Tiền mặt</Tag>
             : row.fund_account_type === "BANK" ? <Tag color="blue">Chuyển khoản</Tag>
             : <Tag>Chưa xác định</Tag>}
-          {row.status === "PAID" && row.settlement_status !== "DEBT" && (
+          {row.status === "PAID" && row.settlement_status !== "DEBT" && !(row.payments?.length > 1) && (
             <span className="sales-order-ellipsis" title={row.fund_account_name ?? ""}>
               {row.fund_account_name ?? "—"}
             </span>
@@ -1714,7 +1733,7 @@ export function SalesOrdersPage({
         <div><dt>Khoảng thời gian</dt><dd>{periodLabel(period)}</dd></div>
         <div><dt>Số đơn</dt><dd>{activeOrders.length}</dd></div>
         <div><dt>Tổng tiền</dt><dd>{money(filteredTotal)} đ</dd></div>
-        <div><dt>Thực thu</dt><dd>{money(filteredActualReceived)} đ</dd></div>
+        <div><dt>{fundAccountFilter === "ALL" ? "Thực thu" : "Thu vào quỹ đã chọn"}</dt><dd>{money(filteredActualReceived)} đ</dd></div>
       </dl>
 
       <div className="table-card sales-orders-table">
@@ -1794,8 +1813,9 @@ export function SalesOrdersPage({
                 </strong>
               </div>
               <div>
-                <Text type="secondary">Quỹ / tài khoản</Text>
-                <strong>{selected.fund_account_name ?? "—"}</strong>
+                <Text type="secondary">{selected.debt_remaining ? "Còn nợ" : "Quỹ / tài khoản"}</Text>
+                <strong>{selected.debt_remaining ? `${money(selected.debt_remaining)} đ`
+                  : selected.payments?.length > 1 ? `${selected.payments.length} lần thu` : selected.fund_account_name ?? "—"}</strong>
               </div>
               <div>
                 <Text type="secondary">Kho</Text>
@@ -1808,6 +1828,22 @@ export function SalesOrdersPage({
                 </strong>
               </div>
             </div>
+
+            {!!selected.payments?.length && (
+              <Table
+                size="small"
+                rowKey="id"
+                pagination={false}
+                title={() => <strong>Lịch sử thu tiền</strong>}
+                dataSource={selected.payments}
+                columns={[
+                  { title: "Phiếu thu", dataIndex: "reference_code" },
+                  { title: "Thời gian", dataIndex: "transaction_time", render: formatDateTime },
+                  { title: "Quỹ / tài khoản", dataIndex: "fund_account_name" },
+                  { title: "Số tiền", dataIndex: "amount", align: "right", render: (v: number) => `${money(v)} đ` }
+                ]}
+              />
+            )}
 
             <Table
               size="small"
@@ -1901,10 +1937,10 @@ export function SalesOrdersPage({
         open={paymentOrder !== null}
         title={
           paymentOrder
-            ? `Thanh toán ${paymentOrder.order_code}`
+            ? `${collectingDebt ? "Thu nợ" : "Thanh toán"} ${paymentOrder.order_code}`
             : "Thanh toán đơn"
         }
-        okText="Xác nhận thanh toán"
+        okText={collectingDebt ? "Xác nhận thu nợ" : "Xác nhận thanh toán"}
         cancelText="Hủy"
         confirmLoading={paying}
         onOk={() => void confirmPayment()}
@@ -1918,6 +1954,16 @@ export function SalesOrdersPage({
               <span>Tổng thanh toán</span>
               <strong>{money(paymentOrder.total_amount)} đ</strong>
             </div>
+            {collectingDebt && (
+              <>
+                <div className="sales-rounding-row">
+                  <span>Đã thu</span><strong>{money(paymentOrder.actual_received_amount ?? 0)} đ</strong>
+                </div>
+                <div className="sales-rounding-row">
+                  <span>Còn nợ</span><strong>{money(remaining)} đ</strong>
+                </div>
+              </>
+            )}
 
             <div className="sales-payment-grid">
               <label>
@@ -1947,31 +1993,36 @@ export function SalesOrdersPage({
 
             <div className="sales-actual-row">
               <span>Tiền thực thu</span>
-              <InputNumber<number>
+              <InputNumber<number | "">
                 min={0}
                 precision={0}
                 value={paymentAmount}
-                onChange={(value) =>
-                  setPaymentAmount(Number(value ?? 0))
-                }
+                aria-label="Tiền thực thu"
+                onChange={(v) => setPaymentAmount(v === "" ? null : v)}
+                status={collectingDebt && amountToCollect > remaining ? "error" : undefined}
                 formatter={(value) =>
-                  value === undefined || value === null
+                  value == null || value === ""
                     ? ""
                     : money(Number(value))
                 }
                 parser={(value) =>
-                  Number((value ?? "").replace(/[^0-9]/g, ""))
+                  value ? Number(value.replace(/[^0-9]/g, "")) : ""
                 }
                 addonAfter="đ"
               />
             </div>
 
             <div className="sales-rounding-row">
-              <Text type="secondary">Chênh lệch làm tròn</Text>
-              <Text>
-                {paymentAmount - paymentOrder.total_amount > 0 ? "+" : ""}
-                {money(paymentAmount - paymentOrder.total_amount)} đ
-              </Text>
+              {collectingDebt ? (
+                amountToCollect > remaining
+                  ? <Text type="danger">Số tiền thu vượt quá số còn nợ.</Text>
+                  : <><Text type="secondary">Còn nợ sau lần thu</Text><Text>{money(remaining - amountToCollect)} đ</Text></>
+              ) : (
+                <>
+                  <Text type="secondary">Chênh lệch làm tròn</Text>
+                  <Text>{amountToCollect > paymentOrder.total_amount ? "+" : ""}{money(amountToCollect - paymentOrder.total_amount)} đ</Text>
+                </>
+              )}
             </div>
           </div>
         )}

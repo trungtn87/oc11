@@ -12,6 +12,14 @@ Chứng từ có sẵn khi nâng cấp giữ ngày cũ. Đổi giờ kết ngày
 
 Sổ S1a-HKD và chấm công vẫn theo ngày lịch từ 00:00. Tồn kho vẫn tính theo thời điểm phát sinh thực tế.
 
+## Thu nợ và đối chiếu thực thu
+
+Vào **Bán hàng → Đơn bán hàng**, lọc **Ghi nợ** và chọn **Thu nợ**. Hộp thoại điền sẵn số còn nợ. Nếu khách chỉ trả một phần, nhập số tiền lần này và chọn quỹ nhận tiền. Ví dụ, đơn 300.000 đ thu lần đầu 100.000 đ thì lần sau mặc định thu 200.000 đ. Mỗi lần thu có một phiếu riêng trong chi tiết đơn. Hủy hoặc mở lại đơn sẽ đảo tất cả phiếu thu còn hiệu lực tại từng quỹ.
+
+Trên máy thu ngân, vào **Cài đặt → Thanh toán** để đặt mức thu thiếu tối đa cho lần thanh toán trực tiếp. Để trống là không giới hạn theo mặc định. Nhập **0** nếu phải thu đủ. Nếu khách trả thiếu quá mức cho phép, chọn **Ghi nợ** rồi thu phần khách đã trả trong Web quản lý.
+
+Mở **Báo cáo → Doanh thu → Đơn thu lệch** để đối chiếu theo ngày bán. Số âm là thu thiếu, số dương là thu thừa. Đơn cũ đã tất toán giữ nguyên trạng thái. Đơn đang trả nợ từng phần chỉ ghi nhận phần còn nợ, không tính thành chênh lệch.
+
 ## Chốt ngày
 
 1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Gửi hết phiếu từ điện thoại. Nếu còn đơn mở đến hết ngày đã chọn, kể cả đơn từ hôm trước hoặc đơn mang về, nút lưu sẽ bị khóa. Xem mã đơn, bàn, khu vực và giờ mở trong cảnh báo. Thanh toán hoặc hủy từng đơn trên POS rồi chọn **Tải lại**.

@@ -24,7 +24,7 @@ HEADER = ("business_date", "as_of", "state", "sales.revenue", "sales.count",
 SQL = """
 WITH events(day, revenue, orders, income, expense, purchases, debt) AS (
  SELECT business_day, total_amount, 1, 0, 0, 0,
-        CASE WHEN settlement_status='DEBT' THEN total_amount ELSE 0 END
+        CASE WHEN settlement_status='DEBT' THEN total_amount - COALESCE(actual_received_amount,0) ELSE 0 END
  FROM sales_orders WHERE status='PAID'
  UNION ALL
  SELECT business_day, 0, 0,

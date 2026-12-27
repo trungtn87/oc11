@@ -87,9 +87,10 @@ def dashboard_summary(from_date: date, to_date: date, include_all_accounts: bool
         sales = db.execute("""
             SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS revenue,
                 COUNT(*) FILTER (WHERE settlement_status = 'DEBT') AS debt_count,
-                COALESCE(SUM(total_amount) FILTER (WHERE settlement_status = 'DEBT'), 0) AS debt,
-                COALESCE(SUM(COALESCE(actual_received_amount, total_amount))
-                         FILTER (WHERE settlement_status = 'PAID'), 0) AS collected
+                COALESCE(SUM(total_amount - COALESCE(actual_received_amount, 0))
+                         FILTER (WHERE settlement_status = 'DEBT'), 0) AS debt,
+                COALESCE(SUM(COALESCE(actual_received_amount,
+                         CASE WHEN settlement_status = 'PAID' THEN total_amount ELSE 0 END)), 0) AS collected
             FROM sales_orders WHERE status = 'PAID' AND business_day BETWEEN ? AND ?
         """, period).fetchone()
         purchases = db.execute(PURCHASE_TOTALS, period).fetchone()

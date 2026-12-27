@@ -213,7 +213,10 @@ def render(order: "SaleOrderOutput") -> bytes:
     y += 110
     if tpl.show_payment:
         method = {"CASH": "Tiền mặt", "BANK": "Chuyển khoản"}.get(order.fund_account_type)
-        if method:
+        if len(order.payments) > 1:
+            for i, receipt in enumerate(order.payments, 1):
+                y = pair(y, f"Thu lần {i}", plain_money(receipt.amount), 27)
+        elif method:
             y = pair(y, "Hình thức", method, 27)
         if order.actual_received_amount is not None:
             y = pair(y, "Thực thu", plain_money(order.actual_received_amount), 28, True)

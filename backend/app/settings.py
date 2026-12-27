@@ -39,6 +39,7 @@ def default_settings() -> dict:
     return {
         "backup_enabled": True,
         "business_day_cutoff": "00:00",
+        "max_received_shortfall": None,
         "backup_folder": str(default_backup_folder()),
         "google_drive_configured": False,
         "kitchen_printer_name": "",

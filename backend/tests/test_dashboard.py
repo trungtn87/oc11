@@ -186,3 +186,10 @@ def test_dashboard_can_include_each_current_account_without_changing_default_lim
     assert accounts["Tài khoản cũ"]["bank_name"] == "BIDV"
     assert accounts["Tài khoản cũ"]["current_balance"] == -500
     assert accounts["Tài khoản cũ"]["is_active"] is False
+
+
+def test_partial_debt_counts_only_the_remaining_balance(client):
+    with connect() as db:
+        db.execute("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,
+            total_amount,actual_received_amount) VALUES ('BH1',?,'PAID','DEBT',300000,100000)""", (DAY,))
+    assert summary(client)["sales"] == dict(count=1, revenue=300000, collected=100000, debt=200000, debt_count=1)

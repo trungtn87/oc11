@@ -384,3 +384,37 @@ def test_sales_order_can_link_customer(tmp_path, monkeypatch):
         ).fetchone()[0]
 
         assert linked == customer_id
+
+
+def test_v5_upgrade_preserves_legacy_payments_and_allows_installments(tmp_path, monkeypatch):
+    path = tmp_path / "v5.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(path))
+    init_db()
+    receipt = """INSERT INTO fund_transactions
+        (fund_account_id, transaction_time, transaction_type, direction, amount, source_type,
+         source_id, source_component) VALUES (1,'2026-10-08','NORMAL','IN',100,'SALE',?,?)"""
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE sales_orders DROP COLUMN received_difference")
+        db.execute("DROP INDEX ux_fund_transactions_sale_active")
+        db.execute("""CREATE UNIQUE INDEX ux_fund_transactions_sale_active
+            ON fund_transactions (source_type, source_id)
+            WHERE source_type='SALE' AND direction='IN' AND is_void=0""")
+        db.execute("PRAGMA user_version=5")
+        db.execute("INSERT INTO fund_accounts(name,type,current_balance) VALUES ('Cash','CASH',100)")
+        db.execute("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,
+            total_amount,actual_received_amount) VALUES ('BH1','2026-10-08','PAID','PAID',300,100)""")
+        db.execute(receipt, ("1", None))
+    init_db()
+    with sqlite3.connect(path) as db:
+        db.executemany(receipt, [("2", "DEBT_COLLECTION")] * 2)
+    init_db()
+    with sqlite3.connect(path) as db:
+        assert db.execute("""SELECT settlement_status, total_amount, actual_received_amount,
+                           received_difference FROM sales_orders""").fetchone() == ("PAID", 300, 100, None)
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions").fetchone() == (3,)
+        for component in (None, "SALE_PAYMENT"):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(receipt, ("1", component))
+        db.execute(receipt, ("3", "SALE_PAYMENT"))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(receipt, ("3", "SALE_PAYMENT"))

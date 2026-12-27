@@ -5,15 +5,26 @@ from datetime import date, timedelta
 from .dashboard import LEGACY_PURCHASE_PAYMENT_ID, PURCHASE_CTE
 from .inventory import STOCK_SNAPSHOT
 
-SALES = """
+# One order can have multiple receiving accounts. Do not attribute its full
+# value to the last account or multiply revenue by joining every receipt.
+SALE_METHOD = """
+CASE WHEN s.settlement_status='DEBT' THEN 'Ghi nợ'
+     WHEN EXISTS (
+         SELECT 1 FROM fund_transactions t
+         WHERE t.source_type='SALE' AND t.source_id=CAST(s.id AS TEXT)
+           AND t.direction='IN' AND t.is_void=0 AND t.fund_account_id<>s.fund_account_id
+     ) THEN 'Nhiều quỹ'
+     WHEN f.type='BANK' THEN 'Chuyển khoản' WHEN f.type='CASH' THEN 'Tiền mặt'
+     ELSE 'Chưa rõ quỹ' END
+"""
+
+SALES = f"""
 SELECT s.id,s.order_code code,s.order_time stamp,s.business_day day,
        COALESCE(rt.name, CASE WHEN s.order_type='TAKEAWAY' THEN 'Mang về' ELSE 'Tại quán' END) place,
        COALESCE(c.name,'Khách lẻ') customer, s.guest_count guests, s.total_amount revenue,
-       CASE WHEN s.settlement_status='DEBT' THEN 'Ghi nợ'
-            WHEN f.type='BANK' THEN 'Chuyển khoản' WHEN f.type='CASH' THEN 'Tiền mặt'
-            ELSE 'Chưa rõ quỹ' END method,
-       CASE WHEN s.settlement_status='PAID' THEN COALESCE(s.actual_received_amount,s.total_amount) ELSE 0 END collected,
-       CASE WHEN s.settlement_status='DEBT' THEN s.total_amount ELSE 0 END debt,
+       {SALE_METHOD} method,
+       COALESCE(s.actual_received_amount, CASE WHEN s.settlement_status='PAID' THEN s.total_amount ELSE 0 END) collected,
+       CASE WHEN s.settlement_status='DEBT' THEN s.total_amount - COALESCE(s.actual_received_amount,0) ELSE 0 END debt,
        CASE WHEN s.settlement_status='DEBT' THEN 'Còn nợ' ELSE 'Đã thu' END status,
        f.name account,s.paid_at settled
 FROM sales_orders s LEFT JOIN customers c ON c.id=s.customer_id
@@ -135,6 +146,17 @@ WHERE s.is_active OR ROUND(s.qty,8)!=0 OR c.item_id IS NOT NULL
 
 VIEWS = {
     "orders": (SALES, "stamp DESC,id DESC"),
+    "differences": (
+        """SELECT s.id, s.order_code code, COALESCE(s.paid_at, s.order_time) stamp,
+                  s.total_amount revenue, s.actual_received_amount collected,
+                  COALESCE(s.received_difference, s.actual_received_amount - s.total_amount) difference,
+                  f.name account
+           FROM sales_orders s LEFT JOIN fund_accounts f ON f.id=s.fund_account_id
+           WHERE s.status='PAID' AND s.settlement_status='PAID'
+             AND s.business_day BETWEEN :start AND :end
+             AND s.actual_received_amount <> s.total_amount""",
+        "stamp DESC,id DESC",
+    ),
     "dishes": (DISHES, "revenue DESC,id"),
     "missing": (
         f"""SELECT id,sale_id,code,day,dish,group_name,unit,qty,revenue

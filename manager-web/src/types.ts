@@ -914,6 +914,18 @@ export type SaleOrder = {
   total_amount: number;
   surcharge_total: number;
   actual_received_amount: number | null;
+  debt_remaining: number;
+  received_difference: number | null;
+  payments: {
+    id: number;
+    transaction_time: string;
+    business_day: string;
+    amount: number;
+    fund_account_id: number;
+    fund_account_name: string | null;
+    reference_code: string | null;
+    source_component: string | null;
+  }[];
   payment_reference_code: string | null;
   paid_at: string | null;
   note: string | null;

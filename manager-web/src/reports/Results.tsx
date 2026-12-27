@@ -123,7 +123,7 @@ export default function Results({
   const total = daily ? dailyList.length : data?.total || 0;
   const status =
     view === "orders"
-      ? ["Tiền mặt", "Chuyển khoản", "Ghi nợ", "Chưa rõ quỹ"]
+      ? ["Tiền mặt", "Chuyển khoản", "Nhiều quỹ", "Ghi nợ", "Chưa rõ quỹ"]
       : view === "receipts"
         ? ["Đã trả", "Chưa trả"]
         : view === "stock" || view === "alerts"
@@ -140,11 +140,13 @@ export default function Results({
   }
   function title(key: string) {
     if (key === "code")
-      return view === "orders" || view === "missing"
+      return view === "orders" || view === "differences" || view === "missing"
         ? "Mã đơn"
         : view === "receipts"
           ? "Phiếu nhập"
           : "Chứng từ";
+    if (view === "differences" && key === "revenue") return "Tổng đơn";
+    if (view === "differences" && key === "collected") return "Thực thu";
     if (key === "net" && view === "flows") return "Số tiền";
     return labels[key] || key;
   }
@@ -173,8 +175,8 @@ export default function Results({
   }
   function drill(row: Row) {
     const id = Number(row.id);
-    if (view === "orders" || view === "missing")
-      onOpen({ type: "SALE", id: view === "orders" ? id : Number(row.sale_id) });
+    if (view === "orders" || view === "differences" || view === "missing")
+      onOpen({ type: "SALE", id: view === "missing" ? Number(row.sale_id) : id });
     else if (view === "receipts") onOpen({ type: "PURCHASE_RECEIPT", id });
     else if (view === "suppliers")
       onSelect({ view: "receipts", params: { vendor: String(id) }, caption: String(row.vendor) });

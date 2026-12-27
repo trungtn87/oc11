@@ -13,6 +13,7 @@ from .backup import backup_before_upgrade, backup_database
 from .backup_restore import initialize_database
 from .backup_routes import router as backup_router
 from .business_day_settings import router as business_day_router
+from .payment_settings import router as payment_settings_router
 from .database import init_db
 from .dashboard import router as dashboard_router
 from .reports import router as reports_router
@@ -116,6 +117,7 @@ app.include_router(surcharge_presets_router)
 app.include_router(units_router)
 app.include_router(backup_router)
 app.include_router(business_day_router)
+app.include_router(payment_settings_router)
 
 
 @app.get("/api/health")

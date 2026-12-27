@@ -1684,3 +1684,140 @@ def test_closing_counts_only_recorded_sale_debts_across_midnight(sale, debt, ove
     if overnight:
         previous = client.get(closing, params={"day": "2026-10-23"}).json()["totals"]
         assert previous["revenue"] == 300_000 and previous["income"] == 0
+
+
+def create_debt(client, line):
+    customer = client.post("/api/pos/customers", json={"name": "Khách trả dần"}).json()
+    body = {"items": [{**line, "quantity": 2}], "customer_id": customer["id"]}
+    order = client.post(ORDERS, json=body).json()
+    url = f"{ORDERS}/{order['id']}"
+    debt = client.post(url + "/pay", json={"payment_method": "DEBT"}).json()
+    assert debt["debt_remaining"] == 300_000 and debt["payments"] == []
+    return url, body, debt
+
+
+@pytest.mark.parametrize("action", ["void", "reopen", "reopen_partial"])
+def test_collect_by_installment_and_reverse_every_receipt(sale, action):
+    client, line, payment = sale
+    url, body, debt = create_debt(client, line)
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("INSERT INTO fund_accounts(name,type,current_balance) VALUES ('Bank','BANK',7000)")
+    first = {**payment, "actual_received_amount": 100_000, "expected_version": debt["version"]}
+    partial = client.post(url + "/pay", json=first).json()
+    assert partial["settlement_status"] == "DEBT" and partial["paid_at"] is None
+    assert (partial["actual_received_amount"], partial["debt_remaining"]) == (100_000, 200_000)
+    assert partial["received_difference"] is None
+    assert client.post(url + "/pay", json=first).status_code == 409
+    assert client.post(url + "/pay", json={**payment, "actual_received_amount": 250_000}).status_code == 422
+    assert client.get(ORDERS, params={"status": "DEBT"}).json() == [partial]
+    totals = client.get("/api/reports/closing", params={"day": partial["business_day"]}).json()["totals"]
+    assert (totals["debt"], totals["collected"], totals["old_debt"], totals["difference"]) == (
+        200_000, 100_000, 100_000, 0,
+    )
+    edited = client.put(url, json={**body, "note": "Khách hẹn trả sau"}).json()
+    assert edited["payments"] == partial["payments"] and edited["debt_remaining"] == 200_000
+    second = {"fund_account_id": 2, "expected_version": edited["version"]}
+    if action == "reopen_partial":
+        second["actual_received_amount"] = 50_000
+    elif action == "void":
+        second["actual_received_amount"] = 200_000
+    result = client.post(url + "/pay", json=second).json()
+    if action != "reopen_partial":
+        assert result["settlement_status"] == "PAID" and result["paid_at"]
+        assert result["debt_remaining"] == 0 and result["actual_received_amount"] == 300_000
+        assert client.get(ORDERS, params={"status": "DEBT"}).json() == []
+        assert client.put(url, json={**body, "actual_received_amount": 250_000}).status_code == 422
+    else:
+        assert result["debt_remaining"] == 150_000 and result["paid_at"] is None
+    amounts = [100_000, second.get("actual_received_amount", 200_000)]
+    for fund_id in (1, 2):
+        match, = client.get(ORDERS, params={"fund_account_id": fund_id}).json()
+        assert match["id"] == result["id"]
+    day = result["business_day"]
+    report = client.get("/api/reports/rows", params={"view": "orders", "start": day, "end": day}).json()
+    row, = report["items"]
+    assert row["method"] == ("Ghi nợ" if result["debt_remaining"] else "Nhiều quỹ")
+    assert [p["amount"] for p in result["payments"]] == amounts
+    assert all(p["source_component"] == "DEBT_COLLECTION" for p in result["payments"])
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT current_balance FROM fund_accounts ORDER BY id").fetchall() == [
+            (100_000,), (7_000 + amounts[1],)
+        ]
+    if action == "void":
+        changed = client.post(url + "/void")
+    else:
+        changed = client.put(url, json={**body, "allow_reopen_paid": True,
+                             "settlement_target": "OPEN", "expected_version": result["version"]})
+    assert changed.status_code == 200 and changed.json()["payments"] == []
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT is_void FROM fund_transactions").fetchall() == [(1,), (1,)]
+        assert db.execute("SELECT current_balance FROM fund_accounts ORDER BY id").fetchall() == [(0,), (7000,)]
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+def test_concurrent_collections_cannot_repeat_or_overpay(sale, versioned):
+    client, line, payment = sale
+    url, _, debt = create_debt(client, line)
+    payment["actual_received_amount"] = 100_000 if versioned else 200_000
+    if versioned:
+        payment["expected_version"] = debt["version"]
+    start = Barrier(2)
+
+    def collect():
+        start.wait(timeout=10)
+        return client.post(url + "/pay", json=payment).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(collect) for _ in range(2)]
+        assert sorted(f.result() for f in futures) == [200, 409 if versioned else 422]
+    receipt, = client.get(url).json()["payments"]
+    assert receipt["amount"] == payment["actual_received_amount"]
+
+
+def test_reversals_check_intermediate_closed_days(sale):
+    client, line, payment = sale
+    url, body, _ = create_debt(client, line)
+    for day in (9, 10, 11):
+        business_time.datetime.instant = datetime(2026, 10, day, 5, tzinfo=timezone.utc)
+        order = client.post(url + "/pay", json={**payment, "actual_received_amount": 100_000}).json()
+    close_days("2026-10-10")
+    assert_closed(client.post(url + "/void"), "2026-10-10")
+    assert_closed(client.put(url, json={**body, "allow_reopen_paid": True,
+                  "settlement_target": "OPEN", "expected_version": order["version"]}), "2026-10-10")
+    assert client.get(url).json()["payments"] == order["payments"]
+
+
+def test_shortfall_limit_only_applies_to_direct_payments(sale, cashier_client):
+    client, line, payment = sale
+    endpoint = "/api/settings/payments"
+    key = "max_received_shortfall"
+    assert client.get(endpoint).json() == {key: None}
+    remote = cashier_client(app, client=("192.168.1.55", 50000))
+    assert remote.put(endpoint, json={key: 0}).status_code == 403
+    for invalid in (-1, 1.5, True):
+        assert client.put(endpoint, json={key: invalid}).status_code == 422
+
+    def create():
+        order = client.post(ORDERS, json={"items": [line]}).json()
+        return f"{ORDERS}/{order['id']}"
+
+    under = client.post(create() + "/pay", json={**payment, "actual_received_amount": 1_000}).json()
+    assert under["received_difference"] == -149_000 and under["debt_remaining"] == 0
+    assert client.put(endpoint, json={key: 5000}).json() == {key: 5000}
+    url = create()
+    short = {**payment, "actual_received_amount": 144_999}
+    denied = client.post(url + "/pay", json=short)
+    assert denied.status_code == 422 and "ghi nợ" in denied.json()["detail"].lower()
+    assert client.put(url, json={**short, "items": [line], "settlement_target": "PAID"}).status_code == 422
+    assert client.get(url).json()["payments"] == []
+    assert client.post(url + "/pay", json={**payment, "actual_received_amount": 145_000}).json()["received_difference"] == -5000
+    assert client.put(endpoint, json={key: 0}).status_code == 200
+    assert client.post(create() + "/pay", json={**payment, "actual_received_amount": 149_999}).status_code == 422
+    over = client.post(create() + "/pay", json={**payment, "actual_received_amount": 155_000}).json()
+    assert over["received_difference"] == 5000
+    debt_url, body, _ = create_debt(client, line)
+    partial = client.post(debt_url + "/pay", json={**payment, "actual_received_amount": 100_000}).json()
+    assert partial["debt_remaining"] == 200_000
+    paid = client.put(debt_url, json={**body, **payment, "settlement_target": "PAID"}).json()
+    assert [p["amount"] for p in paid["payments"]] == [100_000, 200_000]
+    assert client.put(endpoint, json={key: None}).json() == {key: None}

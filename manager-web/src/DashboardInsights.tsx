@@ -77,7 +77,7 @@ export default function DashboardInsights({ summary, onNavigate }: Props) {
 
 function DashboardInsightCards({ detail, summary, onNavigate }: Props & { detail: Detail }) {
   const { sales, openOrders, unsettledOrders, unpaidPurchases, transactions, stock } = detail;
-  const customerDebt = unsettledOrders.reduce((sum, order) => sum + order.total_amount, 0);
+  const customerDebt = unsettledOrders.reduce((sum, order) => sum + (order.debt_remaining ?? order.total_amount), 0);
   const supplierDebt = unpaidPurchases.reduce((sum, receipt) => sum + receipt.total_amount, 0);
   // Real cash receipts are taken from the ledger by transaction date: includes
   // collections of earlier debt without incorrectly attributing them to today's sales.

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from . import receipt_image
 from .backup import backup_database
+from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import record_sale_consumption
 from .daily_close import ensure_business_day_open
@@ -101,6 +102,17 @@ class SaleOrderItemOutput(BaseModel):
     surcharges: list[SaleSurchargeOutput] = Field(default_factory=list)
 
 
+class SaleReceipt(BaseModel):
+    id: int
+    transaction_time: str
+    business_day: str
+    fund_account_id: int
+    fund_account_name: str | None
+    amount: int
+    reference_code: str | None
+    source_component: str | None
+
+
 class SaleOrderOutput(BaseModel):
     version: int
     receipt_image_saved: bool | None = None
@@ -126,6 +138,9 @@ class SaleOrderOutput(BaseModel):
     total_amount: int
     surcharge_total: int
     actual_received_amount: int | None
+    debt_remaining: int
+    received_difference: int | None
+    payments: list[SaleReceipt]
     payment_reference_code: str | None
     paid_at: str | None
     note: str | None
@@ -172,18 +187,28 @@ def next_receipt_reference(connection: sqlite3.Connection, transaction_time: str
     return next_reference_code(connection, "IN", transaction_time)
 
 
-def stored_payment_day(connection: sqlite3.Connection, order: sqlite3.Row) -> str | None:
+def active_receipts(connection: sqlite3.Connection, order_ids: list[int]) -> dict[int, list[SaleReceipt]]:
+    receipts = defaultdict(list)
+    for row in connection.execute(
+        """SELECT t.source_id, t.id, t.transaction_time, t.business_day, t.amount,
+                  t.fund_account_id, f.name AS fund_account_name, t.reference_code, t.source_component
+           FROM fund_transactions t LEFT JOIN fund_accounts f ON t.fund_account_id=f.id
+           WHERE t.source_type='SALE' AND t.direction='IN' AND t.is_void=0
+             AND t.source_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+           ORDER BY t.source_id, t.id""",
+        (json.dumps(order_ids),),
+    ):
+        receipts[int(row["source_id"])].append(SaleReceipt(**dict(row)))
+    return receipts
+
+
+def stored_payment_days(order: sqlite3.Row, receipts: list[SaleReceipt]) -> list[str]:
+    if receipts:
+        return [receipt.business_day for receipt in receipts]
     if order["status"] != "PAID" or order["settlement_status"] != "PAID":
-        return None
-    payment = connection.execute(
-        """SELECT business_day FROM fund_transactions
-           WHERE source_type='SALE' AND source_id=? AND direction='IN' AND is_void=0""",
-        (str(order["id"]),),
-    ).fetchone()
-    if payment:
-        return payment["business_day"]
+        return []
     # Zero-value settlements do not create a cash receipt.
-    return business_day(order["paid_at"]).isoformat() if order["paid_at"] else order["business_day"]
+    return [business_day(order["paid_at"]).isoformat() if order["paid_at"] else order["business_day"]]
 
 
 def ensure_sale_days_open(
@@ -546,6 +571,7 @@ SELECT
     fa.type AS fund_account_type,
     so.total_amount,
     so.actual_received_amount,
+    so.received_difference,
     so.payment_reference_code,
     so.paid_at,
     so.note,
@@ -670,10 +696,11 @@ def order_to_output(
 ) -> SaleOrderOutput:
     lines = select_order_items(connection, row["id"])
     extras = {line["id"]: select_item_surcharges(connection, line["id"]) for line in lines}
-    return assemble_order(row, lines, extras, select_order_surcharges(connection, row["id"]))
+    payments = active_receipts(connection, [row["id"]])
+    return assemble_order(row, lines, extras, select_order_surcharges(connection, row["id"]), payments[row["id"]])
 
 
-def assemble_order(row, lines, extras_by_line, order_extras) -> SaleOrderOutput:
+def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOrderOutput:
     items: list[SaleOrderItemOutput] = []
     item_surcharge_total = 0
 
@@ -759,6 +786,12 @@ def assemble_order(row, lines, extras_by_line, order_extras) -> SaleOrderOutput:
             if row["actual_received_amount"] is not None
             else None
         ),
+        debt_remaining=(
+            row["total_amount"] - (row["actual_received_amount"] or 0)
+            if row["status"] == "PAID" and row["settlement_status"] == "DEBT" else 0
+        ),
+        payments=payments,
+        received_difference=row["received_difference"],
         payment_reference_code=row["payment_reference_code"],
         paid_at=row["paid_at"],
         note=row["note"],
@@ -859,40 +892,13 @@ def record_order_revision(
     )
 
 
-def reverse_payment_effects(
-    connection: sqlite3.Connection,
-    order: sqlite3.Row,
-) -> sqlite3.Row | None:
-    """Return the reversed receipt so a replacement can keep its original classification."""
-    payment = connection.execute(
-        """
-        SELECT id, fund_account_id, amount, source_component
-        FROM fund_transactions
-        WHERE source_type = 'SALE'
-          AND source_id = ?
-          AND direction = 'IN'
-          AND is_void = 0
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (str(int(order["id"])),),
-    ).fetchone()
-    if payment is None:
-        return None
-
-    connection.execute(
-        "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
-        (int(payment["id"]),),
-    )
-    connection.execute(
-        """
-        UPDATE fund_accounts
-        SET current_balance = current_balance - ?
-        WHERE id = ?
-        """,
-        (int(payment["amount"]), int(payment["fund_account_id"])),
-    )
-    return payment
+def reverse_payment_effects(connection: sqlite3.Connection, receipts: list[SaleReceipt]) -> None:
+    for receipt in receipts:
+        connection.execute("UPDATE fund_transactions SET is_void = 1 WHERE id = ?", (receipt.id,))
+        connection.execute(
+            "UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?",
+            (receipt.amount, receipt.fund_account_id),
+        )
 
 
 def reverse_stock_effects(
@@ -1061,6 +1067,22 @@ def resolve_received_amount(
     return amount
 
 
+def collection_amount(total: int, received: int, requested: int | None) -> int:
+    remaining = total - received
+    if remaining < 0 or (requested is not None and requested > remaining):
+        raise HTTPException(422, "Số tiền thu vượt quá số còn nợ.")
+    return resolve_received_amount(remaining, requested)
+
+
+def payment_difference(total: int, received: int) -> int | None:
+    difference = received - total
+    if difference < 0:
+        limit = load_settings()["max_received_shortfall"]
+        if limit is not None and -difference > limit:
+            raise HTTPException(422, "Tiền thu thiếu vượt mức cho phép. Hãy chọn Ghi nợ để theo dõi công nợ.")
+    return difference or None
+
+
 def apply_payment(
     connection: sqlite3.Connection,
     order_id: int,
@@ -1070,6 +1092,7 @@ def apply_payment(
     paid_at: str,
     payment_day: str,
     component: str | None,
+    previously_collected: int | None = None,
 ) -> None:
     order = select_order(connection, order_id)
     assert order is not None
@@ -1093,6 +1116,9 @@ def apply_payment(
             detail="Quỹ/tài khoản nhận tiền đang ngừng sử dụng.",
         )
 
+    received = (previously_collected or 0) + actual_received_amount
+    partial = previously_collected is not None and received < order["total_amount"]
+    difference = None if partial else payment_difference(order["total_amount"], received)
     payment_reference: str | None = None
     if actual_received_amount > 0:
         category_id = get_sale_category_id(connection)
@@ -1142,9 +1168,10 @@ def apply_payment(
         """
         UPDATE sales_orders
         SET version = version + 1, status = 'PAID',
-            settlement_status = 'PAID',
+            settlement_status = ?,
             fund_account_id = ?,
             actual_received_amount = ?,
+            received_difference = ?,
             payment_reference_code = ?,
             paid_at = ?,
             void_reason = NULL,
@@ -1153,10 +1180,12 @@ def apply_payment(
         WHERE id = ?
         """,
         (
+            "DEBT" if partial else "PAID",
             fund_account_id,
-            actual_received_amount,
+            received,
+            difference,
             payment_reference,
-            paid_at,
+            None if partial else paid_at,
             order_id,
         ),
     )
@@ -1210,8 +1239,12 @@ def list_orders(
     except ValueError as exc:
         raise HTTPException(422, "Ngày lọc đơn bán không hợp lệ.") from exc
     if fund_account_id is not None:
-        conditions.append("so.fund_account_id = ?")
-        params.append(fund_account_id)
+        conditions.append("""(so.fund_account_id = ? OR EXISTS (
+            SELECT 1 FROM fund_transactions t
+            WHERE t.source_type='SALE' AND t.source_id=CAST(so.id AS TEXT)
+              AND t.direction='IN' AND t.is_void=0 AND t.fund_account_id=?
+        ))""")
+        params.extend([fund_account_id, fund_account_id])
 
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -1223,7 +1256,9 @@ def list_orders(
         if not rows:
             return []
         # Bind the ID set once per query, including lists beyond SQLite's host-parameter limit.
-        ids = (json.dumps([row["id"] for row in rows]),)
+        order_ids = [row["id"] for row in rows]
+        payments = active_receipts(connection, order_ids)
+        ids = (json.dumps(order_ids),)
         lines = defaultdict(list)
         extras = defaultdict(list)
         order_extras = defaultdict(list)
@@ -1244,7 +1279,10 @@ def list_orders(
             ORDER BY sales_order_id, id
         """, ids):
             order_extras[extra["sales_order_id"]].append(extra)
-        return [assemble_order(row, lines[row["id"]], extras, order_extras[row["id"]]) for row in rows]
+        return [
+            assemble_order(row, lines[row["id"]], extras, order_extras[row["id"]], payments[row["id"]])
+            for row in rows
+        ]
 
 
 @router.get("/orders/{order_id}", response_model=SaleOrderOutput)
@@ -1459,11 +1497,14 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
         original_paid_at = (existing["paid_at"] or existing["order_time"]) if was_paid else None
         paid_at = (original_paid_at or changed_at) if target == "PAID" else None
         order_day = edited_day(order_time, existing["order_time"], existing["business_day"])
-        old_payment_day = stored_payment_day(connection, existing)
-        payment_day = (old_payment_day or business_day(paid_at).isoformat()) if paid_at else None
+        receipts = active_receipts(connection, [order_id])[order_id]
+        old_days = stored_payment_days(existing, receipts)
+        payment_day = None
+        if paid_at:
+            payment_day = old_days[-1] if was_paid and old_days else business_day(paid_at).isoformat()
         ensure_sale_days_open(
             connection, order_id, "UPDATE",
-            existing["business_day"], order_day, old_payment_day, payment_day,
+            existing["business_day"], order_day, *old_days, payment_day,
             allow_closed_day=payload.allow_closed_day,
             closed_day_reason=payload.closed_day_reason,
         )
@@ -1485,6 +1526,14 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             old_actual_received = existing["total_amount"]
         fund_account_id = actual_received = None
         keep_payment = False
+        difference = None
+        collected = sum(r.amount for r in receipts) if was_debt else None
+        if was_debt and receipts and target == "DEBT":
+            if total <= collected:
+                raise HTTPException(422, "Tổng tiền phải lớn hơn số đã thu. Hãy mở lại đơn để điều chỉnh.")
+            keep_payment = True
+            fund_account_id = old_fund_account_id
+            actual_received = collected
         if target == "PAID":
             fund_account_id = (
                 payload.fund_account_id
@@ -1494,9 +1543,12 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             if fund_account_id is None:
                 raise HTTPException(422, "Đơn thanh toán cần quỹ/tài khoản nhận tiền.")
 
-            actual_received = resolve_received_amount(
-                total, payload.actual_received_amount, existing if was_paid else None,
-            )
+            if was_debt:
+                actual_received = collection_amount(total, collected, payload.actual_received_amount)
+            else:
+                actual_received = resolve_received_amount(
+                    total, payload.actual_received_amount, existing if was_paid else None,
+                )
             keep_payment = (
                 was_paid
                 and fund_account_id == old_fund_account_id
@@ -1504,11 +1556,19 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
             )
 
         component = "DEBT_COLLECTION" if was_debt else "SALE_PAYMENT"
-        if was_paid and not keep_payment:
-            previous = reverse_payment_effects(connection, existing)
-            if previous is not None:
+        if was_paid and target == "PAID":
+            total_changed = total != existing["total_amount"]
+            if len(receipts) > 1 and (not keep_payment or total_changed):
+                raise HTTPException(422, "Đơn có nhiều lần thu. Hãy mở lại đơn trước khi điều chỉnh thanh toán.")
+            if keep_payment:
+                difference = (
+                    payment_difference(total, actual_received) if total_changed else existing["received_difference"]
+                )
+        if (was_paid and not keep_payment) or (was_debt and target == "OPEN"):
+            reverse_payment_effects(connection, receipts)
+            if receipts:
                 # A legacy NULL must keep the date-based reporting rule.
-                component = previous["source_component"]
+                component = receipts[-1].source_component
 
         record_order_revision(
             connection,
@@ -1530,6 +1590,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 fund_account_id = ?,
                 total_amount = ?,
                 actual_received_amount = ?,
+                received_difference = ?,
                 payment_reference_code = ?,
                 paid_at = ?,
                 note = ?,
@@ -1550,6 +1611,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 fund_account_id,
                 total,
                 actual_received,
+                difference,
                 existing["payment_reference_code"] if keep_payment else None,
                 paid_at,
                 clean_text(payload.note),
@@ -1566,6 +1628,7 @@ def update_order(order_id: int, payload: SaleOrderInput) -> SaleOrderOutput:
                 paid_at=paid_at,
                 payment_day=payment_day,
                 component=component,
+                previously_collected=collected,
             )
 
         if existing["einvoice_requested"]:
@@ -1692,13 +1755,19 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                 (order_id,),
             )
         else:
+            collected = None
+            if existing_debt:
+                receipts = active_receipts(connection, [order_id])[order_id]
+                collected = sum(r.amount for r in receipts)
+                amount = collection_amount(order["total_amount"], collected, payload.actual_received_amount)
+            else:
+                amount = resolve_received_amount(order["total_amount"], payload.actual_received_amount)
             apply_payment(
                 connection,
                 order_id,
                 fund_account_id=payload.fund_account_id,
-                actual_received_amount=resolve_received_amount(
-                    order["total_amount"], payload.actual_received_amount,
-                ),
+                actual_received_amount=amount,
+                previously_collected=collected,
                 paid_at=paid_at,
                 payment_day=payment_day,
                 component="DEBT_COLLECTION" if existing_debt else "SALE_PAYMENT",
@@ -1709,12 +1778,13 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                              payload.invoice_request_id, request_hash)
             except sqlite3.DatabaseError as exc:
                 raise HTTPException(503, "Không lưu được hồ sơ HĐĐT. Đơn chưa chốt.") from exc
-        connection.commit()
+        # Capture the header and receipts under the same lock, before the next collection.
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
+        connection.commit()
 
-    if method != "DEBT":
+    if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
     backup_database(reason="sale-order-paid" if method != "DEBT" else "sale-order-debt")
     return output
@@ -1748,8 +1818,9 @@ def void_order(
 
         check_order_version(order, expected_version)
         ensure_not_invoiced(order)
+        receipts = active_receipts(connection, [order_id])[order_id]
         ensure_sale_days_open(
-            connection, order_id, "VOID", order["business_day"], stored_payment_day(connection, order),
+            connection, order_id, "VOID", order["business_day"], *stored_payment_days(order, receipts),
             allow_closed_day=allow_closed_day,
             closed_day_reason=closed_day_reason,
         )
@@ -1763,7 +1834,7 @@ def void_order(
             )
 
         if order["status"] == "PAID":
-            reverse_payment_effects(connection, order)
+            reverse_payment_effects(connection, receipts)
         if bool(order["stock_deducted"]):
             reverse_stock_effects(
                 connection,

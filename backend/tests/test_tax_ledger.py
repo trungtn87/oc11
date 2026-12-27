@@ -293,3 +293,15 @@ def test_snapshot_immutable_and_csv_export():
     rec_rows = list(csv.reader(io.StringIO(rec_csv.content.decode("utf-8-sig"))))
     bh02 = next(r for r in rec_rows if r and r[0] == "BH02")
     assert bh02[-1] == "'=SUM(A1:A2)"
+
+
+def test_partial_debt_keeps_revenue_and_reduces_outstanding_amount():
+    seed_orders()
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET actual_received_amount=100000 WHERE order_code='BH03'")
+    totals = local_client().get(f"{BASE}/summary", params={
+        "start": "2026-03-01", "end": "2026-03-31", "mode": "DAILY",
+    }).json()["totals"]
+    assert totals["ledger_revenue"] == 1_000_000
+    assert totals["debt_ledger_amount"] == 400_000
+    assert totals["received_difference"] == -10_000

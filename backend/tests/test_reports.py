@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import daily_close
+from backend.app import daily_close, pos_reports
 from backend.app.database import connect, init_db
 from backend.app.main import app
 from backend.app.report_queries import VIEWS
@@ -533,3 +533,21 @@ def test_manual_receipt_category_cannot_inflate_sale_debt(client):
         )
     totals = client.get(REPORTS + "/closing", params={"day": DAY}).json()["totals"]
     assert (totals["income"], totals["old_debt"]) == (900_000, 500_000)
+
+
+def test_partial_debt_and_legacy_payment_differences(client):
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET actual_received_amount=40000 WHERE order_code='BH03'")
+        db.execute("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,
+            total_amount,actual_received_amount,fund_account_id,paid_at)
+            VALUES ('BH06',?,'PAID','PAID',100000,101000,2,?)""", (DAY, DAY + "T23:00"))
+    sale = report(client, "revenue")
+    assert (sale["collected"], sale["debt"], sale["difference"]) == (531000, 60000, -9000)
+    orders = table(client, "orders", search="BH03")["items"]
+    assert (orders[0]["collected"], orders[0]["debt"]) == (40000, 60000)
+    exported, _ = pos_reports.snapshot(datetime.fromisoformat(DAY + "T23:59"))
+    assert exported[DAY][-1] == 60000
+    differences = table(client, "differences")["items"]
+    assert [(r["code"], r["stamp"], r["difference"], r["account"]) for r in differences] == [
+        ("BH06", DAY + "T23:00", 1000, "HDK"), ("BH02", DAY + "T18:00", -10000, "Quán"),
+    ]

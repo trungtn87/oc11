@@ -150,10 +150,11 @@ function Report({
         <Alert
           type="info"
           showIcon
-          message={
-            "Thực thu lệch so với giá trị đơn đã trả " +
-            money(Number(t.difference)) +
-            ". Xem Theo ngày để đối chiếu."
+          message={"Chênh lệch thực thu của các đơn đã tất toán là " + money(Number(t.difference)) + "."}
+          action={
+            <Button size="small" type="link" onClick={() => select({ view: "differences" }, true)}>
+              Xem đơn thu lệch
+            </Button>
           }
         />
       )}
