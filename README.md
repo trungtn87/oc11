@@ -36,6 +36,10 @@ Nếu chưa rõ kết quả, hãy giữ nguyên giỏ hàng và bấm lại đú
 
 Nếu nội dung đã thay đổi, chọn **Xem đơn** và đối chiếu mã đơn được báo. Sau khi rời màn hình hoặc tải lại trang, hãy kiểm tra **Đơn bán hàng** trước khi lập lại. Khi máy chủ từ chối thanh toán do quỹ hoặc số tiền không hợp lệ, giỏ hàng vẫn còn để sửa và không phát sinh đơn chờ.
 
+### Kiểm tra giá món và phụ thu
+
+Trong **Thực đơn → Món thực đơn**, nhập **Giá bán cơ bản** và **Phụ thu** theo số đồng nguyên. Có thể nhập `50000`, `50.000` hoặc `50 000 đ`. Nhập `0` nếu không thu thêm. Trước khi lưu, kiểm tra cột **Giá bán** của từng kiểu chế biến. Ví dụ, giá cơ bản 50.000 đ và phụ thu 5.000 đ cho giá bán 55.000 đ một phần.
+
 ### Kiểm tra tiền nhập hàng
 
 Trên Web quản lý, vào **Nhập hàng → Phiếu nhập**. Nhập đơn giá, phí vận chuyển và tiền thực trả theo số đồng nguyên, ví dụ `50000`, `50.000` hoặc `50 000 đ`. Nếu hàng miễn phí hoặc không có phí vận chuyển, nhập `0` vào ô tương ứng. Khi xóa số tiền hoặc dán `50.000,00`, bạn cần nhập lại trước khi lưu.
