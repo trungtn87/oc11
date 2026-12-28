@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+﻿import { expect, test, type Page } from "@playwright/test";
 
 async function openDebts(page: Page) {
   const debt = {
@@ -73,11 +73,14 @@ test("pay selected receipts of one supplier with a single voucher", async ({ pag
   await expect(dialog).toContainText("430.000 đ");
   await dialog.getByRole("button", { name: "Lập phiếu chi gộp" }).click();
   await expect(dialog).toContainText("Trả nợ gộp 2 phiếu nhập");
+  await expect(dialog).toContainText("Tiền hàng · 400.000 đ");
+  await expect(dialog).toContainText("Phí vận chuyển · 30.000 đ");
   await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
   await expect(page.getByText("Đã tạo phiếu chi PC-001.")).toBeVisible();
   expect(posts).toEqual([expect.objectContaining({
     client_sync_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    direction: "OUT", fund_account_id: 1, amount: 430000, source_type: "PURCHASE_RECEIPT_BATCH",
+    direction: "OUT", fund_account_id: 1, shipping_fund_account_id: 1,
+    expected_shipping_fee: 30000, amount: 430000, source_type: "PURCHASE_RECEIPT_BATCH",
     purchase_batch: {
       supplier_id: 12,
       receipts: expect.arrayContaining([

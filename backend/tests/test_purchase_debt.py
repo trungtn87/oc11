@@ -1,4 +1,4 @@
-import sqlite3
+﻿import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -157,30 +157,37 @@ def test_one_voucher_for_supplier_debts(batch_payment):
     extra = client.post("/api/purchase-receipts", json=payload).json()
     result = client.post("/api/fund-transactions", json=payment)
     assert result.status_code == 201, result.text
-    transaction_id, = result.json()["created_ids"]
-    reference, = result.json()["reference_codes"]
+    goods_id, shipping_id = result.json()["created_ids"]
+    goods_ref, shipping_ref = result.json()["reference_codes"]
+    assert goods_ref != shipping_ref
     assert client.post("/api/fund-transactions", json=payment).status_code == 409
-    assert client.delete(f"/api/fund-transactions/{transaction_id}").status_code == 409
+    assert client.delete(f"/api/fund-transactions/{goods_id}").status_code == 409
+    assert client.delete(f"/api/fund-transactions/{shipping_id}").status_code == 409
     assert client.get(f"/api/purchase-receipts/{extra['id']}").json()["payment_status"] == "DEBT"
     selected = payment["purchase_batch"]["receipts"]
     for item in selected:
         url = f"/api/purchase-receipts/{item['id']}"
         receipt = client.get(url).json()
-        assert receipt["batch_payment_id"] == transaction_id
+        assert receipt["batch_payment_id"] == goods_id
         assert receipt["payment_status"] == "PAID"
         assert receipt["actual_paid_amount"] == item["total_amount"]
-        assert receipt["payment_reference_code"] == reference
+        assert receipt["payment_reference_code"] == goods_ref
         assert receipt["payment_fund_account_id"] == cash
         assert receipt["shipping_payment_fund_account_id"] == (cash if item["shipping_fee"] else None)
+        assert receipt["shipping_payment_reference_code"] == (shipping_ref if item["shipping_fee"] else None)
         linked = client.get(f"/api/reports/payments/PURCHASE_RECEIPT/{item['id']}").json()
-        assert [row["id"] for row in linked] == [transaction_id]
+        assert [row["id"] for row in linked] == [goods_id, shipping_id]
         assert client.put(url, json={**payload, "payment_status": "PAID"}).status_code == 409
         assert client.post(url + "/void-for-reentry").status_code == 409
     ledger = client.get("/api/fund-transactions?account_type=CASH").json()
     assert ledger["total_out"] == 430_000
-    voucher, = [t for t in ledger["items"] if t["direction"] == "OUT"]
-    assert not voucher["can_edit"]
-    assert {r["id"] for r in voucher["batch_receipts"]} == {r["id"] for r in selected}
+    vouchers = [t for t in ledger["items"] if t["direction"] == "OUT"]
+    assert [(v["source_component"], v["amount"], v["can_edit"]) for v in vouchers] == [
+        ("GOODS", 400_000, False),
+        ("SHIPPING", 30_000, False),
+    ]
+    for voucher in vouchers:
+        assert {r["id"] for r in voucher["batch_receipts"]} == {r["id"] for r in selected}
     assert balances(client) == {bank: 200_000, cash: 570_000}
     totals = client.get("/api/reports/closing?day=2026-10-08").json()["totals"]
     assert totals["buying"] == totals["expense"] == 430_000
@@ -188,10 +195,75 @@ def test_one_voucher_for_supplier_debts(batch_payment):
     assert totals["operating"] == 0
 
 
+def test_batch_splits_goods_and_shipping_across_funds_and_voids_from_either(batch_payment):
+    client, db, _, payment, bank, cash = batch_payment
+    # Move 200_000 from cash to bank so bank covers 400_000 goods and cash covers 30_000 shipping.
+    assert client.post("/api/fund-transactions", json={
+        "account_type": "CASH", "fund_account_id": cash, "direction": "OUT",
+        "transaction_type": "TRANSFER", "transaction_time": "2026-10-07T08:00",
+        "related_fund_account_id": bank, "amount": 200_000,
+    }).status_code == 201
+    split_payment = {
+        **payment, "account_type": "BANK", "fund_account_id": bank,
+        "shipping_fund_account_id": cash, "expected_shipping_fee": 30_000,
+    }
+    result = client.post("/api/fund-transactions", json=split_payment)
+    assert result.status_code == 201, result.text
+    goods_id, shipping_id = result.json()["created_ids"]
+    goods_ref, shipping_ref = result.json()["reference_codes"]
+    assert balances(client) == {bank: 0, cash: 770_000}
+
+    first, second = payment["purchase_batch"]["receipts"]
+    r1 = client.get(f"/api/purchase-receipts/{first['id']}").json()
+    r2 = client.get(f"/api/purchase-receipts/{second['id']}").json()
+    assert (r1["payment_fund_account_id"], r1["payment_reference_code"]) == (bank, goods_ref)
+    assert (r1["shipping_payment_fund_account_id"], r1["shipping_payment_reference_code"]) == (cash, shipping_ref)
+    assert (r2["payment_fund_account_id"], r2["payment_reference_code"]) == (bank, goods_ref)
+    assert (r2["shipping_payment_fund_account_id"], r2["shipping_payment_reference_code"]) == (None, None)
+
+    totals = client.get("/api/reports/closing?day=2026-10-08").json()["totals"]
+    assert totals["buying"] == totals["expense"] == 430_000
+    assert totals["freight"] == 30_000
+
+    # Voiding from the shipping voucher ID voids both vouchers and refunds each fund.
+    voided = client.post(f"/api/fund-transactions/{shipping_id}/void-purchase-batch")
+    assert voided.status_code == 200, voided.text
+    assert balances(client) == {bank: 400_000, cash: 800_000}
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT is_void FROM fund_transactions WHERE id IN (?, ?) ORDER BY id", (goods_id, shipping_id)
+        ).fetchall() == [(1,), (1,)]
+        assert connection.execute(
+            "SELECT payment_status, batch_payment_id FROM purchase_receipts ORDER BY id"
+        ).fetchall() == [("DEBT", None), ("DEBT", None)]
+
+
+def test_legacy_combined_batch_voucher_remains_voidable(batch_payment):
+    client, db, _, payment, bank, cash = batch_payment
+    goods_id, shipping_id = client.post("/api/fund-transactions", json=payment).json()["created_ids"]
+    # Convert the stored split batch into a legacy single-row combined batch voucher.
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM fund_transactions WHERE id = ?", (shipping_id,))
+        connection.execute(
+            "UPDATE fund_transactions SET source_component = NULL, group_id = NULL, amount = 430000 WHERE id = ?",
+            (goods_id,),
+        )
+    totals = client.get("/api/reports/closing?day=2026-10-08").json()["totals"]
+    assert totals["buying"] == 430_000
+    assert totals["freight"] == 30_000
+    preview = client.get(f"/api/fund-transactions/{goods_id}/purchase-batch")
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["amount"] == 430_000
+    voided = client.post(f"/api/fund-transactions/{goods_id}/void-purchase-batch")
+    assert voided.status_code == 200, voided.text
+    assert balances(client) == {bank: 200_000, cash: 1_000_000}
+
+
 @pytest.mark.parametrize("case,code", [
     ("duplicate", 422), ("supplier", 422), ("missing", 404), ("void", 409), ("paid", 409),
-    ("stale_amount", 409), ("stale_shipping", 409), ("total", 422), ("insufficient", 409),
-    ("split", 422), ("direction", 422), ("type", 422), ("ambiguous", 422),
+    ("stale_amount", 409), ("stale_shipping", 409), ("stale_expected_shipping", 409),
+    ("total", 422), ("insufficient", 409), ("shipping_without_fee", 422),
+    ("direction", 422), ("type", 422), ("ambiguous", 422),
 ])
 def test_batch_rejected_without_partial_payment(batch_payment, case, code):
     client, db, payload, payment, bank, cash = batch_payment
@@ -215,11 +287,19 @@ def test_batch_rejected_without_partial_payment(batch_payment, case, code):
         second["total_amount"] += 100
     elif case == "stale_shipping":
         first["shipping_fee"] -= 100
+    elif case == "stale_expected_shipping":
+        payment["expected_shipping_fee"] = 29_000
     elif case == "total":
         payment["amount"] -= 1
     elif case == "insufficient":
         payment.update(account_type="BANK", fund_account_id=bank)
-    elif case == "split":
+    elif case == "shipping_without_fee":
+        assert client.put(f"/api/purchase-receipts/{first['id']}", json={
+            **payload, "shipping_fee": 0,
+        }).status_code == 200
+        first["shipping_fee"] = 0
+        first["total_amount"] = 200_000
+        payment["amount"] = 400_000
         payment["shipping_fund_account_id"] = cash
     elif case == "direction":
         payment["direction"] = "IN"
@@ -256,14 +336,18 @@ def test_void_batch_restores_each_debt_and_allows_new_payment(batch_payment):
     client, db, payload, payment, bank, cash = batch_payment
     extra = client.post("/api/purchase-receipts", json=payload).json()
     created = client.post("/api/fund-transactions", json=payment).json()
-    transaction_id, = created["created_ids"]
-    url = f"/api/fund-transactions/{transaction_id}"
+    goods_id, shipping_id = created["created_ids"]
+    url = f"/api/fund-transactions/{goods_id}"
     preview = client.get(url + "/purchase-batch").json()
     selected = payment["purchase_batch"]["receipts"]
     assert preview["amount"] == 430_000
     assert preview["reference_code"] == created["reference_codes"][0]
     assert preview["fund_account_id"] == cash
     assert [row["id"] for row in preview["receipts"]] == [item["id"] for item in selected]
+    assert [(p["source_component"], p["amount"]) for p in preview["payments"]] == [
+        ("GOODS", 400_000), ("SHIPPING", 30_000),
+    ]
+    assert client.get(f"/api/fund-transactions/{shipping_id}/purchase-batch").json() == preview
     assert balances(client) == {bank: 200_000, cash: 570_000}
     with sqlite3.connect(db) as connection:
         stock = connection.execute("SELECT * FROM inventory_movements ORDER BY id").fetchall()
@@ -272,6 +356,7 @@ def test_void_batch_restores_each_debt_and_allows_new_payment(batch_payment):
     assert response.status_code == 200, response.text
     assert response.json() == preview
     assert client.post(url + "/void-purchase-batch").status_code == 409
+    assert client.post(f"/api/fund-transactions/{shipping_id}/void-purchase-batch").status_code == 409
     assert client.get(url + "/purchase-batch").status_code == 409
     assert balances(client) == {bank: 200_000, cash: 1_000_000}
     assert client.get(f"/api/purchase-receipts/{extra['id']}").json() == extra
@@ -290,16 +375,16 @@ def test_void_batch_restores_each_debt_and_allows_new_payment(batch_payment):
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT * FROM inventory_movements ORDER BY id").fetchall() == stock
         assert connection.execute(
-            "SELECT is_void FROM fund_transactions WHERE id=?", (transaction_id,)
-        ).fetchone() == (1,)
+            "SELECT is_void FROM fund_transactions WHERE id IN (?, ?) ORDER BY id", (goods_id, shipping_id)
+        ).fetchall() == [(1,), (1,)]
         assert connection.execute(
             "SELECT json_array_length(snapshot, '$.receipts') FROM purchase_batch_voids WHERE transaction_id=?",
-            (transaction_id,),
+            (goods_id,),
         ).fetchone() == (2,)
 
     new = client.post("/api/fund-transactions", json=payment)
     assert new.status_code == 201
-    assert new.json()["reference_codes"] != created["reference_codes"]
+    assert set(new.json()["reference_codes"]).isdisjoint(created["reference_codes"])
     assert client.post(url + "/void-purchase-batch").status_code == 409
     assert balances(client)[cash] == 570_000
 
@@ -307,7 +392,7 @@ def test_void_batch_restores_each_debt_and_allows_new_payment(batch_payment):
 @pytest.mark.parametrize("case", ["wrong_amount", "wrong_ref", "missing_link", "partial_update"])
 def test_void_batch_is_atomic_on_invalid_data_or_partial_update(batch_payment, case):
     client, db, _, payment, bank, cash = batch_payment
-    transaction_id, = client.post("/api/fund-transactions", json=payment).json()["created_ids"]
+    goods_id, shipping_id = client.post("/api/fund-transactions", json=payment).json()["created_ids"]
     with sqlite3.connect(db) as connection:
         if case == "partial_update":
             connection.execute("""
@@ -323,13 +408,13 @@ def test_void_batch_is_atomic_on_invalid_data_or_partial_update(batch_payment, c
             }[case]
             connection.execute(f"UPDATE purchase_receipts SET {change} WHERE shipping_fee=0")
         before = connection.execute("SELECT * FROM purchase_receipts ORDER BY id").fetchall()
-    assert client.post(f"/api/fund-transactions/{transaction_id}/void-purchase-batch").status_code == 409
+    assert client.post(f"/api/fund-transactions/{goods_id}/void-purchase-batch").status_code == 409
     assert balances(client) == {bank: 200_000, cash: 570_000}
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT * FROM purchase_receipts ORDER BY id").fetchall() == before
         assert connection.execute(
-            "SELECT is_void FROM fund_transactions WHERE id=?", (transaction_id,)
-        ).fetchone() == (0,)
+            "SELECT is_void FROM fund_transactions WHERE id IN (?, ?) ORDER BY id", (goods_id, shipping_id)
+        ).fetchall() == [(0,), (0,)]
         assert not connection.execute("SELECT 1 FROM purchase_batch_voids").fetchone()
 
 
@@ -354,19 +439,19 @@ def test_concurrent_void_refunds_bank_once_without_reversing_other_entries(batch
     }
     assert client.post("/api/fund-transactions", json=transfer).status_code == 201
     payment.update(account_type="BANK", fund_account_id=bank)
-    transaction_id, = client.post("/api/fund-transactions", json=payment).json()["created_ids"]
+    goods_id, shipping_id = client.post("/api/fund-transactions", json=payment).json()["created_ids"]
     transfer.update(amount=10_000, transaction_time="2026-10-08T11:00")
     assert client.post("/api/fund-transactions", json=transfer).status_code == 201
     assert balances(client) == {bank: 80_000, cash: 690_000}
 
     ready = Barrier(2)
 
-    def cancel():
+    def cancel(target_id):
         ready.wait(timeout=5)
-        return client.post(f"/api/fund-transactions/{transaction_id}/void-purchase-batch").status_code
+        return client.post(f"/api/fund-transactions/{target_id}/void-purchase-batch").status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        requests = [pool.submit(cancel) for _ in range(2)]
+        requests = [pool.submit(cancel, target_id) for target_id in (goods_id, shipping_id)]
         assert sorted(request.result() for request in requests) == [200, 409]
     assert balances(client) == {bank: 510_000, cash: 690_000}
 
