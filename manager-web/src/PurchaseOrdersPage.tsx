@@ -1,5 +1,6 @@
 import { useRef, useEffect, useMemo, useState } from "react";
 import {
+  Alert,
   Button,
   Card,
   Form,
@@ -19,6 +20,7 @@ import { purchaseSyncId } from "./purchaseSyncId";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
 import {
+  ApiError,
   createInventoryItem,
   createPurchaseReceipt,
   createSupplier,
@@ -146,6 +148,8 @@ export default function PurchaseOrdersPage({
   const [statusFilter, setStatusFilter] = useState<PurchasePaymentStatus | "all">("all");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingReceipt, setEditingReceipt] = useState<PurchaseReceipt | null>(null);
+  const [editConflict, setEditConflict] = useState("");
+  const conflictNotice = useRef<HTMLDivElement>(null);
   const [replacingReceiptId, setReplacingReceiptId] = useState<number | null>(null);
   const [lines, setLines] = useState<ReceiptLineDraft[]>([newLine()]);
   const [quickSupplierOpen, setQuickSupplierOpen] = useState(false);
@@ -173,6 +177,10 @@ export default function PurchaseOrdersPage({
   const paidEdit = editingReceipt?.payment_status === "PAID";
   const [messageApi, messageContext] = message.useMessage();
   const [modal, modalContext] = Modal.useModal();
+
+  useEffect(() => {
+    if (editConflict) conflictNotice.current?.scrollIntoView({ block: "nearest" });
+  }, [editConflict]);
 
   const activeSuppliers = suppliers;
   const itemOptions = items.filter((item) => item.is_active).map((item) => ({
@@ -361,6 +369,7 @@ export default function PurchaseOrdersPage({
 
   const closeCreate = () => {
     setModalOpen(false);
+    setEditConflict("");
     setEditingReceipt(null);
     setReplacingReceiptId(null);
     setGoodsPaidTouched(false);
@@ -429,11 +438,42 @@ export default function PurchaseOrdersPage({
     setModalOpen(true);
   };
 
+  const hasVersion = (receipt: PurchaseReceipt) => {
+    if (Number.isSafeInteger(receipt.version) && receipt.version >= 0) return true;
+    messageApi.error("Thiếu phiên bản phiếu nhập. Hãy tải lại trang và kiểm tra trước khi sửa hoặc hủy.");
+    return false;
+  };
+
+  const refreshAfterConflict = () => {
+    void loadReceipts(receiptPage);
+    void loadMasterData().catch(() => messageApi.error("Không tải lại được dữ liệu nhập hàng."));
+  };
+
+  const reviewLatest = async () => {
+    if (!editingReceipt || saving) return;
+    setSaving(true);
+    try {
+      const current = await getPurchaseReceipt(editingReceipt.id);
+      closeCreate();
+      setViewReceipt(current);
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không tải được phiếu mới nhất.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openEditReceipt = async (receipt: PurchaseReceipt) => {
     try {
       const detail = await getPurchaseReceipt(receipt.id);
+      if (!hasVersion(detail)) return;
       if (detail.is_void) {
         messageApi.warning("Phiếu đã hủy không thể sửa.");
+        return;
+      }
+      if (detail.batch_payment_id) {
+        messageApi.warning("Phiếu nhập đã thanh toán gộp. Không thể sửa riêng phiếu này.");
+        setViewReceipt(detail);
         return;
       }
       fillReceiptForm(detail, "edit");
@@ -462,21 +502,35 @@ export default function PurchaseOrdersPage({
   };
 
   const voidAndReenter = (receipt: PurchaseReceipt) => {
+    if (!hasVersion(receipt)) return;
     modal.confirm({
       title: `Hủy ${receipt.receipt_code} để nhập lại?`,
-      content:
-        "Hệ thống sẽ đảo toàn bộ hàng đã nhập, hoàn tác phiếu chi và hoàn lại số dư quỹ/tài khoản. Phiếu cũ vẫn được giữ với trạng thái Đã hủy.",
+      content: (
+        <Space direction="vertical">
+          <div>{receipt.supplier_name} · {formatDateTime(receipt.receipt_time)}</div>
+          <div>Hoàn <strong>{money(receipt.actual_paid_amount ?? receipt.total_amount)} đ</strong> vào các quỹ đã chi và trừ khỏi kho toàn bộ hàng trên phiếu.</div>
+          <div>Phiếu cũ vẫn được lưu với trạng thái Đã hủy.</div>
+        </Space>
+      ),
       okText: "Hủy và nhập lại",
       cancelText: "Không",
       okButtonProps: { danger: true },
+      autoFocusButton: "cancel",
       onOk: async () => {
         try {
-          const voided = await voidPurchaseReceiptForReentry(receipt.id);
+          const voided = await voidPurchaseReceiptForReentry(receipt.id, receipt.version);
           setViewReceipt(null);
           await Promise.all([loadReceipts(), loadMasterData()]);
           fillReceiptForm(voided, "replace");
           messageApi.success(`Đã hủy ${receipt.receipt_code}. Hãy kiểm tra và lưu phiếu mới.`);
         } catch (error) {
+          if (error instanceof ApiError && error.detail?.code === "PURCHASE_RECEIPT_CHANGED") {
+            messageApi.warning(error.message, 7);
+            setViewReceipt(null);
+            refreshAfterConflict();
+            await showReceipt(receipt);
+            return;
+          }
           messageApi.error(
             error instanceof Error ? error.message : "Không hủy được phiếu nhập."
           );
@@ -487,6 +541,7 @@ export default function PurchaseOrdersPage({
   };
 
   const saveReceipt = async () => {
+    if (saving || editConflict) return;
     try {
       const values = await form.validateFields();
       const invalid = lines.find(
@@ -541,6 +596,7 @@ export default function PurchaseOrdersPage({
       if (editingReceipt) {
         await updatePurchaseReceipt(editingReceipt.id, {
           ...payload,
+          expected_version: editingReceipt.version,
           payment_status: editingReceipt.payment_status,
           payment:
             editingReceipt.payment_status === "PAID"
@@ -566,7 +622,10 @@ export default function PurchaseOrdersPage({
       closeCreate();
       await Promise.all([loadReceipts(), loadMasterData()]);
     } catch (error) {
-      if (error instanceof Error) messageApi.error(error.message);
+      if (editingReceipt && error instanceof ApiError && error.detail?.code === "PURCHASE_RECEIPT_CHANGED") {
+        setEditConflict(error.message);
+        refreshAfterConflict();
+      } else if (error instanceof Error) messageApi.error(error.message);
     } finally {
       setSaving(false);
     }
@@ -1011,13 +1070,24 @@ export default function PurchaseOrdersPage({
               ? "Nhập lại phiếu đã hủy"
               : "Thêm phiếu nhập hàng"
         }
-        okText={editingReceipt ? "Lưu thay đổi" : "Lưu"}
+        okText={editConflict ? "Xem phiếu mới nhất" : editingReceipt ? "Lưu thay đổi" : "Lưu"}
         cancelText="Đóng"
         confirmLoading={saving}
         onCancel={() => { if (!saving) closeCreate(); }}
-        onOk={() => void saveReceipt()}
+        onOk={() => void (editConflict ? reviewLatest() : saveReceipt())}
         className="purchase-modal"
-        footer={(buttons) => (
+        footer={(buttons) => editConflict ? (
+          <div ref={conflictNotice}>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ textAlign: "left", marginBottom: 8 }}
+              message={editConflict}
+              description="Bản sửa chưa được lưu. Hãy sao chép nội dung cần giữ trước khi đóng hoặc xem phiếu mới nhất."
+            />
+            {buttons}
+          </div>
+        ) : (
           <div className="purchase-dialog-footer">
             <strong className="purchase-footer-total">
               {paymentStatus === "PAID"

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 def get_db_path() -> Path:
@@ -1393,6 +1393,10 @@ def init_db() -> None:
                 "PRAGMA table_info(purchase_receipts)"
             ).fetchall()
         }
+        if "version" not in purchase_receipt_columns:
+            connection.execute(
+                "ALTER TABLE purchase_receipts ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
+            )
         if "batch_payment_id" not in purchase_receipt_columns:
             connection.execute(
                 "ALTER TABLE purchase_receipts ADD COLUMN batch_payment_id INTEGER REFERENCES fund_transactions(id)"

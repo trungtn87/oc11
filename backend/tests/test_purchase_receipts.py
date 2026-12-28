@@ -7,6 +7,7 @@ import pytest
 
 from fastapi.testclient import TestClient
 
+from backend.app import database, purchase_receipts, settings
 from backend.app.database import get_db_path
 from backend.app.main import app
 
@@ -843,6 +844,87 @@ def purchase_doc():
         item, unit = create_item(client)
         yield client, receipt_payload(supplier["id"], item["id"], unit["id"],
                                       quantity=0.5, unit_price=10_001)
+
+
+def test_old_edit_cannot_replace_new_quantity_or_debt(purchase_doc, monkeypatch):
+    client, doc = purchase_doc
+    doc["items"][0].update(quantity=2, unit_price=100_000)
+    doc["shipping_fee"] = 30_000
+    created = client.post(RECEIPTS, json=doc).json()
+    url = f"{RECEIPTS}/{created['id']}"
+    updated = client.put(url, json={**doc, "expected_version": 0, "items": [dict(doc["items"][0], quantity=5)]})
+    assert updated.status_code == 200
+    calls = []
+    monkeypatch.setattr(purchase_receipts, "request_backup", lambda reason: calls.append(reason))
+    stale = client.put(url, json={**doc, "description": "Chỉ sửa diễn giải", "expected_version": 0})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "PURCHASE_RECEIPT_CHANGED"
+    assert not calls
+    current = client.get(url).json()
+    assert current == updated.json()
+    assert current["total_amount"] == 530_000
+    assert created["version"] == 0 and current["version"] == 1
+    assert client.get(RECEIPTS).json()[0]["version"] == 1
+    assert client.get(RECEIPTS + "/page").json()["items"][0]["version"] == 1
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT quantity_delta FROM inventory_movements").fetchall() == [(5,)]
+
+
+def test_concurrent_edits_of_same_purchase_have_one_winner(purchase_doc):
+    client, doc = purchase_doc
+    url = f"{RECEIPTS}/{client.post(RECEIPTS, json=doc).json()['id']}"
+    start = Barrier(2, timeout=10)
+
+    def save(quantity):
+        data = dict(doc, expected_version=0, items=[dict(doc["items"][0], quantity=quantity)])
+        start.wait()
+        return client.put(url, json=data)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(save, (3, 5)))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    winner = next(response.json() for response in responses if response.status_code == 200)
+    assert client.get(url).json() == winner
+    assert winner["version"] == 1
+
+
+def test_invalid_purchase_versions_are_rejected(purchase_doc):
+    client, doc = purchase_doc
+    url = f"{RECEIPTS}/{client.post(RECEIPTS, json=doc).json()['id']}"
+    for invalid in (-1, True, 0.5):
+        assert client.put(url, json=dict(doc, expected_version=invalid)).status_code == 422
+    assert client.post(url + "/void-for-reentry?expected_version=-1").status_code == 422
+    assert client.get(url).json()["version"] == 0
+
+
+def test_v13_purchase_upgrade_keeps_sync_keys_and_versions_on_restart(tmp_path):
+    folder = tmp_path / "backup"
+    settings.update_settings(lambda data: data.update(backup_folder=str(folder)))
+    with TestClient(app) as client:
+        supplier = create_supplier(client)
+        item, unit = create_item(client)
+        doc = receipt_payload(supplier["id"], item["id"], unit["id"], quantity=2, unit_price=100_000)
+        doc["client_sync_id"] = "mobile-119"
+        original = client.post(RECEIPTS, json=doc).json()
+        url = f"{RECEIPTS}/{original['id']}"
+    with sqlite3.connect(get_db_path()) as db:
+        db.execute("ALTER TABLE purchase_receipts DROP COLUMN version")
+        db.execute("PRAGMA user_version=13")
+    with TestClient(app) as client:
+        assert client.post(RECEIPTS, json=doc).json() == original
+        assert client.get(url).json()["version"] == 0
+        # Legacy editors can still write, but invalidate earlier Web forms.
+        assert client.put(url, json=dict(doc, description="Đã sửa")).json()["version"] == 1
+    with TestClient(app) as client:
+        assert client.get(url).json()["version"] == 1
+        assert client.put(url, json=dict(doc, expected_version=0)).status_code == 409
+        assert len(client.get(RECEIPTS).json()) == 1
+    snapshot, = folder.glob(f"oc11_before-upgrade_v13-v{database.SCHEMA_VERSION}_*.db")
+    with sqlite3.connect(snapshot) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert db.execute("SELECT client_sync_id, total_amount FROM purchase_receipts").fetchall() == [
+            ("mobile-119", 200_000)
+        ]
 
 
 def test_concurrent_purchases_without_sync_id_have_distinct_codes(purchase_doc):
