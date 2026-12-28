@@ -1677,6 +1677,17 @@ body:not(.oc11-pos-mode) .ant-tag {
   .menu-group-form-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .menu-options-card .ant-card-head-wrapper {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 0;
+  }
+
+  .menu-options-card .ant-card-extra {
+    margin-inline-start: 0;
+  }
 }
 
 

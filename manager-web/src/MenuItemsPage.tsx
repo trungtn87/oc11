@@ -32,6 +32,7 @@ import {
   request,
   updateMenuItem
 } from "./api";
+import { DongInput, parseDong } from "./DongInput";
 import type {
   CostIngredientPrice,
   InventoryItem,
@@ -50,7 +51,7 @@ type MenuItemForm = {
   name: string;
   menu_group_id: number;
   sale_unit_id: number;
-  base_price: number;
+  base_price: string;
   display_order: number;
   is_active: boolean;
   note?: string;
@@ -77,11 +78,20 @@ type OptionDraft = {
   key: string;
   id?: number;
   service_option_id?: number;
-  extra_price: number;
-   display_order: number;
+  extraPriceText: string;
+  display_order: number;
   is_active: boolean;
   components: ComponentDraft[];
 };
+
+function optionPrice(basePrice: number | null, option: OptionDraft) {
+  const extra = parseDong(option.extraPriceText);
+  if (extra === null) return { extra, total: null, error: "Nhập số đồng nguyên từ 0." };
+  if (basePrice === null) return { extra, total: null };
+  const total = basePrice + extra;
+  if (!Number.isSafeInteger(total)) return { extra, total: null, error: "Giá bán quá lớn." };
+  return { extra, total };
+}
 
 function formatMoney(value: number | null | undefined) {
   if (value === null || value === undefined) return "—";
@@ -130,7 +140,8 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
   const [form] = Form.useForm<MenuItemForm>();
   const [messageApi, messageContext] = message.useMessage();
 
-  const basePrice = Form.useWatch("base_price", form) ?? 0;
+  const basePrice = parseDong(Form.useWatch("base_price", form));
+  const invalidPrice = basePrice === null || optionDrafts.some(option => optionPrice(basePrice, option).total === null);
 
   const itemMap = useMemo(
     () => new Map(inventoryItems.map((row) => [row.id, row])),
@@ -289,7 +300,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
     setOptionDrafts([]);
     form.resetFields();
     form.setFieldsValue({
-      base_price: 0,
+      base_price: "0",
       display_order: menuItems.length + 1,
       is_active: true
     });
@@ -302,7 +313,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       name: row.name,
       menu_group_id: row.menu_group_id,
       sale_unit_id: row.sale_unit_id,
-      base_price: row.base_price,
+      base_price: String(row.base_price),
       display_order: row.display_order,
       is_active: row.is_active,
       note: row.note ?? undefined
@@ -321,7 +332,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         key: String(option.id),
         id: option.id,
         service_option_id: option.service_option_id,
-        extra_price: option.extra_price,
+        extraPriceText: String(option.extra_price),
         display_order: option.display_order,
         is_active: option.is_active,
         components: option.components.map((component) => ({
@@ -380,7 +391,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       ...current,
       {
         key: "option-" + Date.now() + "-" + current.length,
-        extra_price: 0,
+        extraPriceText: "0",
         display_order: current.length + 1,
         is_active: true,
         components: []
@@ -527,6 +538,8 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
   const save = async () => {
     try {
       const values = await form.validateFields();
+      const price = parseDong(values.base_price);
+      if (price === null) return;
       setSaving(true);
       if (!validateIngredients() || !(await validateOptions())) return;
 
@@ -534,7 +547,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         name: values.name.trim(),
         menu_group_id: values.menu_group_id,
         sale_unit_id: values.sale_unit_id,
-        base_price: Number(values.base_price ?? 0),
+        base_price: price,
         display_order: Number(values.display_order ?? 0),
         is_active: values.is_active,
         note: values.note?.trim() || null,
@@ -543,22 +556,23 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           unit_id: Number(ingredient.unit_id),
           quantity: Number(ingredient.quantity)
         })),
-        options: optionDrafts.map((option) => ({
-          service_option_id: Number(option.service_option_id),
-          extra_price: Number(option.extra_price ?? 0),
-          display_order: Number(option.display_order ?? 0),
-          is_active: option.is_active,
-          components: option.components.map((component) => ({
-            component_type: component.component_type,
-            item_id:
-              component.component_type === "ITEM" ? Number(component.item_id) : null,
-            unit_id:
-              component.component_type === "ITEM" ? Number(component.unit_id) : null,
-            recipe_id:
-              component.component_type === "RECIPE" ? Number(component.recipe_id) : null,
-            quantity: Number(component.quantity)
-          }))
-        }))
+        options: optionDrafts.map((option) => {
+          const { extra, error } = optionPrice(price, option);
+          if (extra === null || error) throw new Error(error);
+          return {
+            service_option_id: Number(option.service_option_id),
+            extra_price: extra,
+            display_order: Number(option.display_order ?? 0),
+            is_active: option.is_active,
+            components: option.components.map((component) => ({
+              component_type: component.component_type,
+              item_id: component.component_type === "ITEM" ? Number(component.item_id) : null,
+              unit_id: component.component_type === "ITEM" ? Number(component.unit_id) : null,
+              recipe_id: component.component_type === "RECIPE" ? Number(component.recipe_id) : null,
+              quantity: Number(component.quantity)
+            }))
+          };
+        })
       };
 
       if (editingItem) {
@@ -713,27 +727,31 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
     {
       title: "Phụ thu",
       key: "extra_price",
-      width: 125,
-      render: (_, option) => (
-        <InputNumber
-          min={0}
-          step={1000}
-          value={option.extra_price}
-          style={{ width: "100%" }}
-          onChange={(value) =>
-            updateOption(option.key, {
-              extra_price: typeof value === "number" ? value : 0
-            })
-          }
-        />
-      )
+      width: 112,
+      render: (_, option, index) => {
+        const { error } = optionPrice(basePrice, option);
+        const name = option.service_option_id && serviceOptionMap.get(option.service_option_id)?.name;
+        return (
+          <>
+            <DongInput
+              aria-label={"Phụ thu " + (name ?? index + 1)}
+              aria-invalid={!!error}
+              status={error ? "error" : undefined}
+              step={1000}
+              value={option.extraPriceText}
+              style={{ width: "100%" }}
+              onChange={extraPriceText => updateOption(option.key, { extraPriceText })}
+            />
+            {error && <Text type="danger">{error}</Text>}
+          </>
+        );
+      }
     },
     {
       title: "Giá bán",
       key: "sale_price",
-      width: 130,
-      render: (_, option) =>
-        formatMoney(Number(basePrice || 0) + Number(option.extra_price || 0))
+      width: 96,
+      render: (_, option) => formatMoney(optionPrice(basePrice, option).total)
     },
     {
       title: "Định lượng",
@@ -762,8 +780,8 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       width: 100,
       render: (_, option) => {
         const calc = optionCost(option);
-        const salePrice = Number(basePrice || 0) + Number(option.extra_price || 0);
-        if (!calc.complete || calc.cost === null || salePrice <= 0) return "—";
+        const salePrice = optionPrice(basePrice, option).total;
+        if (!calc.complete || calc.cost === null || salePrice === null || salePrice <= 0) return "—";
         return formatPercent((calc.cost / salePrice) * 100);
       }
     },
@@ -1164,6 +1182,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         width={1120}
         title={editingItem ? "Sửa món thực đơn" : "Thêm món thực đơn"}
         okText="Lưu"
+        okButtonProps={{ disabled: invalidPrice }}
         cancelText="Hủy"
         confirmLoading={saving}
         onCancel={closeModal}
@@ -1172,7 +1191,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         <Form<MenuItemForm>
           form={form}
           layout="vertical"
-          initialValues={{ base_price: 0, display_order: 0, is_active: true }}
+          initialValues={{ base_price: "0", display_order: 0, is_active: true }}
         >
           <div className="menu-item-base-grid">
             <Form.Item
@@ -1218,9 +1237,12 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
             <Form.Item
               label="Giá bán cơ bản"
               name="base_price"
-              rules={[{ required: true, message: "Nhập giá bán cơ bản." }]}
+              rules={[{
+                required: true, type: "number", transform: parseDong,
+                message: "Nhập số đồng nguyên từ 0, ví dụ 50.000."
+              }]}
             >
-              <InputNumber min={0} step={1000} style={{ width: "100%" }} />
+              <DongInput step={1000} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item label="Thứ tự" name="display_order">
@@ -1242,7 +1264,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           className="menu-options-card"
           title="Kiểu chế biến & định lượng"
           extra={
-            <Space>
+            <Space wrap>
               <Button
                 icon={<PlusOutlined />}
                 onClick={() => setIngredientModalOpen(true)}
@@ -1259,6 +1281,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
             rowKey="key"
             dataSource={optionDrafts}
             columns={optionColumns}
+            scroll={{ x: 764 }}
             pagination={false}
             size="small"
             locale={{
