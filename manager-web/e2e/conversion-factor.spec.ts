@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { InventoryItemInput } from "../src/types";
 
+async function waitForDialog(dialog: Locator) {
+  // Clicking a select while Ant's modal is still moving can dismiss its dropdown.
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toHaveClass(/ant-zoom-/);
+}
+
 async function openCatalog(page: Page) {
   const units = ["kg", "túi"].map((name, i) => ({ id: i + 1, name, is_active: true }));
   const group = { id: 1, name: "Hải sản", is_active: true };
@@ -59,6 +65,7 @@ test("item editor keeps the original unit and saves a decimal factor without res
   const edit = page.getByRole("button", { name: "Sửa", exact: true });
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Sửa hàng hóa" });
+  await waitForDialog(dialog);
   await dialog.getByRole("button", { name: /Thêm quy đổi/ }).click();
   const input = dialog.locator(".conversion-factor input:enabled");
   const save = dialog.getByRole("button", { name: /Lưu$/ });
@@ -70,6 +77,7 @@ test("item editor keeps the original unit and saves a decimal factor without res
     { unit_id: 2, quantity_in_smallest_unit: 1.5 }, { unit_id: 1, quantity_in_smallest_unit: 1 }
   ] });
   await edit.click();
+  await waitForDialog(dialog);
   await expect(input).toHaveValue("1.5");
   await input.fill("0.000001");
   await save.click();
@@ -82,11 +90,14 @@ test("quick conversion persists the factor and suggests the right unit price", a
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();
   await page.getByRole("button", { name: /Thêm phiếu nhập/ }).click();
-  const line = page.locator(".purchase-line").first();
+  const receipt = page.getByRole("dialog", { name: "Thêm phiếu nhập hàng" });
+  await waitForDialog(receipt);
+  const line = receipt.locator(".purchase-line").first();
   await line.locator(".ant-select-selector").first().click();
   await page.locator(".ant-select-item-option:visible").getByText("Ốc hương").click();
   await line.getByTitle("Thêm nhanh quy đổi").click();
   const form = page.getByRole("dialog", { name: /Thêm quy đổi/ });
+  await waitForDialog(form);
   await form.locator(".ant-select-selector").click();
   await page.locator(".ant-select-item-option:visible").getByText("túi").click();
   const save = form.getByRole("button", { name: "Lưu quy đổi" });
