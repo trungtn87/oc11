@@ -2,9 +2,11 @@
 
 import os
 import re
+from contextvars import ContextVar
 
 from fastapi import Request
 
+is_cashier = ContextVar("is_cashier", default=False)
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _LAUNCHER_PATHS = {"/api/health", "/api/runtime"}
 

@@ -25,7 +25,7 @@ from .pos_templates import (
     sample_print, with_print_style,
 )
 from .sales import (
-    check_order_version, select_item_surcharges, select_order,
+    check_order_version, check_receipt_access, select_item_surcharges, select_order,
     select_order_items, select_order_surcharges,
 )
 from .settings import load_settings
@@ -34,6 +34,37 @@ from .sync_service import local_only
 
 
 router = APIRouter(prefix="/api/pos", tags=["pos"])
+
+
+@router.get("/payment-accounts")
+def payment_accounts() -> list[dict]:
+    # Cashiers need payment destinations, never balances or private notes.
+    with closing(connect()) as db:
+        return [dict(row, is_active=True, is_default=bool(row["is_default"])) for row in db.execute("""
+            SELECT id, name, type, account_number, is_default FROM fund_accounts
+            WHERE is_active=1 ORDER BY is_default DESC, name COLLATE NOCASE, id
+        """)]
+
+
+@router.get("/menu")
+def sale_menu() -> list[dict]:
+    # Keep recipes, ingredient prices and cost data out of the POS response.
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        menu = {row["id"]: dict(row, is_active=True, options=[]) for row in db.execute("""
+            SELECT m.id, m.name, m.menu_group_id, g.name AS menu_group_name, m.base_price
+            FROM menu_items m JOIN menu_groups g ON g.id=m.menu_group_id
+            WHERE m.is_active=1 ORDER BY g.display_order, m.display_order, m.name
+        """)}
+        for option in db.execute("""
+            SELECT o.id, o.menu_item_id, s.name AS service_option_name,
+                   m.base_price + o.extra_price AS sale_price
+            FROM menu_item_options o JOIN service_options s ON s.id=o.service_option_id
+            JOIN menu_items m ON m.id=o.menu_item_id
+            WHERE m.is_active=1 AND o.is_active=1 ORDER BY o.display_order, s.display_order, s.name
+        """):
+            menu[option["menu_item_id"]]["options"].append(dict(option, is_active=True))
+        return list(menu.values())
 
 
 class PosCustomerInput(BaseModel):
@@ -1547,6 +1578,7 @@ def print_sale_receipt(order_id: int) -> PrintDispatchOutput:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Chỉ in phiếu thanh toán cho đơn đã thanh toán.",
             )
+        check_receipt_access(order["paid_at"])
         content = build_cashier_receipt(connection, order)
         template = get_templates(load_settings())["RECEIPT"]
     print_status, error, results = dispatch_template_print(

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import type { FundTransactionCreateInput } from "../src/types";
 
@@ -31,7 +32,7 @@ async function openCount(page: Page, direction: "thu" | "chi") {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
   await menu.getByText("Sổ quỹ", { exact: true }).click();

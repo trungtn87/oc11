@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openDebts(page: Page) {
@@ -34,7 +35,7 @@ async function openDebts(page: Page) {
     }
   });
 
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();
@@ -126,7 +127,7 @@ test("review or cancel the entire purchase batch from the voucher book", async (
     }
   });
 
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
   await menu.getByText("Sổ thu chi", { exact: true }).click();
@@ -172,7 +173,7 @@ test("replacement receipt is prefilled and retries share one sync ID per form", 
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();
@@ -232,7 +233,7 @@ test("debt receipt editor allows trimming odd goods change and uses payable amou
         return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();

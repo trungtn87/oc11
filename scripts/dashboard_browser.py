@@ -49,8 +49,17 @@ def server(count):
             proc.wait(timeout=10)
 
 
+def sign_in(page, url):
+    # Each benchmark uses its own disposable database, shared by several fresh browsers.
+    headers = {"X-OC11-Local": "1"}
+    status = page.request.get(url + "/api/auth/session", headers=headers).json()
+    path = "/api/auth/setup" if status["setup_required"] else "/api/auth/login"
+    assert page.request.post(url + path, headers=headers, data={"pin": "001234"}).ok
+
+
 def first_display(browser, url, size, mode):
     page = browser.new_page(locale="vi-VN", timezone_id="Asia/Ho_Chi_Minh")
+    sign_in(page, url)
     page.clock.set_fixed_time(datetime.fromisoformat(DAY + "T05:00:00+00:00"))
     scripts = []
     page.on("response", lambda r: scripts.append(int(r.headers.get("content-length", 0)))
@@ -82,6 +91,7 @@ def exercise(browser, url):
         db.execute("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,direction,amount,
                       source_type,source_id) VALUES (1,?,'NORMAL','OUT',5,'PURCHASE_RECEIPT','1')""", (DAY,))
     page = browser.new_page(locale="vi-VN", timezone_id="Asia/Ho_Chi_Minh")
+    sign_in(page, url)
     page.clock.set_fixed_time(datetime.fromisoformat(DAY + "T05:00:00+00:00"))
     page.set_default_timeout(6000)
     page.goto(url)
@@ -168,6 +178,7 @@ def exercise(browser, url):
     page.close()
 
     overnight = browser.new_page(timezone_id="Asia/Ho_Chi_Minh")
+    sign_in(overnight, url)
     overnight.clock.install(time=datetime.fromisoformat("2025-01-05T23:59:50+07:00"))
     overnight.goto(url + "/?mode=pos")
     expect(overnight.get_by_role("status")).to_contain_text("Cập nhật lúc")

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -49,7 +50,7 @@ test("move a table across areas, keep the check and undo", async ({ page }) => {
   });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const desk = (name: string) => page.locator(".pos-table").filter({ hasText: name });
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await button("Sơ đồ").click();
   await desk("Bàn QR Test").click();
   await button("Chuyển bàn").click();

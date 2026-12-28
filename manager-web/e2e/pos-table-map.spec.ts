@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -24,7 +25,7 @@ test("table map fits the last row and scrolls areas independently", async ({ pag
   });
 
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await button("Sơ đồ").click();
   await expect(page.getByRole("searchbox")).toHaveCount(0);
   await expect(button("Tầng 1, 8/8 bàn trống")).toHaveAttribute("aria-pressed", "true");

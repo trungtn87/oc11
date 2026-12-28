@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { InventoryItemInput } from "../src/types";
 
@@ -38,7 +39,7 @@ async function openCatalog(page: Page) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   return { saves, menu: page.locator(".main-menu") };
 }
 

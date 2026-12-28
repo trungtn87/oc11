@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("paid OC11 sale needs separate approvals for creating and issuing a sandbox invoice", async ({ page }) => {
@@ -38,7 +39,7 @@ test("paid OC11 sale needs separate approvals for creating and issuing a sandbox
     posted.push(path);
     return route.fulfill({ json: { ...run, phase: phases[posted.length - 1], version: posted.length } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
   await menu.getByText("Bán hàng", { exact: true }).click();

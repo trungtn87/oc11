@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def get_db_path() -> Path:
@@ -1808,6 +1808,30 @@ def init_db() -> None:
             CREATE TRIGGER IF NOT EXISTS audit_no_replace BEFORE INSERT ON audit_log
             WHEN EXISTS(SELECT 1 FROM audit_log WHERE id = NEW.id)
             BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END
+        """)
+        connection.execute(
+            "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('pin_salt', ?)", (uuid4().hex,)
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS login_accounts (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                role TEXT NOT NULL CHECK(role IN ('MANAGER', 'CASHIER')),
+                active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                pin_hash BLOB NOT NULL UNIQUE
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS login_sessions (
+                token_hash BLOB PRIMARY KEY,
+                account_id INTEGER NOT NULL REFERENCES login_accounts(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS login_failures (
+                host TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
+            )
         """)
         # Commit the version with the final schema changes, never downgrade it.
         if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:

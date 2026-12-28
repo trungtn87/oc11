@@ -135,7 +135,9 @@ if __name__ == "__main__":
                 seed_history(args.days)
             else:
                 seed(size)
-            client = TestClient(app, base_url="http://127.0.0.1:8000", headers={"X-OC11-Local": "1"})
+            client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000),
+                                headers={"X-OC11-Local": "1"})
+            client.post("/api/auth/setup", json={"pin": "001234"}).raise_for_status()
             groups = {"manager": MANAGER, "pos": POS} if args.legacy else {"summary": SUMMARY}
             if args.days:
                 groups = {"summary": SUMMARY, "stock": ["/inventory/stock"],

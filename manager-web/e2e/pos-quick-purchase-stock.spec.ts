@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 
 const units = [
@@ -47,7 +48,7 @@ async function mockPurchase(page: Page, stockFails = false) {
         return route.fulfill({ json: [] });
     }
   });
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   return { receipts };
 }
 

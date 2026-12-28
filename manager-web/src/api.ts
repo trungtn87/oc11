@@ -116,6 +116,15 @@ export const clientHeaders = {
     ? "POS" : "MANAGER",
 };
 
+// The separate SePay test session can also expire, without ending the OC11 session.
+export async function apiFetch(url: string, init: RequestInit) {
+  const response = await fetch(url, init);
+  if (response.status === 401 && response.headers.get("WWW-Authenticate") === "OC11") {
+    window.dispatchEvent(new Event("oc11-session-ended"));
+  }
+  return response;
+}
+
 type RequestOptions = RequestInit & {
   timeoutMs?: number | null;
   responseType?: "json" | "blob";
@@ -138,7 +147,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
     for (const [name, value] of Object.entries(clientHeaders)) {
       if (!headers.has(name)) headers.set(name, value);
     }
-    const response = await fetch(url, { ...init, headers, signal: controller.signal });
+    const response = await apiFetch(url, { ...init, headers, signal: controller.signal });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
       throw new ApiError(payload, response.status);

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -28,7 +29,7 @@ async function openOrders(page: Page, initial: object) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Đơn bán hàng", { exact: true }).click();

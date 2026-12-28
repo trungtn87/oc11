@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Tag, Typography } from "antd";
-import { clientHeaders, request } from "./api";
+import { apiFetch, clientHeaders, request } from "./api";
 import "./sepayTest.css";
 
 const root = "/api/einvoice/sepay-test";
@@ -123,7 +123,7 @@ export function SePayTest({ onClose, fromOrders = false }: { onClose: () => void
 
   async function download(kind: "pdf" | "xml") {
     if (!session || !run) return;
-    const res = await fetch(path + "/files/" + kind, {
+    const res = await apiFetch(path + "/files/" + kind, {
       headers: { ...headers(session), ...clientHeaders }, cache: "no-store", signal: AbortSignal.timeout(100000),
     });
     if (!res.ok || !res.headers.get("Content-Type")?.startsWith("application/" + kind))

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openBook(page: Page, book = "Sổ quỹ") {
@@ -32,7 +33,7 @@ async function openBook(page: Page, book = "Sổ quỹ") {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
   await menu.getByText(book, { exact: true }).click();

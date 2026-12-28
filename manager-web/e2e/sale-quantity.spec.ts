@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { SaleOrderInput } from "../src/types";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
@@ -23,7 +24,7 @@ async function openSale(page: Page, edit = false) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText(edit ? "Đơn bán hàng" : "Tạo đơn bán", { exact: true }).click();

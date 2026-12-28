@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import type { StocktakeBatchInput } from "../src/types";
 
@@ -26,7 +27,7 @@ async function openStocktake(page: Page, bulk: boolean, count = 1, loseResponse 
       default: return route.fulfill({ json: [] });
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Hàng hóa & kho", { exact: true }).click();
   await menu.getByText("Tồn kho thực tế", { exact: true }).click();

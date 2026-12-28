@@ -4,10 +4,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import sync_service
+from . import auth, sync_service
 from .audit import router as audit_router
 from .audited_settings import recover_pending_settings
 from .api_access import api_request_allowed
@@ -49,6 +51,7 @@ from .version import COMMIT, VERSION
 def _upgrade_and_initialize() -> None:
     backup_before_upgrade()
     init_db()
+    auth.clear_sessions()
     server_log.info("Schema ready", extra={"event": "schema_ready", "schema_to": SCHEMA_VERSION})
 
 
@@ -80,6 +83,7 @@ app = FastAPI(
     version=VERSION,
     description=f"OC11 commit {COMMIT}",
     lifespan=lifespan,
+    dependencies=[Depends(auth.authorize)],
     openapi_url="/openapi.json" if enable_docs else None,
     docs_url="/docs" if enable_docs else None,
     redoc_url="/redoc" if enable_docs else None,
@@ -91,7 +95,9 @@ async def apply_request_policy(request: Request, call_next):
     if request.scope["path"].startswith("/api/"):
         if not api_request_allowed(request):
             return JSONResponse({"detail": "Nguồn gọi API không hợp lệ."}, status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("Cache-Control", "private, no-store")
+        return response
 
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -100,7 +106,17 @@ async def apply_request_policy(request: Request, call_next):
     return response
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI's default validation error echoes raw input, including malformed PINs.
+    if request.url.path.startswith("/api/auth/"):
+        return JSONResponse({"detail": "Kiểm tra thông tin tài khoản và mã PIN gồm đúng 6 chữ số."},
+                            status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
 install_request_logging(app)
+app.include_router(auth.router)
 app.include_router(sync_service.admin)
 app.include_router(audit_router, dependencies=[Depends(sync_service.local_only)])
 app.include_router(dashboard_router)

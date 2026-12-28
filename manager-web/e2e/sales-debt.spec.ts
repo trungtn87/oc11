@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -32,7 +33,7 @@ async function openDebtOrder(page: Page) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Đơn bán hàng", { exact: true }).click();
@@ -79,7 +80,7 @@ test("Manager can require full payment or clear the limit", async ({ page }) => 
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Thanh toán", exact: true }).press("Enter");
   const input = page.getByLabel("Mức thu thiếu tối đa mỗi đơn");

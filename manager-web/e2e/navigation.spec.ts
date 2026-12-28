@@ -1,9 +1,10 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import { pageTitles } from "../src/navigation";
 
 test("manager exposes every page once and opens one group at a time", async ({ page }) => {
   await page.context().route("**/api/**", route => route.fulfill({ json: [] }));
-  await page.goto("/");
+  await openAsManager(page, "/");
   const nav = page.getByRole("navigation", { name: "Điều hướng quản lý" });
   await expect(nav.locator("[data-page]")).toHaveCount(3);
   const keys = await nav.locator("[data-page]").evaluateAll(links => links.map(node => node.getAttribute("data-page")));
@@ -26,7 +27,7 @@ test("manager exposes every page once and opens one group at a time", async ({ p
 
 test("manager search supports Vietnamese, old ledger names, distinct reports and keyboard selection", async ({ page }) => {
   await page.context().route("**/api/**", route => route.fulfill({ json: [] }));
-  await page.goto("/");
+  await openAsManager(page, "/");
   const nav = page.locator(".main-menu");
   const search = nav.getByLabel("Tìm chức năng");
   await search.fill("TỒN kho");
@@ -56,12 +57,12 @@ test("manager search supports Vietnamese, old ledger names, distinct reports and
 
 test("POS utilities work with keyboard, pointer and a short screen", async ({ page }) => {
   await page.context().route("**/api/**", route => route.fulfill({ json: [] }));
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   const trigger = page.getByRole("button", { name: "Menu", exact: true });
   const popup = page.getByRole("group", { name: "Tiện ích POS" });
   await trigger.press("ArrowDown");
   const buttons = popup.getByRole("button");
-  await expect(buttons).toHaveCount(7);
+  await expect(buttons).toHaveCount(8);
   await expect(buttons.first()).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(buttons.last()).toBeFocused();
@@ -92,7 +93,7 @@ test("each POS shortcut closes the popup and opens its original dialog", async (
       : [];
     return route.fulfill({ json });
   });
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   const trigger = page.getByRole("button", { name: "Menu", exact: true });
   const popup = page.getByRole("group", { name: "Tiện ích POS" });
   for (const name of ["Chấm công", "Chuyển tiền đi chợ", "Nhập hàng nhanh", "Cấu hình in bếp", "Cài đặt máy in"]) {

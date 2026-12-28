@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { request } from "./api";
 
 const actions: Record<string, string> = {
+  USER_CREATE: "Tạo tài khoản", USER_CHANGE: "Đổi quyền hoặc PIN",
   ORDER_EDIT: "Sửa đơn", ORDER_VOID: "Hủy đơn", ORDER_REOPEN: "Mở lại đơn",
   ORDER_MOVE: "Chuyển bàn", DEBT_COLLECT: "Thu nợ", SALE_PAYMENT: "Thu tiền bán hàng",
   VOUCHER_CREATE: "Tạo phiếu quỹ", VOUCHER_EDIT: "Sửa phiếu quỹ", VOUCHER_VOID: "Hủy phiếu quỹ",
@@ -44,6 +45,7 @@ type EventRow = {
   id: number; at: string; action: string; channel: keyof typeof channels; actor: string | null;
   entity_type: string; entity_id: string; request_id: string;
   summary: {
+    name?: string; role?: string; active?: boolean; pin_changed?: boolean;
     ids?: number[]; kind?: string; version?: number;
     code?: string; reason?: string; count?: number; direction?: string; reference?: string;
     amount?: number; previous?: number; collected?: number; fields?: string[];
@@ -57,6 +59,11 @@ const money = (value: number | null) => value == null ? "—" : value.toLocaleSt
 function details(row: EventRow) {
   const s = row.summary;
   const parts = [];
+  if (row.entity_type === "USER") {
+    parts.push(s.role === "MANAGER" ? "Quản lý" : "Thu ngân");
+    if (s.active != null) parts.push(s.active ? "Đang dùng" : "Đã khóa");
+    if (s.pin_changed) parts.push("Đã đổi PIN");
+  }
   if (s.version != null) parts.push("Phiên bản " + s.version);
   if (s.kind && voucherKinds[s.kind]) parts.push(voucherKinds[s.kind]);
   else if (s.direction) parts.push(s.direction === "IN" ? "Thu" : "Chi");
@@ -80,6 +87,7 @@ function details(row: EventRow) {
 
 function documentName(row: EventRow) {
   if (row.entity_type === "SETTINGS") return settings[row.entity_id] ?? row.entity_id;
+  if (row.entity_type === "USER") return row.summary.name ?? "#" + row.entity_id;
   if (row.entity_type === "ACCOUNT") return "Quỹ #" + row.entity_id;
   if (row.entity_type === "ORDER" && row.summary.ids && row.summary.ids.length > 1) {
     return row.summary.ids.length + " đơn bán";

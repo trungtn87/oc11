@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("Manager reopens a locked day and must clear open tables before closing again", async ({ page }) => {
@@ -47,7 +48,7 @@ test("Manager reopens a locked day and must clear open tables before closing aga
       history: reclosed ? [latest, original] : [original],
     } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Báo cáo", { exact: true }).click();
   await menu.getByText("Chốt ngày", { exact: true }).click();

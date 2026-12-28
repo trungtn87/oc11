@@ -189,7 +189,26 @@
   box-shadow: none;
 }
 
+.app-shell .manager-logout {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0 8px;
+  color: var(--manager-link);
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.app-shell .manager-logout:hover { background: var(--manager-wash); }
+.app-shell .manager-logout .anticon { font-size: 17px; }
 .app-shell .manager-chip {
+  max-width: 170px;
+  min-width: 0;
   padding: 0 0 0 12px;
   border-inline-start: 1px solid var(--manager-border);
 }
@@ -905,6 +924,8 @@
     padding-inline: 14px;
   }
 
+  .app-shell .topbar-right { gap: 3px; }
+  .app-shell .manager-logout > span:not(.anticon),
   .app-shell .manager-chip {
     display: none;
   }

@@ -1,6 +1,6 @@
 import { lazy, useEffect, useState } from "react";
 import { Alert, Card, ConfigProvider, Layout, Tabs, Typography } from "antd";
-import { CalendarOutlined, UserOutlined } from "@ant-design/icons";
+import { CalendarOutlined, LogoutOutlined, UserOutlined } from "@ant-design/icons";
 import ManagerNavigation, { navigationTitle, sectionFor } from "./ManagerNavigation";
 import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
 import { BankLedgerPage, CashLedgerPage } from "./MoneyLedgerPage";
@@ -18,6 +18,7 @@ import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
 import ReductionSetting from "./ReductionSetting";
 import SurchargesPage from "./SurchargesPage";
 
+import { useAccess } from "./SessionGate";
 import { request } from "./api";
 import { pageTitles, type PageKey } from "./navigation";
 import { useBackupWarning } from "./useBackupWarning";
@@ -44,6 +45,7 @@ const MenuItemsPage = lazy(() => import("./MenuItemsPage"));
 const EmployeesPage = lazy(() => import("./EmployeesPage"));
 const AttendancePage = lazy(() => import("./AttendancePage"));
 const PayrollPage = lazy(() => import("./PayrollPage"));
+const AccountsPage = lazy(() => import("./AccountsPage"));
 const AndroidSettings = lazy(() => import("./AndroidSettings"));
 const BackupSettingsPage = lazy(() => import("./BackupSettingsPage"));
 
@@ -83,6 +85,7 @@ function PlaceholderPage({ title }: { title: string }) {
 }
 
 function App() {
+  const { user, local, logout } = useAccess();
   const backup = useBackupWarning();
   const [ledgerTab, setLedgerTab] = useState("cash");
   const [reportRange, setReportRange] = useState<{ start: string; end: string }>();
@@ -305,6 +308,13 @@ function App() {
               children: <RestaurantTablesSettings />
             },
             {
+              key: "accounts",
+              label: "Tài khoản & PIN",
+              destroyOnHidden: true,
+              children: local ? <AccountsPage /> : <Alert type="info" showIcon
+                message="Mở Web quản lý trên máy thu ngân để quản lý tài khoản và mã PIN." />
+            },
+            {
               key: "android",
               label: "Kết nối Android",
               children: <AndroidSettings />
@@ -388,8 +398,12 @@ function App() {
             </div>
             <div className="manager-chip">
               <span className="manager-avatar"><UserOutlined /></span>
-              <Text strong>Quản lý</Text>
+              <Text strong ellipsis title={user.name}>{user.name}</Text>
             </div>
+            <button className="manager-logout" type="button" onClick={logout} aria-label="Đăng xuất"
+              title={"Đăng xuất · " + user.name}>
+              <LogoutOutlined aria-hidden /><span>Đăng xuất</span>
+            </button>
           </div>
         </Header>
 
