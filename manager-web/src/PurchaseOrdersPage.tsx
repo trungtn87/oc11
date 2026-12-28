@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo, useState } from "react";
+﻿import { useRef, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Button,
@@ -172,6 +172,7 @@ export default function PurchaseOrdersPage({
   const [shippingText, setShippingText] = useState("0");
   // Only null follows the goods total. Clearing a manual entry must stay blank.
   const [paidText, setPaidText] = useState<string | null>(null);
+  const [debtPaidText, setDebtPaidText] = useState<string | null>(null);
   const [form] = Form.useForm<ReceiptForm>();
   const [quickSupplierForm] = Form.useForm<QuickSupplierForm>();
   const [quickItemForm] = Form.useForm<QuickItemForm>();
@@ -289,7 +290,9 @@ export default function PurchaseOrdersPage({
   const goodsTotal = amounts.reduce<number | null>((sum, line) => addDong(sum, line.total), 0);
   const shippingFee = parseDong(shippingText);
   const totalAmount = addDong(goodsTotal, shippingFee);
-  const goodsPaidAmount = paidText === null ? goodsTotal : parseDong(paidText);
+  const activePaidText = paymentStatus === "PAID" ? paidText : debtPaidText;
+  const setActivePaidText = paymentStatus === "PAID" ? setPaidText : setDebtPaidText;
+  const goodsPaidAmount = activePaidText === null ? goodsTotal : parseDong(activePaidText);
   const invalidPaid = goodsPaidAmount === null || (goodsPaidAmount === 0 && (goodsTotal ?? 0) > 0);
   const actualPaid = goodsTotal === null || invalidPaid ? null : addDong(goodsPaidAmount, shippingFee);
   const roundingDifference = goodsTotal !== null && goodsPaidAmount !== null && !invalidPaid
@@ -354,6 +357,7 @@ export default function PurchaseOrdersPage({
     setReplacingReceiptId(null);
     setShippingText("0");
     setPaidText(null);
+    setDebtPaidText(null);
     form.resetFields();
 
     const firstCashAccount =
@@ -409,9 +413,12 @@ export default function PurchaseOrdersPage({
     setPaidText(
       mode === "edit" && receipt.payment_status === "PAID"
         ? String(receipt.goods_paid_amount ?? (receipt.actual_paid_amount ?? receipt.total_amount) - receipt.shipping_fee)
-        : mode === "edit" && receipt.payment_status === "DEBT" && receipt.goods_rounding_amount
-          ? String(receipt.payable_goods_amount ?? receipt.goods_total + receipt.goods_rounding_amount)
-          : null
+        : null
+    );
+    setDebtPaidText(
+      mode === "edit" && receipt.payment_status === "DEBT" && receipt.goods_rounding_amount
+        ? String(receipt.payable_goods_amount ?? receipt.goods_total + receipt.goods_rounding_amount)
+        : null
     );
     form.resetFields();
     form.setFieldsValue({
@@ -1438,9 +1445,9 @@ export default function PurchaseOrdersPage({
                   <span>Tiền thực trả cho hàng</span>
                   <DongInput
                     aria-label="Tiền thực trả cho hàng"
-                    value={paidText ?? goodsTotal?.toString() ?? ""}
-                    status={paidText !== null && invalidPaid ? "error" : undefined}
-                    onChange={setPaidText}
+                    value={activePaidText ?? goodsTotal?.toString() ?? ""}
+                    status={activePaidText !== null && invalidPaid ? "error" : undefined}
+                    onChange={setActivePaidText}
                   />
                 </div>
                 <div className="purchase-rounding-difference">
