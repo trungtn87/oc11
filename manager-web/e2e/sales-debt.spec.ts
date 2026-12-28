@@ -69,13 +69,13 @@ test("Thu nợ defaults to the remainder and preserves receipt history", async (
   await expect(amount).toHaveValue("150.000");
 });
 
-test("Manager can require full payment or clear the limit", async ({ page }) => {
+async function openPaymentSettings(page: Page, initial: number | null = null) {
   const limits: (number | null)[] = [];
   await page.route("**/api/**", (route) => {
     const req = route.request();
     if (new URL(req.url()).pathname === "/api/settings/payments") {
       if (req.method() === "PUT") limits.push(req.postDataJSON().max_received_shortfall);
-      return route.fulfill({ json: { max_received_shortfall: limits.at(-1) ?? null } });
+      return route.fulfill({ json: { max_received_shortfall: limits.length ? limits.at(-1) : initial } });
     }
     return route.fulfill({ json: [] });
   });
@@ -84,6 +84,12 @@ test("Manager can require full payment or clear the limit", async ({ page }) => 
   await page.getByRole("tab", { name: "Thanh toán", exact: true }).press("Enter");
   const input = page.getByLabel("Mức thu thiếu tối đa mỗi đơn");
   const save = page.getByRole("button", { name: "Lưu giới hạn" });
+  await expect(input).toBeEnabled();
+  return { input, save, limits };
+}
+
+test("Manager can require full payment or clear the limit", async ({ page }) => {
+  const { input, save, limits } = await openPaymentSettings(page);
   await expect(input).toHaveValue("");
   for (const value of ["5000", "0", ""]) {
     await input.fill(value);
@@ -91,6 +97,53 @@ test("Manager can require full payment or clear the limit", async ({ page }) => 
     await expect(save).toBeDisabled();
   }
   expect(limits).toEqual([5000, 0, null]);
+});
+
+test("invalid shortfall text cannot relax the payment limit or save the previous draft", async ({ page }) => {
+  const { input, save, limits } = await openPaymentSettings(page, 0);
+  await expect(input).toHaveValue("0");
+  await input.fill("5000");
+  await expect(save).toBeEnabled();
+  for (const text of ["1.000,00", "-5000", "1.23", "1e3", "5k", "đ", " ", "9007199254740993"]) {
+    await input.fill(text);
+    await input.blur();
+    await expect(input).toHaveValue(text);
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(input).toHaveAccessibleDescription(/số đồng nguyên/);
+    await expect(save).toBeDisabled();
+    await input.press("Enter");
+    await expect(save).toBeDisabled();
+  }
+  expect(limits).toEqual([]);
+  await input.fill("1 000 đ");
+  await input.blur();
+  await expect(input).toHaveValue("1.000");
+  await expect(input).toHaveAttribute("aria-invalid", "false");
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(limits).toEqual([1000]);
+});
+
+test("equivalent VND amounts keep the saved limit and only clearing the input removes it", async ({ page }) => {
+  const { input, save, limits } = await openPaymentSettings(page, 1000);
+  await expect(input).toHaveValue("1.000");
+  for (const text of ["1000", "1 000 đ", "1.000"]) {
+    await input.fill(text);
+    await input.blur();
+    await expect(save).toBeDisabled();
+  }
+  await input.clear();
+  await input.pressSequentially("2.500");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await input.fill(" ");
+  await input.blur();
+  await expect(save).toBeDisabled();
+  await input.clear();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(input).toHaveValue("");
+  expect(limits).toEqual([2500, null]);
 });
 
 test("clearing the amount never settles debt, even after changing accounts or blurring", async ({ page }) => {
