@@ -21,6 +21,12 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
+### Mất kết nối khi tạo đơn bán trên Web quản lý
+
+Nếu chưa rõ kết quả, hãy giữ nguyên giỏ hàng và bấm lại đúng nút vừa chọn trong cùng màn hình **Bán hàng**. Nếu máy chủ đã ghi đơn, Web trả lại mã đơn cũ. Kho chỉ trừ một lần. **Ghi nợ** ghi công nợ của khách, **Thanh toán** ghi tiền vào quỹ, còn **Lưu chờ thanh toán** giữ đơn mở.
+
+Nếu nội dung đã thay đổi, chọn **Xem đơn** và đối chiếu mã đơn được báo. Sau khi rời màn hình hoặc tải lại trang, hãy kiểm tra **Đơn bán hàng** trước khi lập lại. Khi máy chủ từ chối thanh toán do quỹ hoặc số tiền không hợp lệ, giỏ hàng vẫn còn để sửa và không phát sinh đơn chờ.
+
 ### Khi nhiều người cùng sửa phiếu nhập
 
 Nếu phiếu nhập đã thay đổi từ lúc bạn mở biểu mẫu, Web quản lý sẽ chặn lưu để giữ nguyên số liệu mới. Bạn có thể sao chép ghi chú trong bản sửa chưa lưu rồi chọn **Xem phiếu mới nhất**. Kiểm tra số lượng, phí vận chuyển và quỹ thanh toán. Nếu vẫn cần sửa, chọn **Sửa** trên phiếu mới và nhập lại phần cần thay đổi.

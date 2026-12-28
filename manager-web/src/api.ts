@@ -80,9 +80,11 @@ type ApiErrorPayload = {
 
 export class ApiError extends Error {
   readonly detail;
+  readonly status?: number;
 
-  constructor(payload: ApiErrorPayload | null) {
+  constructor(payload: ApiErrorPayload | null, status?: number) {
     super(errorMessage(payload));
+    this.status = status;
     const detail = payload?.detail;
     this.detail = detail && typeof detail === "object" && !Array.isArray(detail) ? detail : undefined;
   }
@@ -139,7 +141,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
     const response = await fetch(url, { ...init, headers, signal: controller.signal });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new ApiError(payload);
+      throw new ApiError(payload, response.status);
     }
     onHeaders?.(response.headers);
     return (await (responseType === "blob" ? response.blob() : response.json())) as T;
@@ -794,6 +796,20 @@ export function getSaleOrder(id: number): Promise<SaleOrder> {
 
 export function createSaleOrder(payload: SaleOrderInput): Promise<SaleOrder> {
   return request<SaleOrder>("/api/sales/orders", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export function checkoutSale(payload: Pick<SaleOrderInput, "items" | "surcharges" | "customer_id"> & {
+  client_sync_id: string;
+  order_time: string;
+  expected_total_amount: number;
+  settlement: "OPEN" | "DEBT" | FundAccountType;
+  fund_account_id: number | null;
+  actual_received_amount: number | null;
+}): Promise<SaleOrder> {
+  return request<SaleOrder>("/api/sales/checkout", {
     method: "POST",
     body: JSON.stringify(payload)
   });
