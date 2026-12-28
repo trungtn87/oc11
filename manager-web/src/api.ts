@@ -73,9 +73,20 @@ type ApiErrorPayload = {
   detail?: string | Array<{ loc?: (string | number)[]; msg?: string }> | {
     code?: string;
     message?: string;
+    current_balance?: number;
     items?: Array<{ item_name?: string }>;
   };
 };
+
+export class ApiError extends Error {
+  readonly detail;
+
+  constructor(payload: ApiErrorPayload | null) {
+    super(errorMessage(payload));
+    const detail = payload?.detail;
+    this.detail = detail && typeof detail === "object" && !Array.isArray(detail) ? detail : undefined;
+  }
+}
 
 function errorMessage(payload: ApiErrorPayload | null): string {
   const fallback = "Có lỗi xảy ra.";
@@ -128,7 +139,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
     const response = await fetch(url, { ...init, headers, signal: controller.signal });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new Error(errorMessage(payload));
+      throw new ApiError(payload);
     }
     onHeaders?.(response.headers);
     return (await (responseType === "blob" ? response.blob() : response.json())) as T;

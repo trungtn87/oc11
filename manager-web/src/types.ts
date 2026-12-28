@@ -196,6 +196,7 @@ export type FundTransactionCreateInput = {
   category_id?: number;
   amount?: number;
   actual_balance?: number;
+  expected_balance?: number;
   related_fund_account_id?: number;
   description?: string | null;
   note?: string | null;

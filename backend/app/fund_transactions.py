@@ -109,6 +109,7 @@ class FundTransactionCreateInput(VoucherInput):
     category_id: int | None = None
     amount: int | None = Field(default=None, ge=1, le=2**63 - 1)
     actual_balance: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    expected_balance: int | None = Field(default=None, strict=True, ge=0, le=2**63 - 1)
     related_fund_account_id: int | None = None
     description: str | None = Field(default=None, max_length=500)
     note: str | None = Field(default=None, max_length=1000)
@@ -403,6 +404,9 @@ def purchase_debt_parts(
 
 def voucher_hash(payload: FundTransactionCreateInput) -> str:
     data = payload.model_dump(mode="json", exclude={"client_sync_id"})
+    # Keep hashes of requests already recorded before the balance check was added.
+    if payload.expected_balance is None:
+        del data["expected_balance"]
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -536,7 +540,16 @@ def create_fund_transaction(
                     detail="Nhập số tiền thực tế kiểm kê.",
                 )
 
-            difference = payload.actual_balance - int(account["current_balance"])
+            # The manager approved a difference against the displayed balance.
+            # Never recalculate it against a later receipt or payment.
+            current = int(account["current_balance"])
+            if payload.expected_balance is not None and payload.expected_balance != current:
+                raise HTTPException(409, {
+                    "code": "FUND_BALANCE_CHANGED",
+                    "current_balance": current,
+                    "message": "Số dư đã thay đổi. Chưa ghi phiếu cân đối. Hãy kiểm đếm và nhập lại số tiền thực tế.",
+                })
+            difference = payload.actual_balance - current
             if difference == 0:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
