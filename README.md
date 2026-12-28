@@ -33,6 +33,10 @@ Nếu phiếu nhập đã thay đổi từ lúc bạn mở biểu mẫu, Web qu�
 
 Khi chọn **Hủy và nhập lại**, hãy kiểm tra số tiền thực chi sẽ hoàn vào quỹ. Nếu phiếu đã thay đổi, hệ thống dừng hủy và mở chi tiết mới nhất để bạn kiểm tra. Kho và quỹ chỉ thay đổi sau khi bạn xác nhận hủy đúng phiên bản phiếu.
 
+### Nhập số tiền trên phiếu thu chi
+
+Trong **Sổ tiền mặt - Sổ tiền gửi** và **Sổ thu chi**, nhập số đồng nguyên lớn hơn 0 khi lập hoặc sửa phiếu, chuyển quỹ hay ghi số dư đầu kỳ. Để ghi 50.000 đ, có thể nhập `50000`, `50.000` hoặc `50 000 đ`. Nếu xóa số tiền hoặc dán `50.000,00`, hãy nhập lại trước khi lưu. Khi trả nợ phiếu nhập, tổng thanh toán được lấy từ chứng từ và chỉ cho xem.
+
 ### Cân đối kiểm kê quỹ
 
 Trong **Thu chi → Sổ tiền mặt - Sổ tiền gửi**, chọn **Phiếu chi** nếu thiếu tiền hoặc **Phiếu thu** nếu thừa tiền, rồi chọn **Cân đối kiểm kê**. Nhập số tiền thực tế và kiểm tra chênh lệch trước khi lưu. Nếu quỹ có số dư mới trong lúc đếm, Web quản lý dừng ghi phiếu, cập nhật số dư và xóa số đếm cũ. Hãy kiểm đếm lại, nhập số thực tế mới và xác nhận chênh lệch. Nếu quỹ thực sự hết tiền, nhập `0`.

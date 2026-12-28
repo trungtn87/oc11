@@ -103,3 +103,28 @@ test("a bank count uses the selected account's zero balance and drops the cash c
     fund_account_id: 3, account_type: "BANK", direction: "IN", expected_balance: 0, actual_balance: 100000
   });
 });
+
+test("an invalid count cannot create a difference or replace a previous count", async ({ page }) => {
+  const { attempts, dialog, count, diff, save, select } = await openCount(page, "chi");
+  await count.fill("900000");
+  await expect(diff).toHaveValue("-100.000 đ");
+  for (const text of ["-900000", "900.000,00", "0,00", "9e5", "900k"]) {
+    await count.fill(text);
+    await count.blur();
+    await expect(diff).toHaveValue("");
+    await expect(count).toHaveValue(text);
+    await expect(save).toBeDisabled();
+    await expect(dialog.getByText(/Nhập số đồng nguyên/)).toBeVisible();
+  }
+  expect(attempts).toHaveLength(0);
+  await select("Quỹ / tài khoản", "Tiền đi chợ");
+  await expect(count).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await count.fill("450.000 ₫");
+  await expect(diff).toHaveValue("-50.000 đ");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(attempts).toEqual([expect.objectContaining({
+    fund_account_id: 2, actual_balance: 450000, expected_balance: 500000
+  })]);
+});

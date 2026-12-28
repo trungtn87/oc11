@@ -81,7 +81,15 @@ test("editing a retry keeps the request ID and shows the original voucher on con
   await dialog.getByRole("spinbutton").fill("300000");
   await save.click();
   await expect(dialog).toContainText("Nếu mất kết nối");
-  await dialog.getByRole("spinbutton").fill("400000");
+  const amount = dialog.getByRole("spinbutton");
+  await amount.clear();
+  await amount.blur();
+  await expect(amount).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await amount.fill("400.000,00");
+  await expect(save).toBeDisabled();
+  expect(attempts).toHaveLength(1);
+  await amount.fill("400000");
   await save.click();
   await expect(dialog).toContainText("Đã ghi phiếu PC-01 với nội dung khác");
   expect(attempts[0].client_sync_id).toBeTruthy();

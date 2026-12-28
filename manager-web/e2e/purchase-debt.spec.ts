@@ -47,6 +47,11 @@ test("single receipt payment verifies the supplier and prefilled funds", async (
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Tiếp tục" }).click();
   await expect(dialog).toContainText("Trả nợ phiếu nhập");
+  const total = dialog.getByRole("spinbutton");
+  await expect(total).toHaveValue("230.000");
+  await expect(total).not.toBeEditable();
+  await total.press("ArrowUp");
+  await expect(total).toHaveValue("230.000");
   await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
   await expect(page.getByText("Đã tạo phiếu chi PC-001.")).toBeVisible();
   expect(posts).toEqual([expect.objectContaining({
