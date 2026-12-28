@@ -16,6 +16,8 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { DongInput, parseDong } from "./DongInput";
+import { addDong, purchaseLineTotal, purchaseQuantity } from "./purchaseAmounts";
 import { purchaseSyncId } from "./purchaseSyncId";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
@@ -63,8 +65,8 @@ type ReceiptLineDraft = {
   key: string;
   item_id?: number;
   unit_id?: number;
-  quantity?: number;
-  unit_price?: number;
+  quantity?: number | string;
+  priceText?: string;
   note?: string;
 };
 
@@ -72,8 +74,6 @@ type ReceiptForm = {
   supplier_id: number;
   receipt_time: string;
   description?: string;
-  shipping_fee?: number;
-  goods_paid_amount?: number;
   payment_status: PurchasePaymentStatus;
   account_type?: FundAccountType;
   fund_account_id?: number;
@@ -98,6 +98,10 @@ type QuickConversionForm = {
 
 function money(value: number) {
   return new Intl.NumberFormat("vi-VN").format(value);
+}
+
+function showDong(value: number | null) {
+  return value === null ? "—" : `${money(value)} đ`;
 }
 
 function toLocalDateTimeInput(date: Date) {
@@ -165,13 +169,14 @@ export default function PurchaseOrdersPage({
     selected: PurchaseReceipt[];
   } | null>(null);
   const [viewLoading, setViewLoading] = useState(false);
-  const [goodsPaidTouched, setGoodsPaidTouched] = useState(false);
+  const [shippingText, setShippingText] = useState("0");
+  // Only null follows the goods total. Clearing a manual entry must stay blank.
+  const [paidText, setPaidText] = useState<string | null>(null);
   const [form] = Form.useForm<ReceiptForm>();
   const [quickSupplierForm] = Form.useForm<QuickSupplierForm>();
   const [quickItemForm] = Form.useForm<QuickItemForm>();
   const [quickConversionForm] = Form.useForm<QuickConversionForm>();
   const paymentStatus = Form.useWatch("payment_status", form);
-  const goodsPaidAmount = Form.useWatch("goods_paid_amount", form);
   const accountType = Form.useWatch("account_type", form);
   const shippingAccountType = Form.useWatch("shipping_account_type", form);
   const paidEdit = editingReceipt?.payment_status === "PAID";
@@ -276,27 +281,37 @@ export default function PurchaseOrdersPage({
     };
   }, [initialReceiptId]);
 
-  const goodsTotal = useMemo(
-    () =>
-      lines.reduce(
-        (sum, line) => sum + Math.round((line.quantity ?? 0) * (line.unit_price ?? 0)),
-        0
-      ),
-    [lines]
-  );
-  const shippingFee = Form.useWatch("shipping_fee", form) ?? 0;
-  const totalAmount = goodsTotal + shippingFee;
-  const roundingDifference =
-    paymentStatus === "PAID"
-      ? (goodsPaidAmount ?? goodsTotal) - goodsTotal
-      : 0;
+  const amounts = useMemo(() => lines.map(line => {
+    const price = parseDong(line.priceText);
+    const quantity = purchaseQuantity(line.quantity);
+    return { price, quantity, total: purchaseLineTotal(quantity, price) };
+  }), [lines]);
+  const goodsTotal = amounts.reduce<number | null>((sum, line) => addDong(sum, line.total), 0);
+  const shippingFee = parseDong(shippingText);
+  const totalAmount = addDong(goodsTotal, shippingFee);
+  const goodsPaidAmount = paidText === null ? goodsTotal : parseDong(paidText);
+  const invalidPaid = goodsPaidAmount === null || (goodsPaidAmount === 0 && (goodsTotal ?? 0) > 0);
+  const actualPaid = goodsTotal === null || invalidPaid ? null : addDong(goodsPaidAmount, shippingFee);
+  const roundingDifference = goodsTotal !== null && goodsPaidAmount !== null && !invalidPaid
+    ? goodsPaidAmount - goodsTotal : null;
 
-  useEffect(() => {
-    if (!modalOpen || paymentStatus !== "PAID" || goodsPaidTouched) {
-      return;
+  const getAmountError = () => {
+    const index = amounts.findIndex(line => line.total === null);
+    if (index !== -1) {
+      if (amounts[index].price === null) return `Nhập đơn giá dòng ${index + 1}, ví dụ 50.000 đ.`;
+      if (amounts[index].quantity === null) return `Nhập số lượng dòng ${index + 1}, ví dụ 1,5.`;
+      return `Thành tiền dòng ${index + 1} quá lớn.`;
     }
-    form.setFieldValue("goods_paid_amount", Math.round(goodsTotal));
-  }, [modalOpen, paymentStatus, goodsTotal, goodsPaidTouched, form]);
+    if (shippingFee === null) return "Nhập phí vận chuyển bằng số đồng nguyên, ví dụ 0 hoặc 30.000.";
+    if (totalAmount === null) return "Tổng tiền phiếu nhập quá lớn.";
+    if (paymentStatus === "PAID") {
+      if (goodsPaidAmount === null) return "Nhập tiền thực trả bằng số đồng nguyên.";
+      if (invalidPaid) return "Tiền thực trả cho hàng phải lớn hơn 0.";
+      if (actualPaid === null) return "Tổng thực chi quá lớn.";
+    }
+    return "";
+  };
+  const amountError = getAmountError();
 
   const updateLine = (key: string, patch: Partial<ReceiptLineDraft>) => {
     setLines((current) =>
@@ -307,19 +322,19 @@ export default function PurchaseOrdersPage({
   const suggestedPurchasePrice = (
     item: InventoryItem,
     unitId: number
-  ): number | undefined => {
+  ): string | undefined => {
     const stock = stockDefaults.find((row) => row.item_id === item.id);
     if (!stock || stock.last_purchase_unit_price === null) return undefined;
     // Prefer the actual last-price amount when the purchase unit matches.
     if (stock.last_purchase_unit_id === unitId) {
-      return stock.last_purchase_unit_price;
+      return String(stock.last_purchase_unit_price);
     }
     // The snapshot's unit price is normalized by its historical conversion
     // factor. Recalculate in the unit currently selected in this receipt.
     const conversion = item.conversions.find((row) => row.unit_id === unitId && row.is_active);
     if (!conversion || stock.last_purchase_price_per_smallest_unit === null) return undefined;
     const value = stock.last_purchase_price_per_smallest_unit * conversion.quantity_in_smallest_unit;
-    return Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+    return Number.isFinite(value) && value >= 0 ? String(Math.round(value)) : undefined;
   };
 
   const chooseItem = (key: string, itemId: number) => {
@@ -331,7 +346,7 @@ export default function PurchaseOrdersPage({
     updateLine(key, {
       item_id: itemId,
       unit_id: unitId,
-      unit_price: suggestedPurchasePrice(item, unitId)
+      priceText: suggestedPurchasePrice(item, unitId)
     });
   };
 
@@ -339,7 +354,8 @@ export default function PurchaseOrdersPage({
     createSyncId.current = purchaseSyncId();
     setEditingReceipt(null);
     setReplacingReceiptId(null);
-    setGoodsPaidTouched(false);
+    setShippingText("0");
+    setPaidText(null);
     form.resetFields();
 
     const firstCashAccount =
@@ -355,8 +371,6 @@ export default function PurchaseOrdersPage({
 
     form.setFieldsValue({
       receipt_time: toLocalDateTimeInput(new Date()),
-      shipping_fee: 0,
-      goods_paid_amount: 0,
       payment_status: "PAID",
       account_type: "CASH",
       fund_account_id: firstCashAccount?.id,
@@ -372,7 +386,6 @@ export default function PurchaseOrdersPage({
     setEditConflict("");
     setEditingReceipt(null);
     setReplacingReceiptId(null);
-    setGoodsPaidTouched(false);
     setLines([newLine()]);
     form.resetFields();
   };
@@ -383,7 +396,7 @@ export default function PurchaseOrdersPage({
       item_id: item.item_id,
       unit_id: item.unit_id,
       quantity: item.quantity,
-      unit_price: item.unit_price,
+      priceText: String(item.unit_price),
       note: item.note ?? undefined
     }));
 
@@ -394,20 +407,15 @@ export default function PurchaseOrdersPage({
     createSyncId.current = mode === "replace" ? purchaseSyncId() : null;
     setEditingReceipt(mode === "edit" ? receipt : null);
     setReplacingReceiptId(mode === "replace" ? receipt.id : null);
-    setGoodsPaidTouched(mode === "edit");
+    setShippingText(String(receipt.shipping_fee));
+    setPaidText(mode === "edit" && receipt.payment_status === "PAID"
+      ? String(receipt.goods_paid_amount ?? (receipt.actual_paid_amount ?? receipt.total_amount) - receipt.shipping_fee)
+      : null);
     form.resetFields();
     form.setFieldsValue({
       supplier_id: receipt.supplier_id,
       receipt_time: receipt.receipt_time.slice(0, 16),
       description: receipt.description ?? undefined,
-      shipping_fee: receipt.shipping_fee,
-      goods_paid_amount:
-        receipt.payment_status === "PAID"
-          ? (
-              receipt.goods_paid_amount ??
-              (receipt.actual_paid_amount ?? receipt.total_amount) - receipt.shipping_fee
-            )
-          : undefined,
       payment_status: receipt.payment_status,
       account_type:
         receipt.payment_status === "PAID"
@@ -541,32 +549,28 @@ export default function PurchaseOrdersPage({
   };
 
   const saveReceipt = async () => {
-    if (saving || editConflict) return;
+    if (saving || editConflict || amountError || shippingFee === null) return;
     try {
       const values = await form.validateFields();
-      const invalid = lines.find(
-        (line) =>
-          !line.item_id ||
-          !line.unit_id ||
-          !line.quantity ||
-          line.quantity <= 0 ||
-          line.unit_price === undefined ||
-          line.unit_price < 0
-      );
-      if (invalid) {
-        messageApi.error("Điền đủ hàng hóa, đơn vị, số lượng và đơn giá.");
-        return;
+      const items: PurchaseReceiptInput["items"] = [];
+      for (const [index, line] of lines.entries()) {
+        const { price, quantity } = amounts[index];
+        if (!line.item_id || !line.unit_id || quantity === null || price === null) {
+          messageApi.error("Điền đủ hàng hóa, đơn vị, số lượng và đơn giá.");
+          return;
+        }
+        items.push({
+          item_id: line.item_id, unit_id: line.unit_id, quantity,
+          unit_price: price, note: line.note?.trim() || null
+        });
       }
 
       const payload: PurchaseReceiptInput = {
         supplier_id: values.supplier_id,
         receipt_time: values.receipt_time,
         description: values.description?.trim() || null,
-        shipping_fee: values.shipping_fee ?? 0,
-        goods_paid_amount:
-          values.payment_status === "PAID"
-            ? Math.round(values.goods_paid_amount ?? goodsTotal)
-            : null,
+        shipping_fee: shippingFee,
+        goods_paid_amount: values.payment_status === "PAID" ? goodsPaidAmount : null,
         payment_status: values.payment_status,
         payment:
           values.payment_status === "PAID"
@@ -576,20 +580,14 @@ export default function PurchaseOrdersPage({
               }
             : null,
         shipping_payment:
-          values.payment_status === "PAID" && (values.shipping_fee ?? 0) > 0
+          values.payment_status === "PAID" && shippingFee > 0
             ? {
                 account_type: values.shipping_account_type as FundAccountType,
                 fund_account_id: values.shipping_fund_account_id as number
               }
             : null,
         replaces_receipt_id: replacingReceiptId,
-        items: lines.map((line) => ({
-          item_id: line.item_id as number,
-          unit_id: line.unit_id as number,
-          quantity: line.quantity as number,
-          unit_price: line.unit_price as number,
-          note: line.note?.trim() || null
-        }))
+        items
       };
 
       setSaving(true);
@@ -666,7 +664,7 @@ export default function PurchaseOrdersPage({
       updateLine(quickItemLineKey, {
         item_id: created.id,
         unit_id: created.default_unit_id,
-        unit_price: undefined
+        priceText: undefined
       });
       setQuickItemOpen(false);
       setQuickItemLineKey(null);
@@ -755,7 +753,7 @@ export default function PurchaseOrdersPage({
         : Math.round(currentStock.last_purchase_price_per_smallest_unit * values.quantity_in_smallest_unit);
       updateLine(conversionLineKey, {
         unit_id: values.unit_id,
-        unit_price: newPrice
+        priceText: newPrice?.toString()
       });
       setQuickConversionOpen(false);
       setConversionItem(null);
@@ -1072,6 +1070,7 @@ export default function PurchaseOrdersPage({
         }
         okText={editConflict ? "Xem phiếu mới nhất" : editingReceipt ? "Lưu thay đổi" : "Lưu"}
         cancelText="Đóng"
+        okButtonProps={{ disabled: !editConflict && Boolean(amountError) }}
         confirmLoading={saving}
         onCancel={() => { if (!saving) closeCreate(); }}
         onOk={() => void (editConflict ? reviewLatest() : saveReceipt())}
@@ -1090,9 +1089,9 @@ export default function PurchaseOrdersPage({
         ) : (
           <div className="purchase-dialog-footer">
             <strong className="purchase-footer-total">
-              {paymentStatus === "PAID"
-                ? `Tổng thực chi ${money((goodsPaidAmount ?? goodsTotal) + shippingFee)} đ`
-                : `Tổng phiếu ${money(totalAmount)} đ`}
+              {amountError ? <Text type="danger" role="alert">{amountError}</Text>
+                : paymentStatus === "PAID" ? `Tổng thực chi ${showDong(actualPaid)}`
+                : `Tổng phiếu ${showDong(totalAmount)}`}
             </strong>
             <div>{buttons}</div>
           </div>
@@ -1214,7 +1213,7 @@ export default function PurchaseOrdersPage({
             </div>
 
             <div className="purchase-lines">
-              {lines.map((line) => {
+              {lines.map((line, index) => {
                 const item = items.find((candidate) => candidate.id === line.item_id);
                 const inactiveItem = !item?.is_active && editingReceipt?.items.find((row) => row.item_id === line.item_id);
                 const conversions = item?.conversions.filter((row) => row.is_active) ?? [];
@@ -1250,7 +1249,7 @@ export default function PurchaseOrdersPage({
                         disabled={paidEdit || !line.item_id}
                         onChange={(value) => updateLine(line.key, {
                           unit_id: value,
-                          unit_price: item ? suggestedPurchasePrice(item, value) : undefined
+                          priceText: item ? suggestedPurchasePrice(item, value) : undefined
                         })}
                         options={conversions.map((conversion) => ({
                           value: conversion.unit_id,
@@ -1267,27 +1266,40 @@ export default function PurchaseOrdersPage({
                       </Button>
                     </Space.Compact>
 
-                    <InputNumber<number>
-                      min={0.001}
-                      value={line.quantity}
-                      disabled={paidEdit}
-                      onChange={(value) => updateLine(line.key, { quantity: value ?? undefined })}
-                      style={{ width: "100%" }}
-                    />
-                    <InputNumber<number>
-                      min={0}
-                      precision={0}
-                      value={line.unit_price}
-                      disabled={paidEdit}
-                      onChange={(value) => updateLine(line.key, { unit_price: value ?? undefined })}
-                      style={{ width: "100%" }}
-                      formatter={(value) =>
-                        value === undefined || value === null ? "" : money(Number(value))
-                      }
-                      parser={(value) => Number((value ?? "").replace(/[^0-9]/g, ""))}
-                    />
+                    <label className="purchase-number">
+                      <span className="purchase-compact-label">Số lượng</span>
+                      <InputNumber<number | "">
+                        min={0.001}
+                        inputMode="decimal"
+                        aria-label={`Số lượng dòng ${index + 1}`}
+                        placeholder="Số lượng"
+                        disabled={paidEdit}
+                        value={amounts[index].quantity}
+                        status={line.quantity !== undefined && amounts[index].quantity === null ? "error" : undefined}
+                        keyboard={amounts[index].quantity !== null}
+                        controls={amounts[index].quantity !== null}
+                        parser={(text) => purchaseQuantity(text) ?? ""}
+                        formatter={(_, info) => info.userTyping ? info.input : String(line.quantity ?? "")}
+                        onInput={(quantity) => updateLine(line.key, { quantity })}
+                        onStep={(value) => updateLine(line.key, { quantity: String(value) })}
+                        style={{ width: "100%" }}
+                      />
+                    </label>
+                    <label className="purchase-number">
+                      <span className="purchase-compact-label">Đơn giá (đ)</span>
+                      <DongInput
+                        key={`${line.item_id}-${line.unit_id}`}
+                        aria-label={`Đơn giá dòng ${index + 1}`}
+                        value={line.priceText}
+                        disabled={paidEdit}
+                        status={line.priceText !== undefined && amounts[index].price === null ? "error" : undefined}
+                        onChange={(priceText) => updateLine(line.key, { priceText })}
+                        style={{ width: "100%" }}
+                      />
+                    </label>
                     <div className="purchase-line-total">
-                      {money(Math.round((line.quantity ?? 0) * (line.unit_price ?? 0)))}
+                      <span className="purchase-compact-label">Thành tiền </span>
+                      {showDong(amounts[index].total)}
                     </div>
                     <Input
                       value={line.note}
@@ -1316,26 +1328,26 @@ export default function PurchaseOrdersPage({
             >
               + Thêm dòng
             </Button>
-            {paidEdit && (
+            <div>
               <Text type="secondary">
-                Phiếu đã thanh toán: có thể sửa thông tin chung, phí vận chuyển và từng quỹ/tài khoản của tiền hàng / vận chuyển. Muốn đổi hàng hóa, số lượng hoặc đơn giá hãy dùng Hủy.
+                {paidEdit
+                  ? "Phiếu đã thanh toán cho phép sửa thông tin chung, phí vận chuyển và quỹ thanh toán. Muốn đổi hàng hóa, số lượng hoặc đơn giá, hãy dùng Hủy."
+                  : "Số lượng dùng dấu phẩy hoặc dấu chấm thập phân, ví dụ 1,5 kg. Nhập liền hàng nghìn, ví dụ 1500."}
               </Text>
-            )}
+            </div>
 
             <div className="purchase-summary">
               <div className="purchase-shipping">
-                <Form.Item label="Phí vận chuyển" name="shipping_fee">
-                  <InputNumber<number>
-                    min={0}
-                    precision={0}
+                <Form.Item label="Phí vận chuyển">
+                  <DongInput
+                    aria-label="Phí vận chuyển"
+                    value={shippingText}
+                    status={shippingFee === null ? "error" : undefined}
+                    onChange={setShippingText}
                     style={{ width: "100%" }}
-                    formatter={(value) =>
-                      value === undefined || value === null ? "" : money(Number(value))
-                    }
-                    parser={(value) => Number((value ?? "").replace(/[^0-9]/g, ""))}
                   />
                 </Form.Item>
-                {paymentStatus === "PAID" && shippingFee > 0 && (
+                {paymentStatus === "PAID" && shippingFee !== null && shippingFee > 0 && (
                   <div className="purchase-payment-grid">
                     <Form.Item
                       label="Loại tiền phí vận chuyển"
@@ -1391,50 +1403,32 @@ export default function PurchaseOrdersPage({
                 </Text>
               </div>
               <div className="purchase-totals">
-                <div><span>Tiền hàng</span><strong>{money(goodsTotal)} đ</strong></div>
-                <div><span>Phí vận chuyển</span><strong>{money(shippingFee)} đ</strong></div>
+                <div><span>Tiền hàng</span><strong>{showDong(goodsTotal)}</strong></div>
+                <div><span>Phí vận chuyển</span><strong>{showDong(shippingFee)}</strong></div>
                 <div className="purchase-grand-total">
-                  <span>Tổng thanh toán</span><strong>{money(totalAmount)} đ</strong>
+                  <span>Tổng thanh toán</span><strong>{showDong(totalAmount)}</strong>
                 </div>
                 {paymentStatus === "PAID" && (
                   <>
                     <div className="purchase-actual-paid">
                       <span>Tiền thực trả cho hàng</span>
-                      <Form.Item
-                        name="goods_paid_amount"
-                        noStyle
-                        rules={[
-                          {
-                            required: true,
-                            message: "Nhập tiền thực trả cho hàng."
-                          }
-                        ]}
-                      >
-                        <InputNumber<number>
-                          min={0}
-                          precision={0}
-                          onChange={() => setGoodsPaidTouched(true)}
-                          formatter={(value) =>
-                            value === undefined || value === null
-                              ? ""
-                              : money(Number(value))
-                          }
-                          parser={(value) =>
-                            Number((value ?? "").replace(/[^0-9]/g, ""))
-                          }
-                        />
-                      </Form.Item>
+                      <DongInput
+                        aria-label="Tiền thực trả cho hàng"
+                        value={paidText ?? goodsTotal?.toString() ?? ""}
+                        status={paidText !== null && invalidPaid ? "error" : undefined}
+                        onChange={setPaidText}
+                      />
                     </div>
                     <div className="purchase-rounding-difference">
                       <span>Chênh lệch làm tròn tiền hàng</span>
                       <strong>
-                        {roundingDifference > 0 ? "+" : ""}
-                        {money(roundingDifference)} đ
+                        {roundingDifference !== null && roundingDifference > 0 ? "+" : ""}
+                        {showDong(roundingDifference)}
                       </strong>
                     </div>
                     <div className="purchase-grand-total">
                       <span>Tổng thực chi (hàng + vận chuyển)</span>
-                      <strong>{money((goodsPaidAmount ?? goodsTotal) + shippingFee)} đ</strong>
+                      <strong>{showDong(actualPaid)}</strong>
                     </div>
                   </>
                 )}
