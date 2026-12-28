@@ -218,6 +218,8 @@ async function startPurchase(page: Page) {
   const choose = async (selector: Locator, text: string) => {
     await selector.click();
     await page.locator(".ant-select-item-option:visible").getByText(text, { exact: true }).click();
+    // The next line can offer the same item while the previous popup is still fading out.
+    await expect(page.locator(".ant-select-dropdown:visible")).toHaveCount(0);
   };
   await choose(dialog.locator(".purchase-head-grid .ant-select-selector").first(), "Hải sản A");
   const line = dialog.locator(".purchase-line").first();
