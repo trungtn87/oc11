@@ -1,12 +1,14 @@
-import { useState } from "react";
-import { Alert, Button, Drawer, Input, InputNumber, Modal, Select, Spin, Tag, message } from "antd";
+import { useState, type ReactNode } from "react";
+import { Alert, Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
 import { CheckCircleOutlined, DownloadOutlined, HistoryOutlined } from "@ant-design/icons";
 import { request } from "../api";
+import { DongInput, parseDong } from "../DongInput";
 import { dateText, exportCSV, money, n, query, Row, Target, useRead } from "./model";
 import Results from "./Results";
 import Details, { Pair } from "./Details";
 
 type Counts = Record<number, number | null>;
+type Draft = { token: string; inputs: Record<number, string>; note: string };
 type Fund = {
   id: number;
   name: string;
@@ -60,11 +62,11 @@ function tableRows(accounts: Fund[], counts: Counts) {
 function FundTable({
   accounts,
   counts,
-  change,
+  renderInput,
 }: {
   accounts: Fund[];
   counts: Counts;
-  change?: (c: Counts) => void;
+  renderInput?: (account: Fund) => ReactNode;
 }) {
   const sum = (fn: (a: Fund) => number) => accounts.reduce((s, a) => s + fn(a), 0);
   const complete = accounts.length && accounts.every((a) => counts[a.id] != null);
@@ -98,23 +100,8 @@ function FundTable({
                   </td>
                 ))}
                 <td className="numeric">
-                  {change && (
-                    <InputNumber<string | number>
-                      aria-label={"Thực tế " + a.name}
-                      min={0}
-                      precision={0}
-                      controls={false}
-                      max={Number.MAX_SAFE_INTEGER}
-                      value={counts[a.id]}
-                      placeholder={a.type === "CASH" && a.is_active ? "Bắt buộc" : "Tùy chọn"}
-                      formatter={(v, info) =>
-                        info.userTyping ? info.input : v == null || String(v) === "" ? "" : n(Number(v))
-                      }
-                      parser={(s) => (s ?? "").replace(/[. ]/g, "")}
-                      onChange={(v) => change({ ...counts, [a.id]: v == null ? null : Number(v) })}
-                    />
-                  )}
-                  <span className={change ? "rp-onlyprint" : ""}>
+                  {renderInput?.(a)}
+                  <span className={renderInput ? "rp-onlyprint" : ""}>
                     {counts[a.id] != null ? n(Number(counts[a.id])) : "—"}
                   </span>
                 </td>
@@ -178,7 +165,7 @@ export default function Closing({
   reload: () => void;
 }) {
   const { data, error } = useRead<ClosingData>(query("closing", { day }), revision);
-  const [edit, setEdit] = useState<{ token: string; counts: Counts; note: string }>();
+  const [edit, setEdit] = useState<Draft>();
   const [history, setHistory] = useState<Entry>();
   const [reopenId, setReopenId] = useState<number>();
   const [reason, setReason] = useState("");
@@ -196,20 +183,24 @@ export default function Closing({
   );
   const latest = data.history[0];
   const unchanged = data.is_closed && latest && !latest.changed;
-  const draft =
+  const draft: Draft =
     edit?.token === data.token
       ? edit
       : {
           token: data.token,
-          counts: unchanged ? latest.counts : {},
+          inputs: unchanged
+            ? Object.fromEntries(Object.entries(latest.counts).map(([id, amount]) => [id, String(amount ?? "")]))
+            : {},
           note: unchanged ? latest.note : "",
         };
-  const counts = draft.counts;
+  const counts: Counts = Object.fromEntries(data.accounts.map(({ id }) => [id, parseDong(draft.inputs[id])]));
+  const invalid = data.accounts.filter((a) => draft.inputs[a.id] && counts[a.id] === null);
   const changed = data.accounts.filter((a) => diff(a, counts));
-  const missing = data.accounts.filter((a) => a.type === "CASH" && a.is_active && counts[a.id] == null);
+  const missing = data.accounts.filter((a) => a.type === "CASH" && a.is_active && !draft.inputs[a.id]);
   const counted = data.accounts.filter((a) => counts[a.id] != null);
   const valid = Boolean(
-    !data.totals.open_orders && counted.length && !missing.length && (!changed.length || draft.note.trim()),
+    !data.totals.open_orders && counted.length && !missing.length && !invalid.length &&
+    (!changed.length || draft.note.trim()),
   );
   async function reopen() {
     if (!reopenId || !reason.trim() || busy) return;
@@ -230,6 +221,7 @@ export default function Closing({
     }
   }
   async function save() {
+    if (!valid || busy) return;
     const ok = await modal.confirm({
       title: "Lưu biên bản ngày " + dateText(day) + "?",
       content: `Đã đối chiếu ${counted.length}/${data!.accounts.length} quỹ, ${changed.length} quỹ có chênh lệch. Lưu sẽ khóa giao dịch của ngày này và giữ nguyên các biên bản trước.`,
@@ -354,6 +346,7 @@ export default function Closing({
           <h3>Đối chiếu từng quỹ · đồng</h3>
           <Button
             icon={<DownloadOutlined />}
+            disabled={invalid.length > 0}
             onClick={() =>
               exportCSV(
                 "OC11-chot-ngay-" + day,
@@ -375,7 +368,29 @@ export default function Closing({
           <FundTable
             accounts={data.accounts}
             counts={counts}
-            change={(v) => setEdit({ ...draft, counts: v })}
+            renderInput={(a) => {
+              const hasError = invalid.includes(a);
+              return (
+                <DongInput
+                  aria-label={"Thực tế " + a.name}
+                  aria-invalid={hasError}
+                  aria-describedby={hasError ? "closing-count-error" : undefined}
+                  status={hasError ? "error" : undefined}
+                  controls={false}
+                  placeholder={a.type === "CASH" && a.is_active ? "Bắt buộc" : "Tùy chọn"}
+                  value={draft.inputs[a.id] ?? ""}
+                  onChange={(text) => setEdit({ ...draft, inputs: { ...draft.inputs, [a.id]: text } })}
+                />
+              );
+            }}
+          />
+        )}
+        {invalid.length > 0 && (
+          <Alert
+            id="closing-count-error"
+            type="error"
+            showIcon
+            message={`Kiểm tra số thực tế của ${invalid.map((a) => a.name).join(", ")}. Nhập số đồng nguyên từ 0 trở lên, ví dụ 250000 hoặc 250.000.`}
           />
         )}
         <div className="rp-hint">
