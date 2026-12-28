@@ -481,7 +481,7 @@ export function createPurchaseReceipt(
 
 export function updatePurchaseReceipt(
   id: number,
-  payload: PurchaseReceiptInput
+  payload: PurchaseReceiptInput & { expected_version: number }
 ): Promise<PurchaseReceipt> {
   return request<PurchaseReceipt>(`/api/purchase-receipts/${id}`, {
     method: "PUT",
@@ -490,10 +490,11 @@ export function updatePurchaseReceipt(
 }
 
 export function voidPurchaseReceiptForReentry(
-  id: number
+  id: number,
+  expectedVersion: number
 ): Promise<PurchaseReceipt> {
   return request<PurchaseReceipt>(
-    `/api/purchase-receipts/${id}/void-for-reentry`,
+    `/api/purchase-receipts/${id}/void-for-reentry?expected_version=${expectedVersion}`,
     { method: "POST" }
   );
 }

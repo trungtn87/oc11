@@ -377,6 +377,56 @@ def paid_edit(payload, bank, cash):
                 shipping_payment={"account_type": "CASH", "fund_account_id": cash})
 
 
+def test_stale_paid_edit_and_void_cannot_reverse_new_shipping(purchase):
+    client, db, payload, payment, bank, cash = purchase
+    url = "/api/purchase-receipts/" + payment["source_id"]
+    assert client.post("/api/fund-transactions", json=payment).status_code == 201
+    assert client.put(url, json=dict(payload, expected_version=0)).status_code == 409
+    edit = paid_edit(payload, bank, cash)
+    updated = client.put(url, json=dict(edit, shipping_fee=80_000, expected_version=1))
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    assert balances(client) == {bank: 0, cash: 920_000}
+
+    def snapshot():
+        with sqlite3.connect(db) as connection:
+            return [connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() for table in (
+                "purchase_receipts", "purchase_receipt_items", "inventory_movements", "fund_transactions",
+                "fund_accounts", "audit_log", "closed_day_overrides",
+            )]
+
+    close_purchase_days("2026-10-05")
+    before = snapshot()
+    override = {"allow_closed_day": True, "closed_day_reason": "Kiểm tra lại"}
+    stale = client.put(url, json=dict(edit, description="Ghi chú", expected_version=1, **override))
+    cancel = client.post(url + "/void-for-reentry", params=dict(expected_version=1, **override))
+    for response in (stale, cancel):
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "PURCHASE_RECEIPT_CHANGED"
+    assert snapshot() == before
+    assert client.post(url + "/void-for-reentry?expected_version=2").json()["detail"]["code"] == "DAY_CLOSED"
+    assert client.get(url).json() == updated.json()
+    voided = client.post(url + "/void-for-reentry", params=dict(expected_version=2, **override))
+    assert voided.status_code == 200 and voided.json()["version"] == 3
+    assert balances(client) == {bank: 200_000, cash: 1_000_000}
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT SUM(quantity_delta) FROM inventory_movements").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM audit_log WHERE action='PURCHASE_VOID'").fetchone()[0] == 1
+
+
+def test_pay_and_cancel_batch_invalidates_old_edits_even_when_back_in_debt(batch_payment):
+    client, _, doc, payment, _, _ = batch_payment
+    urls = [f"/api/purchase-receipts/{item['id']}" for item in payment["purchase_batch"]["receipts"]]
+    paid = client.post("/api/fund-transactions", json=payment).json()
+    for url in urls:
+        assert client.get(url).json()["version"] == 1
+        assert client.post(url + "/void-for-reentry?expected_version=1").status_code == 409
+    assert client.post(f"/api/fund-transactions/{paid['created_ids'][0]}/void-purchase-batch").status_code == 200
+    for url in urls:
+        assert client.get(url).json()["version"] == 2
+        assert client.put(url, json=dict(doc, expected_version=0)).status_code == 409
+
+
 def test_debt_paid_metadata_edit_keeps_vouchers_then_removes_shipping(purchase):
     client, db, payload, payment, bank, cash = purchase
     url = "/api/purchase-receipts/" + payment["source_id"]

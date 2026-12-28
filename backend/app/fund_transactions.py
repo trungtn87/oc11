@@ -739,7 +739,7 @@ def create_fund_transaction(
                 updated = connection.execute(
                     """
                     UPDATE purchase_receipts
-                    SET payment_status = 'PAID', actual_paid_amount = total_amount,
+                    SET version = version + 1, payment_status = 'PAID', actual_paid_amount = total_amount,
                         batch_payment_id = ?, payment_reference_code = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id IN (SELECT value FROM json_each(?)) AND payment_status = 'DEBT' AND is_void = 0
                     """,
@@ -751,7 +751,7 @@ def create_fund_transaction(
                 updated = connection.execute(
                     """
                     UPDATE purchase_receipts
-                    SET payment_status = 'PAID', actual_paid_amount = ?,
+                    SET version = version + 1, payment_status = 'PAID', actual_paid_amount = ?,
                         payment_reference_code = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND payment_status = 'DEBT' AND is_void = 0
                     """,
@@ -978,7 +978,7 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
         restored = connection.execute(
             """
             UPDATE purchase_receipts
-            SET payment_status = 'DEBT', actual_paid_amount = NULL, payment_reference_code = NULL,
+            SET version = version + 1, payment_status = 'DEBT', actual_paid_amount = NULL, payment_reference_code = NULL,
                 batch_payment_id = NULL, updated_at = CURRENT_TIMESTAMP
             WHERE batch_payment_id = ? AND payment_status = 'PAID' AND is_void = 0
             """,

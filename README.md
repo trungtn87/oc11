@@ -21,6 +21,12 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
+### Khi nhiều người cùng sửa phiếu nhập
+
+Nếu phiếu nhập đã thay đổi từ lúc bạn mở biểu mẫu, Web quản lý sẽ chặn lưu để giữ nguyên số liệu mới. Bạn có thể sao chép ghi chú trong bản sửa chưa lưu rồi chọn **Xem phiếu mới nhất**. Kiểm tra số lượng, phí vận chuyển và quỹ thanh toán. Nếu vẫn cần sửa, chọn **Sửa** trên phiếu mới và nhập lại phần cần thay đổi.
+
+Khi chọn **Hủy và nhập lại**, hãy kiểm tra số tiền thực chi sẽ hoàn vào quỹ. Nếu phiếu đã thay đổi, hệ thống dừng hủy và mở chi tiết mới nhất để bạn kiểm tra. Kho và quỹ chỉ thay đổi sau khi bạn xác nhận hủy đúng phiên bản phiếu.
+
 ### Cân đối kiểm kê quỹ
 
 Trong **Thu chi → Sổ tiền mặt - Sổ tiền gửi**, chọn **Phiếu chi** nếu thiếu tiền hoặc **Phiếu thu** nếu thừa tiền, rồi chọn **Cân đối kiểm kê**. Nhập số tiền thực tế và kiểm tra chênh lệch trước khi lưu. Nếu quỹ có số dư mới trong lúc đếm, Web quản lý dừng ghi phiếu, cập nhật số dư và xóa số đếm cũ. Hãy kiểm đếm lại, nhập số thực tế mới và xác nhận chênh lệch. Nếu quỹ thực sự hết tiền, nhập `0`.

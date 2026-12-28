@@ -56,6 +56,11 @@ class PurchaseReceiptInput(BaseModel):
     items: list[PurchaseReceiptItemInput] = Field(min_length=1)
 
 
+class PurchaseReceiptUpdateInput(PurchaseReceiptInput):
+    # Keep this out of the create payload and its Android sync fingerprint.
+    expected_version: int | None = Field(default=None, ge=0, strict=True)
+
+
 class PurchaseReceiptItemOutput(BaseModel):
     id: int
     item_id: int
@@ -73,6 +78,7 @@ class PurchaseReceiptItemOutput(BaseModel):
 
 class PurchaseReceiptOutput(BaseModel):
     id: int
+    version: int
     receipt_code: str
     supplier_id: int
     supplier_name: str
@@ -698,6 +704,14 @@ def select_receipt(connection: sqlite3.Connection, receipt_id: int) -> sqlite3.R
     return connection.execute(RECEIPT_HEADERS + " WHERE r.id = ?", (receipt_id,)).fetchone()
 
 
+def check_receipt_version(receipt: sqlite3.Row, expected: int | None) -> None:
+    if expected is not None and receipt["version"] != expected:
+        raise HTTPException(409, {
+            "code": "PURCHASE_RECEIPT_CHANGED",
+            "message": f"Phiếu nhập {receipt['receipt_code']} đã thay đổi. Hãy kiểm tra lại trước khi tiếp tục.",
+        })
+
+
 def select_receipt_items(
     connection: sqlite3.Connection,
     receipt_id: int,
@@ -773,6 +787,7 @@ def row_to_output(
 
     return PurchaseReceiptOutput(
         id=row["id"],
+        version=row["version"],
         receipt_code=row["receipt_code"],
         supplier_id=row["supplier_id"],
         supplier_name=row["supplier_name"],
@@ -913,6 +928,8 @@ def purchase_receipt_page(page: int = Query(1, ge=1, le=2_147_483_647),
 @router.get("/{receipt_id}", response_model=PurchaseReceiptOutput)
 def get_purchase_receipt(receipt_id: int) -> PurchaseReceiptOutput:
     with connect() as connection:
+        # Read the version and its item lines from the same snapshot.
+        connection.execute("BEGIN")
         row = select_receipt(connection, receipt_id)
         if row is None:
             raise HTTPException(
@@ -1061,7 +1078,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
 @router.put("/{receipt_id}", response_model=PurchaseReceiptOutput)
 def update_purchase_receipt(
     receipt_id: int,
-    payload: PurchaseReceiptInput,
+    payload: PurchaseReceiptUpdateInput,
 ) -> PurchaseReceiptOutput:
     payment_status = normalize_payment_status(payload.payment_status)
     receipt_time = local_receipt_time(payload.receipt_time)
@@ -1074,6 +1091,7 @@ def update_purchase_receipt(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Không tìm thấy phiếu nhập.",
             )
+        check_receipt_version(existing, payload.expected_version)
         if bool(existing["is_void"]):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1151,7 +1169,8 @@ def update_purchase_receipt(
             connection.execute(
                 """
                 UPDATE purchase_receipts
-                SET supplier_id = ?,
+                SET version = version + 1,
+                    supplier_id = ?,
                     receipt_time = ?,
                     business_day = ?,
                     description = ?,
@@ -1222,7 +1241,8 @@ def update_purchase_receipt(
             connection.execute(
                 """
                 UPDATE purchase_receipts
-                SET supplier_id = ?,
+                SET version = version + 1,
+                    supplier_id = ?,
                     receipt_time = ?,
                     business_day = ?,
                     description = ?,
@@ -1276,6 +1296,7 @@ def void_purchase_receipt_for_reentry(
     receipt_id: int,
     allow_closed_day: bool = False,
     closed_day_reason: str | None = None,
+    expected_version: Annotated[int | None, Query(ge=0)] = None,
 ) -> PurchaseReceiptOutput:
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -1285,6 +1306,7 @@ def void_purchase_receipt_for_reentry(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Không tìm thấy phiếu nhập.",
             )
+        check_receipt_version(receipt, expected_version)
         if bool(receipt["is_void"]):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1339,7 +1361,8 @@ def void_purchase_receipt_for_reentry(
         connection.execute(
             """
             UPDATE purchase_receipts
-            SET is_void = 1,
+            SET version = version + 1,
+                is_void = 1,
                 voided_at = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?

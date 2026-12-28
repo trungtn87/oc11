@@ -271,6 +271,7 @@ export type PurchaseReceiptItem = {
 export type PurchaseReceipt = {
   batch_payment_id: number | null;
   id: number;
+  version: number;
   receipt_code: string;
   supplier_id: number;
   supplier_name: string;
