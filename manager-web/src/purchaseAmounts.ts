@@ -1,16 +1,9 @@
-// Existing receipts already contain a numeric quantity. For typed quantities,
-// both separators are decimal points. Thousands separators are not allowed.
+import { parseQuantity } from "./quantity";
+
 export function purchaseQuantity(value?: number | string) {
   if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : null;
-  const text = value?.trim().replace(",", ".");
-  if (!text || !/^(?:\d+|\d*\.\d+)$/.test(text)) return null;
-  const quantity = Number(text);
-  if (quantity < 0.001 || quantity > Number.MAX_SAFE_INTEGER) return null;
-  // Do not silently round a pasted quantity to a different number.
-  const [whole, fraction = ""] = text.split(".");
-  const decimal = fraction.replace(/0+$/, "");
-  const normalized = (whole.replace(/^0+/, "") || "0") + (decimal ? "." + decimal : "");
-  return String(quantity) === normalized ? quantity : null;
+  const quantity = parseQuantity(value);
+  return quantity !== null && quantity >= 0.001 ? quantity : null;
 }
 
 // Match prepare_items in purchase_receipts.py: multiply the decimal quantity

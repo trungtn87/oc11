@@ -53,6 +53,12 @@ Trên Web quản lý, nếu chưa nhận được kết quả, giữ nguyên n�
 
 Nếu đã sửa nội dung sau khi máy chủ ghi phiếu, hệ thống sẽ báo mã phiếu cần đối chiếu và từ chối ghi thêm. **Đóng cửa sổ lập phiếu hoặc tải lại trang sẽ bắt đầu một lần lập mới.** Khi đó, hãy kiểm tra sổ tiền trước khi lập lại để tránh ghi trùng.
 
+### Kiểm kho trên Web quản lý
+
+Trong **Kho → Tồn kho thực tế**, chọn **Đối chiếu** hoặc **Kiểm kho nhiều mặt hàng**. Nhập số đếm theo **đơn vị nhỏ nhất** ghi trên phiếu. Có thể dùng `1,5` hoặc `1.5` cho một rưỡi. Không dùng dấu phân cách hàng nghìn. Nếu tồn hệ thống là 2 kg và thực tế còn 1,5 kg, chênh lệch phải là −0,5 kg.
+
+Khi kiểm nhiều mặt hàng, để trống những dòng chưa kiểm. Nhập `0` khi đã đếm và xác nhận hết hàng. Khi đối chiếu một mặt hàng, có thể bấm **Hết hàng**. Nếu có số âm hoặc sai định dạng, hãy sửa dòng được báo lỗi trước khi lưu cả phiếu.
+
 ### Cần đặt hàng
 
 Trong **Web quản lý → Hàng hóa → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.

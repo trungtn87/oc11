@@ -3,8 +3,8 @@ import {
   Button,
   Card,
   Form,
+  Grid,
   Input,
-  InputNumber,
   message,
   Modal,
   Select,
@@ -16,6 +16,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { parseQuantity, quantityText } from "./quantity";
 import { displayStockQuantity, displayStockUnit, stockInventoryValue } from "./stockDisplay";
 
 import {
@@ -43,10 +44,20 @@ function newSyncId() {
 }
 
 type AdjustmentForm = {
-  actual_quantity: number;
+  actual_quantity: string;
   reason?: string;
   note?: string;
 };
+
+const countHint = "Nhập số lượng không âm, ví dụ 0 hoặc 1,5.";
+const countFormat = new Intl.NumberFormat("vi-VN", { maximumSignificantDigits: 17 });
+
+function countDelta(value: number | null, unit: string) {
+  if (value === null) return "—";
+  // Hide subtraction noise (2.001 - 2), without displaying a nonzero count as zero.
+  const rounded = Number(value.toFixed(12));
+  return `${value > 0 ? "+" : ""}${countFormat.format(rounded || value)} ${unit}`;
+}
 
 function number(value: number) {
   return new Intl.NumberFormat("vi-VN", {
@@ -116,10 +127,11 @@ export default function InventoryStockPage() {
   const [singleSyncId, setSingleSyncId] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkSaving, setBulkSaving] = useState(false);
-  const [bulkDraft, setBulkDraft] = useState<Record<number, number | undefined>>({});
+  const [bulkDraft, setBulkDraft] = useState<Record<number, string>>({});
   const [bulkPending, setBulkPending] = useState<StocktakeBatchInput | null>(null);
   const [adjustmentForm] = Form.useForm<AdjustmentForm>();
-  const actualQuantity = Form.useWatch("actual_quantity", adjustmentForm);
+  const actualQuantity = parseQuantity(Form.useWatch("actual_quantity", adjustmentForm));
+  const { md } = Grid.useBreakpoint();
 
   const [messageApi, messageContext] = message.useMessage();
 
@@ -210,7 +222,7 @@ export default function InventoryStockPage() {
     if (!adjustmentItem) return;
     adjustmentForm.resetFields();
     adjustmentForm.setFieldsValue({
-      actual_quantity: adjustmentItem.stock_quantity,
+      actual_quantity: adjustmentItem.stock_quantity < 0 ? "" : quantityText.format(adjustmentItem.stock_quantity),
       reason: "Đối chiếu tồn"
     });
   }, [adjustmentItem, adjustmentForm]);
@@ -220,6 +232,8 @@ export default function InventoryStockPage() {
 
     try {
       const values = await adjustmentForm.validateFields();
+      const count = parseQuantity(values.actual_quantity);
+      if (count === null) return;
       setAdjustmentSaving(true);
 
       const payload: StocktakeBatchInput = {
@@ -230,7 +244,7 @@ export default function InventoryStockPage() {
           item_id: adjustmentItem.item_id,
           expected_quantity: adjustmentItem.stock_quantity,
           expected_revision: adjustmentItem.stock_revision,
-          actual_quantity: values.actual_quantity
+          actual_quantity: count
         }]
       };
 
@@ -239,7 +253,7 @@ export default function InventoryStockPage() {
       messageApi.success(
         line.quantity_delta === 0
           ? "Đã ghi nhận mốc đối chiếu. Tồn thực tế khớp dữ liệu."
-          : `Đã đối chiếu tồn, chênh lệch ${signed(line.quantity_delta)} ${line.smallest_unit_name}.`
+          : `Đã đối chiếu tồn, chênh lệch ${countDelta(line.quantity_delta, line.smallest_unit_name)}.`
       );
 
       setAdjustmentOpen(false);
@@ -278,23 +292,35 @@ export default function InventoryStockPage() {
     setBulkOpen(true);
   };
 
+  // Validate the entire draft, including counts on other pages. Blank rows
+  // are uncounted, whereas an explicit zero records an empty stock.
+  const bulkRows = !bulkOpen ? [] : stocks.filter((row) => row.is_stock_tracked).map((row) => {
+    const text = bulkDraft[row.item_id] ?? "";
+    const count = parseQuantity(text);
+    return {
+      ...row, text, count,
+      invalid: text.trim() !== "" && count === null,
+      difference: countDelta(count === null ? null : count - row.stock_quantity, row.smallest_unit_name)
+    };
+  });
+  const invalidRow = bulkRows.find((row) => row.invalid);
+
   const saveBulk = async () => {
-    const rows = stocks.filter((row) =>
-      row.is_stock_tracked && bulkDraft[row.item_id] !== undefined
-    );
-    if (!bulkPending && rows.length === 0) {
+    if (!bulkPending && invalidRow) return;
+    const items = bulkRows.flatMap((row) => row.count === null ? [] : [{
+      item_id: row.item_id,
+      expected_quantity: row.stock_quantity,
+      expected_revision: row.stock_revision,
+      actual_quantity: row.count
+    }]);
+    if (!bulkPending && items.length === 0) {
       messageApi.warning("Nhập số thực tế cho ít nhất một mặt hàng.");
       return;
     }
     const request: StocktakeBatchInput = bulkPending ?? {
       client_sync_id: newSyncId(),
       reason: "Kiểm kho trên web",
-      items: rows.map((row) => ({
-        item_id: row.item_id,
-        expected_quantity: row.stock_quantity,
-        expected_revision: row.stock_revision,
-        actual_quantity: bulkDraft[row.item_id] as number
-      }))
+      items
     };
     // Reuse the exact same payload after a connection timeout.
     setBulkPending(request);
@@ -520,9 +546,9 @@ export default function InventoryStockPage() {
   ];
 
   const adjustmentDifference =
-    adjustmentItem && typeof actualQuantity === "number"
+    adjustmentItem && actualQuantity !== null
       ? actualQuantity - adjustmentItem.stock_quantity
-      : 0;
+      : null;
 
   return (
     <>
@@ -652,6 +678,7 @@ export default function InventoryStockPage() {
         title="Kiểm kho nhiều mặt hàng"
         width="min(950px, 96vw)"
         okText={bulkPending ? "Thử đồng bộ lại" : "Lưu kiểm kho"}
+        okButtonProps={{ disabled: !bulkPending && Boolean(invalidRow) }}
         cancelText="Đóng"
         confirmLoading={bulkSaving}
         onOk={() => void saveBulk()}
@@ -665,6 +692,11 @@ export default function InventoryStockPage() {
           Nhập số lượng đếm được vào các ô cần kiểm. Để trống những mặt hàng chưa kiểm.
           Chỉ những dòng đã nhập mới được ghi vào phiếu kiểm kho. Đơn vị là đơn vị nhỏ nhất.
         </Text>
+        {invalidRow && (
+          <div role="alert" style={{ marginTop: 8 }}>
+            <Text type="danger">Kiểm tra số đếm của {invalidRow.item_name}. {countHint}</Text>
+          </div>
+        )}
         {bulkPending && (
           <div style={{ marginTop: 12 }}>
             <Text type="warning">
@@ -674,48 +706,57 @@ export default function InventoryStockPage() {
           </div>
         )}
         <div style={{ marginTop: 16 }}>
-          <Table<InventoryStock>
+          <Table<typeof bulkRows[number]>
             rowKey="item_id"
             size="small"
             pagination={{ pageSize: 30 }}
             scroll={{ y: 440 }}
-            dataSource={stocks.filter((row) => row.is_stock_tracked)}
+            dataSource={bulkRows}
             columns={[
-              { title: "Hàng hóa", dataIndex: "item_name", key: "item_name" },
+              {
+                title: "Hàng hóa", key: "item_name",
+                render: (_, row) => md ? row.item_name : (
+                  <>
+                    <strong>{row.item_name}</strong>
+                    <div>Tồn {countFormat.format(row.stock_quantity)} {row.smallest_unit_name}</div>
+                    <div>Chênh lệch {row.difference}</div>
+                  </>
+                )
+              },
               {
                 title: "Tồn hệ thống",
                 key: "system",
+                responsive: ["md"],
                 width: 150,
                 align: "right",
-                render: (_, row) => `${number(row.stock_quantity)} ${row.smallest_unit_name}`
+                render: (_, row) => `${countFormat.format(row.stock_quantity)} ${row.smallest_unit_name}`
               },
               {
                 title: "Thực tế đếm được",
                 key: "actual",
                 width: 155,
                 render: (_, row) => (
-                  <InputNumber<number>
-                    min={0}
-                    step="any"
+                  <Input
+                    aria-label={`Số đếm ${row.item_name} (${row.smallest_unit_name})`}
+                    inputMode="decimal"
                     placeholder="Chưa kiểm"
-                    style={{ width: "100%" }}
+                    status={row.invalid ? "error" : undefined}
                     disabled={bulkPending !== null || bulkSaving}
-                    value={bulkDraft[row.item_id]}
-                    onChange={(value) =>
-                      setBulkDraft((previous) => ({ ...previous, [row.item_id]: value ?? undefined }))
-                    }
+                    value={row.text}
+                    onChange={(event) => {
+                      const text = event.target.value;
+                      setBulkDraft((previous) => ({ ...previous, [row.item_id]: text }));
+                    }}
                   />
                 )
               },
               {
                 title: "Chênh lệch",
                 key: "difference",
+                responsive: ["md"],
                 width: 135,
                 align: "right",
-                render: (_, row) =>
-                  bulkDraft[row.item_id] === undefined
-                    ? "—"
-                    : `${signed((bulkDraft[row.item_id] as number) - row.stock_quantity)} ${row.smallest_unit_name}`
+                dataIndex: "difference"
               }
             ]}
           />
@@ -831,6 +872,7 @@ export default function InventoryStockPage() {
         }
         width={520}
         okText="Xác nhận"
+        okButtonProps={{ disabled: actualQuantity === null }}
         cancelText="Hủy"
         confirmLoading={adjustmentSaving}
         onCancel={() => {
@@ -845,13 +887,13 @@ export default function InventoryStockPage() {
               <div>
                 <Text type="secondary">Tồn theo dữ liệu</Text>
                 <strong>
-                  {number(adjustmentItem.stock_quantity)} {adjustmentItem.smallest_unit_name}
+                  {countFormat.format(adjustmentItem.stock_quantity)} {adjustmentItem.smallest_unit_name}
                 </strong>
               </div>
               <div>
                 <Text type="secondary">Chênh lệch</Text>
-                <strong className={adjustmentDifference < 0 ? "stock-negative" : ""}>
-                  {signed(adjustmentDifference)} {adjustmentItem.smallest_unit_name}
+                <strong className={adjustmentDifference !== null && adjustmentDifference < 0 ? "stock-negative" : ""}>
+                  {countDelta(adjustmentDifference, adjustmentItem.smallest_unit_name)}
                 </strong>
               </div>
             </div>
@@ -869,24 +911,17 @@ export default function InventoryStockPage() {
                   <Form.Item
                     name="actual_quantity"
                     noStyle
-                    rules={[
-                      { required: true, message: "Nhập số lượng thực tế." },
-                      {
-                        type: "number",
-                        min: 0,
-                        message: "Tồn thực tế không được âm."
-                      }
-                    ]}
+                    rules={[{ required: true, type: "number", transform: parseQuantity, message: countHint }]}
                   >
-                    <InputNumber<number>
-                      min={0}
-                      step="any"
+                    <Input
+                      aria-label={`Tồn thực tế (${adjustmentItem.smallest_unit_name})`}
+                      inputMode="decimal"
                       style={{ width: "100%" }}
                       autoFocus
                     />
                   </Form.Item>
                   <Button
-                    onClick={() => adjustmentForm.setFieldValue("actual_quantity", 0)}
+                    onClick={() => adjustmentForm.setFieldValue("actual_quantity", "0")}
                   >
                     Hết hàng
                   </Button>
