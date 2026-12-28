@@ -46,7 +46,8 @@ for (const fromDetail of [false, true]) {
     const state = await openOrders(page, seen);
     const detail = page.getByRole("dialog", { name: "Đơn bán BH000001" });
     const list = page.locator(".sales-orders-table");
-    const remove = fromDetail ? detail.getByRole("button", { name: "Xóa đơn", exact: true })
+    // Ant Design's fading icon can still add "loading" to the accessible name after the button is ready.
+    const remove = fromDetail ? detail.getByRole("button").filter({ hasText: /^Xóa đơn$/ })
       : list.getByRole("button", { name: "Xóa", exact: true });
     if (fromDetail) await page.locator(".sales-order-code").click();
     await remove.click();
@@ -70,6 +71,7 @@ for (const fromDetail of [false, true]) {
     if (fromDetail) await expect(detail).toContainText("PT-01");
     expect(state.versions).toEqual([String(seen.version)]);
 
+    await expect(remove).not.toHaveClass(/ant-btn-loading/);
     await remove.click();
     await expect(confirm).toContainText(fromDetail ? "100.000 đ" : "300.000 đ");
     await expect(confirm).toContainText(fromDetail ? "Đảo 2 phiếu thu" : "Đảo 1 phiếu thu");
