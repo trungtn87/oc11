@@ -1840,7 +1840,7 @@ body:not(.oc11-pos-mode) .ant-tag {
 
 .sales-cart-line {
   display: grid;
-  grid-template-columns: minmax(92px, 1fr) auto 82px 24px;
+  grid-template-columns: minmax(0, 1fr) auto minmax(82px, max-content) 24px;
   gap: 6px;
   align-items: center;
   padding: 7px;
@@ -1851,6 +1851,7 @@ body:not(.oc11-pos-mode) .ant-tag {
 
 .sales-cart-name {
   min-width: 0;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 2px;
 }
@@ -1908,13 +1909,15 @@ body:not(.oc11-pos-mode) .ant-tag {
   padding: 0;
 }
 
-.sales-cart-qty .ant-input-number {
-  width: 42px;
-}
-
-.sales-cart-qty .ant-input-number-input {
+.sales-cart-qty .ant-input {
+  width: 66px;
   padding-inline: 4px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sales-line-error {
+  grid-column: 1 / -1;
 }
 
 .sales-cart-price {

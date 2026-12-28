@@ -4,7 +4,8 @@ import { DongInput, parseDong } from "./DongInput";
 
 const dong = new Intl.NumberFormat("vi-VN");
 
-export function receivedAmount(text: string, total: number, remaining?: number) {
+export function receivedAmount(text: string, total: number | null, remaining?: number) {
+  if (total === null) return { text, amount: null, error: "", total, remaining };
   const amount = parseDong(text);
   let error = "";
   if (!text.trim()) error = "Nhập số tiền thực thu.";
@@ -24,7 +25,9 @@ export function SaleReceivedAmount({
 }) {
   const errorId = useId();
   const { text, amount, error, total, remaining } = entry;
-  const difference = amount === null ? null : remaining !== undefined ? remaining - amount : amount - total;
+  const difference = amount === null || total === null
+    ? null
+    : remaining !== undefined ? remaining - amount : amount - total;
   return (
     <>
       <div className="sales-actual-row">
@@ -41,9 +44,8 @@ export function SaleReceivedAmount({
         />
       </div>
       <div className="sales-rounding-row">
-        {error || difference === null ? (
-          <Typography.Text type="danger" role="alert" id={errorId}>{error}</Typography.Text>
-        ) : (
+        {error && <Typography.Text type="danger" role="alert" id={errorId}>{error}</Typography.Text>}
+        {!error && difference !== null && (
           <>
             <Typography.Text type="secondary">
               {remaining !== undefined ? "Còn nợ sau lần thu" : "Chênh lệch làm tròn"}
