@@ -17,7 +17,7 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import { DongInput, parseDong } from "./DongInput";
-import { addDong, purchaseLineTotal, purchaseQuantity } from "./purchaseAmounts";
+import { addDong, lineTotal, orderQuantity } from "./orderAmounts";
 import { parseQuantity } from "./quantity";
 import { purchaseSyncId } from "./purchaseSyncId";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
@@ -288,8 +288,8 @@ export default function PurchaseOrdersPage({
 
   const amounts = useMemo(() => lines.map(line => {
     const price = parseDong(line.priceText);
-    const quantity = purchaseQuantity(line.quantity);
-    return { price, quantity, total: purchaseLineTotal(quantity, price) };
+    const quantity = orderQuantity(line.quantity);
+    return { price, quantity, total: lineTotal(quantity, price) };
   }), [lines]);
   const goodsTotal = amounts.reduce<number | null>((sum, line) => addDong(sum, line.total), 0);
   const shippingFee = parseDong(shippingText);
@@ -1317,7 +1317,7 @@ export default function PurchaseOrdersPage({
                         status={line.quantity !== undefined && amounts[index].quantity === null ? "error" : undefined}
                         keyboard={amounts[index].quantity !== null}
                         controls={amounts[index].quantity !== null}
-                        parser={(text) => purchaseQuantity(text) ?? ""}
+                        parser={(text) => orderQuantity(text) ?? ""}
                         formatter={(_, info) => info.userTyping ? info.input : String(line.quantity ?? "")}
                         onInput={(quantity) => updateLine(line.key, { quantity })}
                         onStep={(value) => updateLine(line.key, { quantity: String(value) })}

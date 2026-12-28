@@ -18,6 +18,8 @@ import {
 import type { TableProps } from "antd";
 import ReceiptImageButton from "./ReceiptImageButton";
 import { receivedAmount, SaleReceivedAmount } from "./SaleReceivedAmount";
+import { addDong, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
+import { quantityText } from "./quantity";
 import OrderRevisions from "./reports/OrderRevisions";
 
 import { purchaseSyncId } from "./purchaseSyncId";
@@ -46,6 +48,7 @@ import type {
   PosCustomer,
   PosCustomerInput,
   SaleOrder,
+  SaleOrderInput,
   SurchargePreset
 } from "./types";
 
@@ -66,7 +69,7 @@ type CartLine = {
   item_name: string;
   option_name: string | null;
   unit_name: string;
-  quantity: number;
+  quantity: number | string;
   unit_price: number;
   surcharges: CartSurcharge[];
 };
@@ -413,21 +416,30 @@ export function SalesPosPage({
     [accounts, accountType]
   );
 
-  const total = useMemo(
-    () =>
-      cart.reduce(
-        (sum, line) =>
-          sum +
-          Math.round(line.quantity * line.unit_price) +
-          surchargeTotal(line.surcharges),
-        0
-      ) + surchargeTotal(orderSurcharges),
-    [cart, orderSurcharges]
+  const lines = useMemo(() => cart.map(line => {
+    const quantity = orderQuantity(line.quantity);
+    const surcharge = surchargeTotal(line.surcharges);
+    return {
+      ...line,
+      quantity,
+      text: typeof line.quantity === "string" ? line.quantity : quantityText.format(line.quantity),
+      decrease: stepQuantity(quantity, -1),
+      increase: stepQuantity(quantity, 1),
+      surcharge,
+      amount: addDong(lineTotal(quantity, line.unit_price), surcharge)
+    };
+  }), [cart]);
+  const total = lines.reduce<number | null>(
+    (sum, line) => addDong(sum, line.amount), surchargeTotal(orderSurcharges)
   );
 
   const editingDebt = editingOrder?.status === "PAID" && editingOrder.settlement_status === "DEBT";
-  const due = Math.round(total) - (editingDebt ? editingOrder.actual_received_amount ?? 0 : 0);
-  const receipt = receivedAmount(receivedText ?? String(Math.max(0, due)), total, editingDebt ? due : undefined);
+  const due = total === null ? null : total - (editingDebt ? editingOrder.actual_received_amount ?? 0 : 0);
+  const receipt = receivedAmount(
+    receivedText ?? (due === null ? "" : String(Math.max(0, due))),
+    total,
+    editingDebt && due !== null ? due : undefined
+  );
 
   const addLine = (item: MenuItem, option: MenuItemOption | null) => {
     const key = cartKey(item.id, option?.id ?? null);
@@ -436,9 +448,11 @@ export function SalesPosPage({
         line.menu_item_id === item.id && line.menu_item_option_id === (option?.id ?? null)
       );
       if (existing) {
+        const quantity = stepQuantity(orderQuantity(existing.quantity), 1);
+        if (quantity === null) return current;
         return current.map((line) =>
           line.key === existing.key
-            ? { ...line, quantity: line.quantity + 1 }
+            ? { ...line, quantity }
             : line
         );
       }
@@ -469,8 +483,10 @@ export function SalesPosPage({
     addLine(item, null);
   };
 
-  const changeQuantity = (key: string, quantity: number) => {
-    if (quantity <= 0) {
+  const changeQuantity = (key: string, quantity: number | string | null) => {
+    if (quantity === null) return;
+    // A button sends numeric zero to remove the line. Keep typed "0" for correction.
+    if (quantity === 0) {
       setCart((current) => current.filter((line) => line.key !== key));
       return;
     }
@@ -647,6 +663,7 @@ export function SalesPosPage({
       messageApi.warning("Chưa có món trong đơn.");
       return;
     }
+    if (total === null) return;
 
     const target = editingOrder ? editPaymentStatus : mode;
     if (target === "DEBT" && !customerId) {
@@ -667,9 +684,10 @@ export function SalesPosPage({
     }
 
     const orderTime = orderTimeLocal.length === 16 ? `${orderTimeLocal}:00` : orderTimeLocal;
-    const orderPayload = {
-      customer_id: customerId ?? null,
-      items: cart.map((line) => ({
+    const items: SaleOrderInput["items"] = [];
+    for (const line of lines) {
+      if (line.quantity === null) return;
+      items.push({
         id: line.id,
         note: line.note,
         menu_item_id: line.menu_item_id,
@@ -679,7 +697,11 @@ export function SalesPosPage({
           name: surcharge.name,
           amount: surcharge.amount
         }))
-      })),
+      });
+    }
+    const orderPayload = {
+      customer_id: customerId ?? null,
+      items,
       surcharges: orderSurcharges.map((surcharge) => ({
         name: surcharge.name,
         amount: surcharge.amount
@@ -856,7 +878,7 @@ export function SalesPosPage({
             />
           </div>
           <div className="sales-cart-lines">
-            {cart.map((line) => (
+            {lines.map((line) => (
               <div className="sales-cart-line" key={line.key}>
                 <div className="sales-cart-name">
                   <strong>{line.item_name}</strong>
@@ -893,23 +915,22 @@ export function SalesPosPage({
                 </div>
                 <div className="sales-cart-qty">
                   <Button
-                    onClick={() =>
-                      changeQuantity(line.key, line.quantity - 1)
-                    }
+                    disabled={line.decrease === null}
+                    onClick={() => changeQuantity(line.key, line.decrease)}
                   >
                     −
                   </Button>
-                  <InputNumber<number>
-                    min={0.001}
-                    value={line.quantity}
-                    onChange={(value) =>
-                      changeQuantity(line.key, Number(value ?? 1))
-                    }
+                  <Input
+                    aria-label={`Số lượng ${line.item_name}`}
+                    aria-invalid={line.amount === null}
+                    inputMode="decimal"
+                    status={line.amount === null ? "error" : undefined}
+                    value={line.text}
+                    onChange={event => changeQuantity(line.key, event.target.value)}
                   />
                   <Button
-                    onClick={() =>
-                      changeQuantity(line.key, line.quantity + 1)
-                    }
+                    disabled={line.increase === null}
+                    onClick={() => changeQuantity(line.key, line.increase)}
                   >
                     +
                   </Button>
@@ -918,28 +939,25 @@ export function SalesPosPage({
                   <span>{money(line.unit_price)} đ</span>
                   {line.surcharges.length > 0 && (
                     <span>
-                      + phụ thu {money(surchargeTotal(line.surcharges))} đ
+                      + phụ thu {money(line.surcharge)} đ
                     </span>
                   )}
-                  <strong>
-                    {money(
-                      Math.round(line.quantity * line.unit_price) +
-                        surchargeTotal(line.surcharges)
-                    )}{" "}
-                    đ
-                  </strong>
+                  <strong>{line.amount === null ? "—" : money(line.amount) + " đ"}</strong>
                 </div>
                 <Button
                   danger
                   type="text"
-                  onClick={() =>
-                    setCart((current) =>
-                      current.filter((row) => row.key !== line.key)
-                    )
-                  }
+                  onClick={() => changeQuantity(line.key, 0)}
                 >
                   ×
                 </Button>
+                {line.amount === null && (
+                  <Text className="sales-line-error" type="danger" role="alert">
+                    {line.quantity === null
+                      ? "Nhập số lượng từ 0,001, ví dụ 1,5 hoặc 1.5."
+                      : "Thành tiền quá lớn. Kiểm tra số lượng và đơn giá."}
+                  </Text>
+                )}
               </div>
             ))}
             {!cart.length && (
@@ -980,8 +998,15 @@ export function SalesPosPage({
 
             <div className="sales-total">
               <span>Tổng thanh toán</span>
-              <strong>{money(total)} đ</strong>
+              <strong>{total === null ? "—" : money(total) + " đ"}</strong>
             </div>
+            {total === null && (
+              <Text type="danger">
+                {lines.some(line => line.amount === null)
+                  ? "Kiểm tra dòng món báo lỗi trước khi lưu."
+                  : "Tổng tiền vượt giới hạn. Kiểm tra lại đơn."}
+              </Text>
+            )}
 
             <div className="sales-customer-selection">
               <div className="sales-customer-heading">
@@ -1065,10 +1090,10 @@ export function SalesPosPage({
                   label={editingDebt ? "Thu thêm lần này" : "Tiền thực thu"}
                   entry={receipt}
                   onInput={setReceivedText}
-                  disabled={Boolean(saving)}
+                  disabled={total === null || Boolean(saving)}
                 />
               </>
-            ) : (
+            ) : due !== null && (
               <Text type="secondary">
                 {editingOrder && editPaymentStatus === "DEBT"
                   ? editingDebt && editingOrder.actual_received_amount
@@ -1088,7 +1113,7 @@ export function SalesPosPage({
                 size="large"
                 block
                 loading={Boolean(saving)}
-                disabled={!cart.length || (editPaymentStatus === "PAID" && Boolean(receipt.error))}
+                disabled={!cart.length || total === null || (editPaymentStatus === "PAID" && Boolean(receipt.error))}
                 onClick={() => void checkout("OPEN")}
               >
                 LƯU THAY ĐỔI
@@ -1100,7 +1125,7 @@ export function SalesPosPage({
                     key={mode}
                     type={mode === "PAID" ? "primary" : "default"}
                     size="large"
-                    disabled={!cart.length || Boolean(saving) || (mode === "PAID" && Boolean(receipt.error))}
+                    disabled={!cart.length || total === null || Boolean(saving) || (mode === "PAID" && Boolean(receipt.error))}
                     onClick={() => void checkout(mode)}
                   >
                     {saving === mode ? "ĐANG LƯU…" : label}
