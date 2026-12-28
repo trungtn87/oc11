@@ -809,14 +809,13 @@ export function paySaleOrder(
 
 export function voidSaleOrder(
   id: number,
-  reason?: string,
-  expectedVersion?: number
+  reason: string | undefined,
+  expectedVersion: number
 ): Promise<SaleOrder> {
   const params = new URLSearchParams();
   if (reason?.trim()) params.set("reason", reason.trim());
-  if (expectedVersion !== undefined) params.set("expected_version", String(expectedVersion));
-  const query = params.size ? "?" + params.toString() : "";
-  return request<SaleOrder>(`/api/sales/orders/${id}/void${query}`, {
+  params.set("expected_version", String(expectedVersion));
+  return request<SaleOrder>(`/api/sales/orders/${id}/void?${params}`, {
     method: "POST"
   });
 }

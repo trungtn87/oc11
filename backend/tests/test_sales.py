@@ -1863,3 +1863,74 @@ def test_order_revisions_store_before_after_and_report_business_day(sale, monkey
     ]
     assert client.get(report, params={"start": "2026-10-08", "end": "2026-10-08"}).json() == []
     assert client.get(report, params={"start": "2026-10-09", "end": "2026-10-08"}).status_code == 422
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+@pytest.mark.parametrize("partial", [False, True], ids=["pos-paid", "debt-collected"])
+def test_manager_cannot_void_an_order_changed_after_confirmation_opened(sale, method, partial):
+    client, line, payment = sale
+    if partial:
+        url, _, seen = create_debt(client, line)
+        payment = {**payment, "actual_received_amount": 100_000}
+    else:
+        seen = client.post(ORDERS, json={"items": [{**line, "quantity": 2}]}).json()
+        url = f"{ORDERS}/{seen['id']}"
+        assert seen["version"] == 0
+
+    # The cashier takes payment while the manager is reading the confirmation.
+    paid = client.post(url + "/pay", json={**payment, "expected_version": seen["version"]},
+                       headers={"X-OC11-Channel": "POS"}).json()
+    amount = 100_000 if partial else 300_000
+    assert (paid["actual_received_amount"], paid["debt_remaining"]) == (amount, 300_000 - amount)
+
+    def void(version):
+        return client.request(method, url + ("/void" if method == "POST" else ""),
+                              params={"expected_version": version}, headers={"X-OC11-Channel": "MANAGER"})
+
+    def ledger():
+        with sqlite3.connect(get_db_path()) as db:
+            return db.execute("""
+                SELECT (SELECT current_balance FROM fund_accounts WHERE id=1),
+                       (SELECT SUM(quantity_delta) FROM inventory_movements),
+                       (SELECT COUNT(*) FROM fund_transactions WHERE is_void=0),
+                       (SELECT COUNT(*) FROM sales_order_revisions),
+                       (SELECT COUNT(*) FROM audit_log WHERE action='ORDER_VOID')
+            """).fetchone()
+
+    before = client.get(url).json()
+    rejected = void(seen["version"])
+    assert rejected.status_code == 409 and "Đơn đã thay đổi" in rejected.json()["detail"]
+    assert client.get(url).json() == before
+    assert ledger() == (amount, 9, 1, 0, 0)
+
+    # Only a new confirmation for the current order may reverse the payment.
+    assert void(paid["version"]).json()["status"] == "VOID"
+    assert void(paid["version"]).status_code == 409
+    assert ledger() == (0, 10, 0, 1, 1)
+
+
+def test_only_one_of_concurrent_payment_and_manager_void_can_commit(sale):
+    client, line, payment = sale
+    order = client.post(ORDERS, json={"items": [line]}).json()
+    url = f"{ORDERS}/{order['id']}"
+    version = {"expected_version": order["version"]}
+    start = Barrier(2)
+
+    def submit(action, **kwargs):
+        start.wait(timeout=10)
+        return client.post(url + action, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pay = pool.submit(submit, "/pay", json={**payment, **version})
+        void = pool.submit(submit, "/void", params=version)
+        statuses = (pay.result().status_code, void.result().status_code)
+    assert sorted(statuses) == [200, 409]
+
+    paid = statuses[0] == 200
+    final = client.get(url).json()
+    assert final["status"] == ("PAID" if paid else "VOID")
+    assert final["version"] == order["version"] + 1
+    with sqlite3.connect(get_db_path()) as db:
+        assert db.execute("SELECT current_balance FROM fund_accounts").fetchone()[0] == (150_000 if paid else 0)
+        assert db.execute("SELECT SUM(quantity_delta) FROM inventory_movements").fetchone()[0] == (9.5 if paid else 10)
+        assert db.execute("SELECT action FROM audit_log").fetchall() == [("SALE_PAYMENT" if paid else "ORDER_VOID",)]

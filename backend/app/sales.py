@@ -2017,9 +2017,11 @@ def delete_order(
     reason: str | None = Query(default=None, max_length=300),
     allow_closed_day: bool = False,
     closed_day_reason: str | None = None,
+    expected_version: int | None = None,
 ) -> SaleOrderOutput:
     return void_order(
         order_id, reason,
+        expected_version=expected_version,
         allow_closed_day=allow_closed_day,
         closed_day_reason=closed_day_reason,
     )

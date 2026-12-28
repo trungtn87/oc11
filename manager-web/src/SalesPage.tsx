@@ -1482,35 +1482,59 @@ export function SalesOrdersPage({
   };
 
   const confirmDelete = (order: SaleOrder) => {
+    // The confirmation only covers the version the manager actually saw.
+    const { id, version } = order;
+    if (!Number.isSafeInteger(version) || version < 0) {
+      messageApi.error("Thiếu phiên bản đơn bán. Vui lòng tải lại và kiểm tra trước khi xóa.");
+      setSelected(null);
+      void load();
+      return;
+    }
+    const receipts = order.payments ?? [];
+    const received = receipts.reduce((sum, receipt) => sum + receipt.amount, 0);
     modal.confirm({
       title: `Xóa ${order.order_code}?`,
-      content:
-        order.status === "PAID"
-          ? (order.settlement_status === "DEBT" && !order.actual_received_amount
-            ? "Đơn ghi nợ sẽ bị hủy và hoàn kho, không có khoản thu để hoàn."
-            : "Đơn sẽ được hủy, đảo tất cả phiếu thu và hoàn kho.")
-          : "Đơn chưa thanh toán sẽ được xóa mềm và nguyên liệu đã trừ sẽ được hoàn về kho.",
+      content: (
+        <Space direction="vertical" size="small">
+          <div>{statusTag(order)} Tổng đơn <strong>{money(order.total_amount)} đ</strong></div>
+          {received > 0 && (
+            <div>
+              Đảo {receipts.length} phiếu thu, trừ <strong>{money(received)} đ</strong> khỏi các quỹ đã nhận.
+              OC11 chỉ ghi nhận việc hoàn tiền trên sổ.
+            </div>
+          )}
+          {order.debt_remaining > 0 && (
+            <div>Giảm công nợ của khách <strong>{money(order.debt_remaining)} đ</strong>.</div>
+          )}
+          <div>{order.stock_deducted ? "Hoàn kho phần nguyên liệu đã trừ." : "Đơn chưa trừ kho."}</div>
+        </Space>
+      ),
       okText: "Xóa đơn",
       cancelText: "Không",
       okButtonProps: { danger: true },
+      autoFocusButton: "cancel",
       onOk: async () => {
         setVoiding(true);
         try {
-          const updated = await voidSaleOrder(order.id);
+          const updated = await voidSaleOrder(id, undefined, version);
           setSelected((current) => (current?.id === updated.id ? updated : current));
           if (updated.receipt_image_saved === false)
             messageApi.warning("Đơn đã hủy. Kiểm tra và bỏ ảnh cũ trong thư mục hóa đơn.", 7);
-          await load();
-          messageApi.success(
-            order.status === "PAID" && order.actual_received_amount
-              ? "Đã xóa đơn, hoàn tiền và hoàn kho."
-              : "Đã xóa đơn và hoàn kho."
-          );
+          messageApi.success(received > 0
+            ? `Đã xóa đơn và đảo ${receipts.length} phiếu thu.`
+            : order.stock_deducted ? "Đã xóa đơn và hoàn kho." : "Đã xóa đơn.");
         } catch (error) {
           messageApi.error(
-            error instanceof Error ? error.message : "Không xóa được đơn."
+            error instanceof Error ? error.message : "Không xóa được đơn.", 6
           );
+          // A linked order may be outside the current list filters. Only read it
+          // again after failure, never retry the void with a newer version.
+          if (selected?.id === id) {
+            const latest = await getSaleOrder(id).catch(() => null);
+            setSelected(current => current?.id === id ? latest : current);
+          }
         } finally {
+          await load();
           setVoiding(false);
         }
       }
