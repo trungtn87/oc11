@@ -1,4 +1,4 @@
-﻿import sqlite3
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -614,3 +614,83 @@ def test_replaying_debt_payment_returns_original_vouchers_without_paying_twice(r
         count = conn.execute("SELECT COUNT(*) FROM fund_transactions WHERE direction='OUT'").fetchone()[0]
         assert count == len(first.json()["created_ids"])
         assert conn.execute("SELECT COUNT(*) FROM purchase_receipts WHERE payment_status='DEBT'").fetchone()[0] == 0
+
+
+def test_debt_receipt_goods_rounding_flows_through_single_and_batch_payment(purchase):
+    client, db, payload, payment, bank, cash = purchase
+    receipt_id = int(payment["source_id"])
+    url = f"/api/purchase-receipts/{receipt_id}"
+
+    # Reject goods_payable_amount on PAID receipts and reject <= 0 when goods_total > 0.
+    assert client.put(url, json={**payload, "goods_payable_amount": 0}).status_code == 422
+    assert client.post("/api/purchase-receipts", json={
+        **payload, "payment_status": "PAID", "goods_payable_amount": 195_000,
+        "payment": {"account_type": "CASH", "fund_account_id": cash},
+    }).status_code == 422
+
+    # Trim 5_000 off goods (200_000 -> 195_000), shipping stays 30_000 -> payable 225_000.
+    edited = client.put(url, json={**payload, "goods_payable_amount": 195_000})
+    assert edited.status_code == 200, edited.text
+    r1 = edited.json()
+    assert r1["goods_total"] == 200_000
+    assert r1["goods_rounding_amount"] == -5_000
+    assert r1["payable_goods_amount"] == 195_000
+    assert r1["total_amount"] == 230_000
+    assert r1["payable_amount"] == 225_000
+    assert r1["actual_paid_amount"] is None
+
+    # Updating shipping fee preserves goods rounding when goods_total is unchanged.
+    edited_ship = client.put(url, json={**payload, "shipping_fee": 40_000})
+    assert edited_ship.status_code == 200, edited_ship.text
+    assert edited_ship.json()["goods_rounding_amount"] == -5_000
+    assert edited_ship.json()["payable_amount"] == 235_000
+    edited_back = client.put(url, json={**payload, "shipping_fee": 30_000})
+    assert edited_back.status_code == 200
+
+    # Supplier debt report reflects the trimmed payable amount.
+    rows_resp = client.get("/api/reports/rows?view=receipts&start=2026-10-01&end=2026-10-31").json()
+    debt_row = next(row for row in rows_resp["items"] if row["id"] == receipt_id)
+    assert debt_row["due"] == 225_000
+
+    # Paying the original unrounded amount (230_000) is rejected; payable 225_000 succeeds.
+    assert client.post("/api/fund-transactions", json={**payment, "amount": 230_000}).status_code == 422
+    paid_single = client.post("/api/fund-transactions", json={**payment, "amount": 225_000})
+    assert paid_single.status_code == 201, paid_single.text
+    assert balances(client) == {bank: 5_000, cash: 970_000}
+    assert client.get(url).json()["actual_paid_amount"] == 225_000
+
+    # Create a second receipt with 3_000 trimmed and verify batch payment + void preserves rounding.
+    r2 = client.post("/api/purchase-receipts", json={**payload, "shipping_fee": 0, "goods_payable_amount": 197_000}).json()
+    r3 = client.post("/api/purchase-receipts", json={**payload, "shipping_fee": 10_000}).json()
+    assert r2["payable_amount"] == 197_000
+    batch_pay = {
+        "account_type": "CASH", "fund_account_id": cash, "direction": "OUT",
+        "transaction_type": "NORMAL", "transaction_time": "2026-10-08T10:30",
+        "category_id": payment["category_id"], "amount": 407_000,
+        "source_type": "PURCHASE_RECEIPT_BATCH", "shipping_fund_account_id": cash,
+        "expected_shipping_fee": 10_000,
+        "purchase_batch": {
+            "supplier_id": payload["supplier_id"],
+            "receipts": [
+                {"id": r2["id"], "total_amount": 197_000, "shipping_fee": 0},
+                {"id": r3["id"], "total_amount": 210_000, "shipping_fee": 10_000},
+            ],
+        },
+    }
+    res = client.post("/api/fund-transactions", json=batch_pay)
+    assert res.status_code == 201, res.text
+    goods_tx, shipping_tx = res.json()["created_ids"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(
+            "SELECT source_component, amount FROM fund_transactions WHERE id IN (?, ?) ORDER BY id",
+            (goods_tx, shipping_tx),
+        ).fetchall() == [("GOODS", 397_000), ("SHIPPING", 10_000)]
+
+    # Voiding restores DEBT and keeps goods_rounding_amount intact.
+    voided = client.post(f"/api/fund-transactions/{goods_tx}/void-purchase-batch")
+    assert voided.status_code == 200, voided.text
+    restored = client.get(f"/api/purchase-receipts/{r2['id']}").json()
+    assert restored["payment_status"] == "DEBT"
+    assert restored["actual_paid_amount"] is None
+    assert restored["goods_rounding_amount"] == -3_000
+    assert restored["payable_amount"] == 197_000

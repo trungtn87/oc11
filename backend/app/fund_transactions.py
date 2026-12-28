@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 import sqlite3
 import uuid
@@ -343,7 +343,7 @@ def validate_purchase_batch(
         raise HTTPException(422, "Không được chọn trùng phiếu nhập.")
     receipts = connection.execute(
         """
-        SELECT id, supplier_id, goods_total, shipping_fee, total_amount, payment_status, is_void
+        SELECT id, supplier_id, goods_total, goods_rounding_amount, shipping_fee, total_amount, payment_status, is_void
         FROM purchase_receipts WHERE id IN (SELECT value FROM json_each(?))
         """,
         (json.dumps(list(expected)),),
@@ -352,18 +352,20 @@ def validate_purchase_batch(
         raise HTTPException(404, "Không tìm thấy đầy đủ các phiếu nhập đã chọn.")
     for row in receipts:
         item = expected[row["id"]]
+        payable_goods = int(row["goods_total"]) + int(row["goods_rounding_amount"] or 0)
+        payable_total = payable_goods + int(row["shipping_fee"])
         if row["supplier_id"] != batch.supplier_id:
             raise HTTPException(422, "Các phiếu nhập phải thuộc cùng nhà cung cấp đã chọn.")
         if row["is_void"] or row["payment_status"] != "DEBT":
             raise HTTPException(409, "Có phiếu nhập đã hủy hoặc đã thanh toán. Vui lòng chọn lại.")
         if (
-            min(row["goods_total"], row["shipping_fee"]) < 0
-            or row["total_amount"] != item.total_amount
+            min(row["goods_total"], payable_goods, row["shipping_fee"]) < 0
+            or payable_total != item.total_amount
             or row["shipping_fee"] != item.shipping_fee
             or row["goods_total"] + row["shipping_fee"] != row["total_amount"]
         ):
             raise HTTPException(409, "Tiền hàng hoặc phí vận chuyển đã thay đổi. Vui lòng chọn lại.")
-    goods_total = sum(int(row["goods_total"]) for row in receipts)
+    goods_total = sum(int(row["goods_total"]) + int(row["goods_rounding_amount"] or 0) for row in receipts)
     shipping_total = sum(int(row["shipping_fee"]) for row in receipts)
     if goods_total + shipping_total != amount:
         raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền các phiếu nhập.")
@@ -396,7 +398,7 @@ def purchase_debt_parts(
         raise HTTPException(422, "Thiếu phiếu nhập cần thanh toán.")
     receipt = connection.execute(
         """
-        SELECT id, supplier_id, goods_total, shipping_fee, total_amount, payment_status, is_void
+        SELECT id, supplier_id, goods_total, goods_rounding_amount, shipping_fee, total_amount, payment_status, is_void
         FROM purchase_receipts WHERE id = ?
         """,
         (source_id,),
@@ -412,12 +414,12 @@ def purchase_debt_parts(
         and payload.expected_supplier_id != receipt["supplier_id"]
     ):
         raise HTTPException(409, "Nhà cung cấp đã thay đổi. Vui lòng mở lại phiếu nhập.")
-    if payload.amount != receipt["total_amount"]:
-        raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền phiếu nhập.")
-
-    goods = int(receipt["goods_total"])
+    goods = int(receipt["goods_total"]) + int(receipt["goods_rounding_amount"] or 0)
     shipping = int(receipt["shipping_fee"])
-    if min(goods, shipping) < 0 or goods + shipping != payload.amount:
+    payable_total = goods + shipping
+    if payload.amount != payable_total:
+        raise HTTPException(422, "Số tiền trả nợ phải bằng tổng tiền phiếu nhập.")
+    if min(goods, shipping) < 0 or receipt["goods_total"] + shipping != receipt["total_amount"]:
         raise HTTPException(409, "Tiền hàng hoặc phí vận chuyển đã thay đổi. Vui lòng mở lại phiếu nhập.")
     return str(receipt["id"]), split_debt_parts(payload, goods, shipping)
 
@@ -764,7 +766,8 @@ def create_fund_transaction(
                 updated = connection.execute(
                     """
                     UPDATE purchase_receipts
-                    SET version = version + 1, payment_status = 'PAID', actual_paid_amount = total_amount,
+                    SET version = version + 1, payment_status = 'PAID',
+                        actual_paid_amount = total_amount + goods_rounding_amount,
                         batch_payment_id = ?, payment_reference_code = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id IN (SELECT value FROM json_each(?)) AND payment_status = 'DEBT' AND is_void = 0
                     """,
@@ -981,7 +984,8 @@ def active_purchase_batch(
     receipts = connection.execute(
         """
         SELECT r.id, r.receipt_code, r.supplier_id, s.name AS supplier_name,
-               r.goods_total, r.shipping_fee, r.total_amount,
+               r.goods_total, r.goods_rounding_amount, r.shipping_fee,
+               (r.total_amount + r.goods_rounding_amount) AS total_amount,
                r.actual_paid_amount, r.payment_reference_code, r.payment_status, r.is_void
         FROM purchase_receipts r LEFT JOIN suppliers s ON s.id = r.supplier_id
         WHERE r.batch_payment_id = ? ORDER BY r.id
@@ -989,7 +993,7 @@ def active_purchase_batch(
         (primary["id"],),
     ).fetchall()
     total_amount = sum(row["total_amount"] for row in receipts)
-    goods_total = sum(row["goods_total"] for row in receipts)
+    goods_total = sum(row["goods_total"] + row["goods_rounding_amount"] for row in receipts)
     shipping_total = sum(row["shipping_fee"] for row in receipts)
     legacy = primary["source_component"] is None and len(vouchers) == 1
     amounts_match = (
@@ -1229,7 +1233,8 @@ def list_fund_transactions(
                 t.source_id,
                 CASE WHEN t.source_type = 'PURCHASE_RECEIPT_BATCH' THEN (
                     SELECT json_group_array(json_object(
-                        'id', r.id, 'receipt_code', r.receipt_code, 'total_amount', r.total_amount
+                        'id', r.id, 'receipt_code', r.receipt_code,
+                        'total_amount', r.total_amount + r.goods_rounding_amount
                     )) FROM purchase_receipts r
                     WHERE r.batch_payment_id = t.id
                        OR (t.group_id IS NOT NULL AND r.batch_payment_id = (

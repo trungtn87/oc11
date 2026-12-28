@@ -1,4 +1,4 @@
-﻿import { useRef, useEffect, useMemo, useState } from "react";
+import { useRef, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Button,
@@ -304,11 +304,9 @@ export default function PurchaseOrdersPage({
     }
     if (shippingFee === null) return "Nhập phí vận chuyển bằng số đồng nguyên, ví dụ 0 hoặc 30.000.";
     if (totalAmount === null) return "Tổng tiền phiếu nhập quá lớn.";
-    if (paymentStatus === "PAID") {
-      if (goodsPaidAmount === null) return "Nhập tiền thực trả bằng số đồng nguyên.";
-      if (invalidPaid) return "Tiền thực trả cho hàng phải lớn hơn 0.";
-      if (actualPaid === null) return "Tổng thực chi quá lớn.";
-    }
+    if (goodsPaidAmount === null) return "Nhập tiền thực trả bằng số đồng nguyên.";
+    if (invalidPaid) return "Tiền thực trả cho hàng phải lớn hơn 0.";
+    if (actualPaid === null) return paymentStatus === "PAID" ? "Tổng thực chi quá lớn." : "Tổng thực trả quá lớn.";
     return "";
   };
   const amountError = getAmountError();
@@ -408,9 +406,13 @@ export default function PurchaseOrdersPage({
     setEditingReceipt(mode === "edit" ? receipt : null);
     setReplacingReceiptId(mode === "replace" ? receipt.id : null);
     setShippingText(String(receipt.shipping_fee));
-    setPaidText(mode === "edit" && receipt.payment_status === "PAID"
-      ? String(receipt.goods_paid_amount ?? (receipt.actual_paid_amount ?? receipt.total_amount) - receipt.shipping_fee)
-      : null);
+    setPaidText(
+      mode === "edit" && receipt.payment_status === "PAID"
+        ? String(receipt.goods_paid_amount ?? (receipt.actual_paid_amount ?? receipt.total_amount) - receipt.shipping_fee)
+        : mode === "edit" && receipt.payment_status === "DEBT" && receipt.goods_rounding_amount
+          ? String(receipt.payable_goods_amount ?? receipt.goods_total + receipt.goods_rounding_amount)
+          : null
+    );
     form.resetFields();
     form.setFieldsValue({
       supplier_id: receipt.supplier_id,
@@ -571,6 +573,7 @@ export default function PurchaseOrdersPage({
         description: values.description?.trim() || null,
         shipping_fee: shippingFee,
         goods_paid_amount: values.payment_status === "PAID" ? goodsPaidAmount : null,
+        goods_payable_amount: values.payment_status === "DEBT" ? goodsPaidAmount : null,
         payment_status: values.payment_status,
         payment:
           values.payment_status === "PAID"
@@ -803,6 +806,12 @@ export default function PurchaseOrdersPage({
     }
   };
 
+  const receiptGoodsPayable = (row: PurchaseReceipt) =>
+    row.payable_goods_amount ?? row.goods_total + (row.goods_rounding_amount ?? 0);
+
+  const receiptPayable = (row: PurchaseReceipt) =>
+    row.payable_amount ?? row.total_amount + (row.goods_rounding_amount ?? 0);
+
   const preparePayment = (selected: PurchaseReceipt[]) => {
     if (!selected.length) return;
     const receipt = selected[0];
@@ -810,7 +819,7 @@ export default function PurchaseOrdersPage({
       const note = "Phiếu nhập " + selected.map((row) => row.receipt_code).join(", ");
       onPayDebt({
         direction: "OUT",
-        amount: selected.reduce((sum, row) => sum + row.total_amount, 0),
+        amount: selected.reduce((sum, row) => sum + receiptPayable(row), 0),
         shipping_fee: selected.reduce((sum, row) => sum + row.shipping_fee, 0),
         category_name: "Thanh toán nhà cung cấp",
         description: `Thanh toán gộp ${selected.length} phiếu nhập - ${receipt.supplier_name}`,
@@ -818,14 +827,18 @@ export default function PurchaseOrdersPage({
         source_type: "PURCHASE_RECEIPT_BATCH",
         purchase_batch: {
           supplier_id: receipt.supplier_id,
-          receipts: selected.map(({ id, total_amount, shipping_fee }) => ({ id, total_amount, shipping_fee }))
+          receipts: selected.map((row) => ({
+            id: row.id,
+            total_amount: receiptPayable(row),
+            shipping_fee: row.shipping_fee
+          }))
         }
       });
       return;
     }
     onPayDebt({
       direction: "OUT",
-      amount: receipt.total_amount,
+      amount: receiptPayable(receipt),
       shipping_fee: receipt.shipping_fee,
       category_name: "Thanh toán nhà cung cấp",
       description: `Thanh toán phiếu nhập ${receipt.receipt_code} - ${receipt.supplier_name}`,
@@ -899,7 +912,18 @@ export default function PurchaseOrdersPage({
       key: "total_amount",
       width: "11%",
       align: "right",
-      render: (value: number) => <Text strong>{money(value)}</Text>
+      render: (value: number, row) => {
+        const rounding = row.goods_rounding_amount ?? 0;
+        const payable = receiptPayable(row);
+        if (row.payment_status === "DEBT" && rounding !== 0) {
+          return (
+            <div title={`Tổng tính: ${money(value)} đ (${rounding > 0 ? "+" : ""}${money(rounding)} đ)`}>
+              <Text strong>{money(payable)}</Text>
+            </div>
+          );
+        }
+        return <Text strong>{money(value)}</Text>;
+      }
     },
     {
       title: "Nguồn tiền",
@@ -1092,6 +1116,7 @@ export default function PurchaseOrdersPage({
             <strong className="purchase-footer-total">
               {amountError ? <Text type="danger" role="alert">{amountError}</Text>
                 : paymentStatus === "PAID" ? `Tổng thực chi ${showDong(actualPaid)}`
+                : roundingDifference ? `Tổng thực trả ${showDong(actualPaid)}`
                 : `Tổng phiếu ${showDong(totalAmount)}`}
             </strong>
             <div>{buttons}</div>
@@ -1409,30 +1434,26 @@ export default function PurchaseOrdersPage({
                 <div className="purchase-grand-total">
                   <span>Tổng thanh toán</span><strong>{showDong(totalAmount)}</strong>
                 </div>
-                {paymentStatus === "PAID" && (
-                  <>
-                    <div className="purchase-actual-paid">
-                      <span>Tiền thực trả cho hàng</span>
-                      <DongInput
-                        aria-label="Tiền thực trả cho hàng"
-                        value={paidText ?? goodsTotal?.toString() ?? ""}
-                        status={paidText !== null && invalidPaid ? "error" : undefined}
-                        onChange={setPaidText}
-                      />
-                    </div>
-                    <div className="purchase-rounding-difference">
-                      <span>Chênh lệch làm tròn tiền hàng</span>
-                      <strong>
-                        {roundingDifference !== null && roundingDifference > 0 ? "+" : ""}
-                        {showDong(roundingDifference)}
-                      </strong>
-                    </div>
-                    <div className="purchase-grand-total">
-                      <span>Tổng thực chi (hàng + vận chuyển)</span>
-                      <strong>{showDong(actualPaid)}</strong>
-                    </div>
-                  </>
-                )}
+                <div className="purchase-actual-paid">
+                  <span>Tiền thực trả cho hàng</span>
+                  <DongInput
+                    aria-label="Tiền thực trả cho hàng"
+                    value={paidText ?? goodsTotal?.toString() ?? ""}
+                    status={paidText !== null && invalidPaid ? "error" : undefined}
+                    onChange={setPaidText}
+                  />
+                </div>
+                <div className="purchase-rounding-difference">
+                  <span>Chênh lệch làm tròn tiền hàng</span>
+                  <strong>
+                    {roundingDifference !== null && roundingDifference > 0 ? "+" : ""}
+                    {showDong(roundingDifference)}
+                  </strong>
+                </div>
+                <div className="purchase-grand-total">
+                  <span>{paymentStatus === "PAID" ? "Tổng thực chi (hàng + vận chuyển)" : "Tổng thực trả (hàng + vận chuyển)"}</span>
+                  <strong>{showDong(actualPaid)}</strong>
+                </div>
               </div>
             </div>
           </Card>
@@ -1597,14 +1618,14 @@ export default function PurchaseOrdersPage({
             columns={[
               { title: "Số phiếu", dataIndex: "receipt_code" },
               { title: "Ngày nhập", dataIndex: "receipt_time", render: formatDateTime },
-              { title: "Tiền hàng", dataIndex: "goods_total", align: "right", render: money },
+              { title: "Tiền hàng", dataIndex: "goods_total", align: "right", render: (_, row) => money(receiptGoodsPayable(row)) },
               { title: "Phí VC", dataIndex: "shipping_fee", align: "right", render: money },
-              { title: "Tổng tiền", dataIndex: "total_amount", align: "right", render: money }
+              { title: "Tổng tiền", dataIndex: "total_amount", align: "right", render: (_, row) => money(receiptPayable(row)) }
             ]}
           />
           <div style={{ marginTop: 16, textAlign: "right" }} aria-live="polite">
             Đã chọn {debtPicker.selected.length}/{debtPicker.choices.length} phiếu · Tổng thanh toán{" "}
-            <Text strong>{money(debtPicker.selected.reduce((sum, row) => sum + row.total_amount, 0))} đ</Text>
+            <Text strong>{money(debtPicker.selected.reduce((sum, row) => sum + receiptPayable(row), 0))} đ</Text>
           </div>
         </Modal>
       )}
@@ -1716,6 +1737,21 @@ export default function PurchaseOrdersPage({
                   <Text type="secondary">Tổng thực chi</Text>
                   <strong>{money(viewReceipt.actual_paid_amount ?? viewReceipt.total_amount)} đ</strong>
                 </div>
+              )}
+              {viewReceipt.payment_status === "DEBT" && (viewReceipt.goods_rounding_amount ?? 0) !== 0 && (
+                <>
+                  <div>
+                    <Text type="secondary">Chênh lệch làm tròn</Text>
+                    <strong>
+                      {(viewReceipt.goods_rounding_amount ?? 0) > 0 ? "+" : ""}
+                      {money(viewReceipt.goods_rounding_amount ?? 0)} đ
+                    </strong>
+                  </div>
+                  <div>
+                    <Text type="secondary">Tổng thực trả</Text>
+                    <strong>{money(receiptPayable(viewReceipt))} đ</strong>
+                  </div>
+                </>
               )}
             </div>
             <Table

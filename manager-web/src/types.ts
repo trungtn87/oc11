@@ -1,4 +1,4 @@
-﻿export type ItemGroup = {
+export type ItemGroup = {
   id: number;
   name: string;
   note: string | null;
@@ -289,8 +289,11 @@ export type PurchaseReceipt = {
   receipt_time: string;
   description: string | null;
   goods_total: number;
+  goods_rounding_amount?: number;
+  payable_goods_amount?: number;
   shipping_fee: number;
   total_amount: number;
+  payable_amount?: number;
   actual_paid_amount: number | null;
   goods_paid_amount: number | null;
   payment_status: PurchasePaymentStatus;
@@ -319,6 +322,7 @@ export type PurchaseReceiptInput = {
   shipping_fee: number;
   actual_paid_amount?: number | null; // Legacy: includes shipping fee
   goods_paid_amount?: number | null; // Preferred: excludes shipping fee
+  goods_payable_amount?: number | null; // For DEBT receipts: agreed goods amount excluding shipping fee
   payment_status: PurchasePaymentStatus;
   payment?: {
     account_type: FundAccountType;
