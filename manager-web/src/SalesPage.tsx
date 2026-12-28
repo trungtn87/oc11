@@ -1,7 +1,8 @@
 import { useToday } from "./dashboardData";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLatestRequest } from "./useLatestRequest";
 import {
+  Alert,
   Button,
   Card,
   Input,
@@ -18,8 +19,10 @@ import type { TableProps } from "antd";
 import ReceiptImageButton from "./ReceiptImageButton";
 import OrderRevisions from "./reports/OrderRevisions";
 
+import { purchaseSyncId } from "./purchaseSyncId";
 import {
-  createSaleOrder,
+  ApiError,
+  checkoutSale,
   createSurchargePreset,
   getFundAccounts,
   getPosCustomers,
@@ -158,6 +161,13 @@ function periodLabel(period: SalesPeriod) {
   return "Tùy chọn";
 }
 
+const checkoutChoices = [
+  { mode: "OPEN", label: "LƯU CHỜ THANH TOÁN" },
+  { mode: "DEBT", label: "GHI NỢ" },
+  { mode: "PAID", label: "THANH TOÁN" }
+] as const;
+type CheckoutMode = typeof checkoutChoices[number]["mode"];
+
 export function SalesPosPage({
   onOpenOrders,
   editingOrder,
@@ -188,7 +198,10 @@ export function SalesPosPage({
   const [surchargeAmount, setSurchargeAmount] = useState<number>(0);
   const [surchargePresetId, setSurchargePresetId] = useState<number>();
   const [lastReceipt, setLastReceipt] = useState<SaleOrder | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<CheckoutMode | null>(null);
+  const checkoutId = useRef<string | null>(null);
+  const checkoutButtons = useRef<HTMLDivElement>(null);
+  const [checkoutWarning, setCheckoutWarning] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadedEditOrderId, setLoadedEditOrderId] = useState<number | null>(null);
   const [orderTimeLocal, setOrderTimeLocal] = useState(() =>
@@ -205,6 +218,10 @@ export function SalesPosPage({
   const [messageApi, messageContext] = message.useMessage();
   const [modal, modalContext] = Modal.useModal();
   const beginCustomers = useLatestRequest();
+
+  useEffect(() => {
+    if (checkoutWarning) checkoutButtons.current?.scrollIntoView({ block: "nearest" });
+  }, [checkoutWarning]);
 
   useEffect(() => {
     let cancelled = false;
@@ -627,7 +644,7 @@ export function SalesPosPage({
     }
   };
 
-  const checkout = async (mode: "OPEN" | "DEBT" | "PAID") => {
+  const checkout = async (mode: CheckoutMode) => {
     if (saving) return;
     if (!cart.length) {
       messageApi.warning("Chưa có món trong đơn.");
@@ -655,13 +672,9 @@ export function SalesPosPage({
       return;
     }
 
+    const orderTime = orderTimeLocal.length === 16 ? `${orderTimeLocal}:00` : orderTimeLocal;
     const orderPayload = {
-      // Preserve the exact timestamp when the minute-precision input was untouched.
-      order_time: editingOrder && orderTimeLocal === toLocalDateTimeInput(editingOrder.order_time)
-        ? undefined
-        : orderTimeLocal.length === 16 ? `${orderTimeLocal}:00` : orderTimeLocal,
       customer_id: customerId ?? null,
-      note: editingOrder?.note ?? null,
       items: cart.map((line) => ({
         id: line.id,
         note: line.note,
@@ -677,17 +690,11 @@ export function SalesPosPage({
         name: surcharge.name,
         amount: surcharge.amount
       })),
-      // Both Web and POS now use the same canonical settlement states.
-      // Legacy payment_status=DEBT remains OPEN for installed old clients.
-      settlement_target: editingOrder ? target : null,
-      fund_account_id:
-        editingOrder && target === "PAID" ? fundAccountId ?? null : null,
-      actual_received_amount:
-        editingOrder && target === "PAID" ? Math.round(actualReceived) : null
+      fund_account_id: target === "PAID" ? fundAccountId ?? null : null,
+      actual_received_amount: target === "PAID" ? Math.round(actualReceived) : null
     };
 
-    setSaving(true);
-    let created: SaleOrder | null = null;
+    setSaving(mode);
     try {
       if (editingOrder) {
         const reopening = editingOrder.status === "PAID" && target === "OPEN";
@@ -707,6 +714,10 @@ export function SalesPosPage({
         }
         const updated = await updateSaleOrder(editingOrder.id, {
           ...orderPayload,
+          // Preserve the exact timestamp when the minute-precision input was untouched.
+          order_time: orderTimeLocal === toLocalDateTimeInput(editingOrder.order_time) ? undefined : orderTime,
+          note: editingOrder.note ?? null,
+          settlement_target: target,
           expected_version: editingOrder.version,
           allow_reopen_paid: reopening || undefined
         });
@@ -723,27 +734,26 @@ export function SalesPosPage({
         return;
       }
 
-      created = await createSaleOrder(orderPayload);
-      if (target === "PAID") {
-        const paid = await paySaleOrder(created.id, {
-          payment_method: accountType,
-          fund_account_id: fundAccountId as number,
-          expected_total_amount: created.total_amount,
-          actual_received_amount: Math.round(actualReceived)
-        });
-        setLastReceipt(paid);
-        if (paid.receipt_image_saved === false)
-          messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Chọn Ảnh hóa đơn để tải lại.", 7);
-        messageApi.success(`Đã thanh toán ${paid.order_code}. Kho chỉ trừ một lần.`);
-      } else if (target === "DEBT") {
-        const debt = await paySaleOrder(created.id, {
-          payment_method: "DEBT",
-          customer_id: customerId,
-          expected_total_amount: created.total_amount
-        });
-        messageApi.success(`Đã ghi nợ ${debt.order_code}. Chưa thu tiền vào quỹ.`);
+      // Keep the same key on retries, even if someone edits the cart after a lost response.
+      checkoutId.current ??= purchaseSyncId();
+      const created = await checkoutSale({
+        ...orderPayload,
+        client_sync_id: checkoutId.current,
+        order_time: orderTime,
+        settlement: target === "PAID" ? accountType : target,
+        expected_total_amount: total
+      });
+      checkoutId.current = null;
+      setCheckoutWarning("");
+      if (created.status === "OPEN") {
+        messageApi.success(`Đã lưu ${created.order_code} chờ thanh toán. Chưa ghi nợ.`);
+      } else if (created.settlement_status === "DEBT") {
+        messageApi.success(`Đã ghi nợ ${created.order_code}. Chưa thu tiền vào quỹ.`);
       } else {
-        messageApi.success(`Đã lưu ${created.order_code} chờ thanh toán; chưa phải công nợ.`);
+        setLastReceipt(created);
+        if (created.receipt_image_saved === false)
+          messageApi.warning("Đã thu tiền nhưng chưa tự lưu được ảnh. Chọn Ảnh hóa đơn để tải lại.", 7);
+        messageApi.success(`Đã thanh toán ${created.order_code}.`);
       }
 
       setCart([]);
@@ -753,25 +763,19 @@ export function SalesPosPage({
       setActualReceived(0);
       setOrderTimeLocal(toLocalDateTimeInput(new Date()));
     } catch (error) {
-      if (created && target !== "OPEN") {
-        setCart([]);
-        setOrderSurcharges([]);
-        setCustomerId(undefined);
-        setActualTouched(false);
-        setActualReceived(0);
-        messageApi.error(
-          `Đã lưu ${created.order_code} ở trạng thái chờ thanh toán; ` +
-          (error instanceof Error ? error.message : "chưa kết thúc giao dịch.") +
-          " Có thể xử lý tiếp trong danh sách đơn."
+      if (!editingOrder && error instanceof ApiError && error.detail?.code === "SALE_CHECKOUT_CONFLICT") {
+        setCheckoutWarning(error.message);
+      } else if (!editingOrder && (!(error instanceof ApiError) || error.status === 408 || (error.status ?? 500) >= 500)) {
+        const label = checkoutChoices.find((choice) => choice.mode === mode)?.label;
+        setCheckoutWarning(
+          `Chưa rõ kết quả. Giữ nguyên đơn và bấm lại “${label}”. Nếu rời trang, hãy kiểm tra danh sách trước khi lập lại.`
         );
       } else {
-        messageApi.error(
-          error instanceof Error ? error.message :
-            editingOrder ? "Không sửa được đơn bán." : "Không lưu được đơn bán."
-        );
+        setCheckoutWarning("");
+        messageApi.error(error instanceof Error ? error.message : "Không sửa được đơn bán.");
       }
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   };
 
@@ -796,7 +800,7 @@ export function SalesPosPage({
         </Space>
       </div>
 
-      <div className="sales-pos-layout">
+      <div className="sales-pos-layout" inert={Boolean(saving && !editingOrder)}>
         <Card className="sales-menu-panel" loading={loading}>
           <div className="sales-menu-toolbar">
             <Input.Search
@@ -1108,31 +1112,34 @@ export function SalesPosPage({
               </Text>
             )}
 
+            {!editingOrder && checkoutWarning && (
+              <Alert type="warning" showIcon message={checkoutWarning}
+                action={onOpenOrders && <Button size="small" onClick={onOpenOrders}>Xem đơn</Button>} />
+            )}
             {editingOrder ? (
               <Button
                 type="primary"
                 size="large"
                 block
-                loading={saving}
+                loading={Boolean(saving)}
                 disabled={!cart.length}
                 onClick={() => void checkout("OPEN")}
               >
                 LƯU THAY ĐỔI
               </Button>
             ) : (
-              <div className="sales-checkout-choices">
-                <Button
-                  size="large" loading={saving} disabled={!cart.length}
-                  onClick={() => void checkout("OPEN")}
-                >LƯU CHỜ THANH TOÁN</Button>
-                <Button
-                  size="large" loading={saving} disabled={!cart.length}
-                  onClick={() => void checkout("DEBT")}
-                >GHI NỢ</Button>
-                <Button
-                  type="primary" size="large" loading={saving}
-                  disabled={!cart.length} onClick={() => void checkout("PAID")}
-                >THANH TOÁN</Button>
+              <div className="sales-checkout-choices" ref={checkoutButtons}>
+                {checkoutChoices.map(({ mode, label }) => (
+                  <Button
+                    key={mode}
+                    type={mode === "PAID" ? "primary" : "default"}
+                    size="large"
+                    disabled={!cart.length || Boolean(saving)}
+                    onClick={() => void checkout(mode)}
+                  >
+                    {saving === mode ? "ĐANG LƯU…" : label}
+                  </Button>
+                ))}
               </div>
             )}
           </div>

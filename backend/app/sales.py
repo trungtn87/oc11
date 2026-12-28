@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
 from fastapi.responses import Response
@@ -60,6 +61,19 @@ class SaleOrderInput(BaseModel):
     # Canonical tri-state choice. The legacy payment_status=DEBT still means OPEN
     # for old installed clients; do not silently close their active tables.
     settlement_target: Literal["OPEN", "DEBT", "PAID"] | None = None
+    fund_account_id: int | None = None
+    actual_received_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
+
+
+class SaleCheckoutInput(BaseModel, extra="forbid"):
+    """One submission of a new sale from Web management."""
+    client_sync_id: UUID
+    settlement: Literal["OPEN", "DEBT", "CASH", "BANK"]
+    expected_total_amount: int = Field(ge=0, le=2**63 - 1)
+    order_time: str = Field(min_length=1)
+    customer_id: int | None = None
+    items: list[SaleOrderItemInput] = Field(min_length=1)
+    surcharges: list[SaleSurchargeInput] = Field(default_factory=list)
     fund_account_id: int | None = None
     actual_received_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
 
@@ -1421,94 +1435,152 @@ def download_receipt(order_id: int) -> Response:
     })
 
 
+def _insert_order(connection: sqlite3.Connection, payload: SaleOrderInput) -> sqlite3.Row:
+    order_time = normalize_datetime(payload.order_time)
+    ensure_customer(connection, payload.customer_id)
+    order_type = payload.order_type or (
+        "DINE_IN" if payload.table_id is not None else "TAKEAWAY"
+    )
+    table_id = ensure_table_for_order(
+        connection,
+        order_type=order_type,
+        table_id=payload.table_id,
+    )
+    guest_count = int(payload.guest_count or 0)
+    order_day = business_day(order_time).isoformat()
+    order_code = next_order_code(connection)
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO sales_orders (
+                order_code,
+                order_time,
+                business_day,
+                status,
+                order_type,
+                table_id,
+                guest_count,
+                customer_id,
+                total_amount,
+                note,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (
+                order_code,
+                order_time,
+                order_day,
+                order_type,
+                table_id,
+                guest_count,
+                payload.customer_id,
+                clean_text(payload.note),
+            ),
+        )
+    except sqlite3.IntegrityError as exc:
+        if table_id is not None and (
+            "ux_sales_orders_open_table" in str(exc) or "sales_orders.table_id" in str(exc)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bàn vừa được mở bởi một đơn khác.",
+            ) from exc
+        raise
+    order_id = int(cursor.lastrowid)
+    ensure_sale_days_open(
+        connection, order_id, "CREATE", order_day,
+        allow_closed_day=payload.allow_closed_day,
+        closed_day_reason=payload.closed_day_reason,
+    )
+    total = insert_order_items(connection, order_id, payload.items)
+    total += insert_order_surcharges(
+        connection,
+        order_id,
+        payload.surcharges,
+    )
+    connection.execute(
+        "UPDATE sales_orders SET total_amount = ? WHERE id = ?",
+        (total, order_id),
+    )
+    record_order_stock(
+        connection,
+        order_id,
+        movement_time=order_time,
+    )
+    row = select_order(connection, order_id)
+    assert row is not None
+    return row
+
+
 @router.post(
     "/orders",
     response_model=SaleOrderOutput,
     status_code=status.HTTP_201_CREATED,
 )
 def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
-    order_time = normalize_datetime(payload.order_time)
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        ensure_customer(connection, payload.customer_id)
-        order_type = payload.order_type or (
-            "DINE_IN" if payload.table_id is not None else "TAKEAWAY"
-        )
-        table_id = ensure_table_for_order(
-            connection,
-            order_type=order_type,
-            table_id=payload.table_id,
-        )
-        guest_count = int(payload.guest_count or 0)
-        order_day = business_day(order_time).isoformat()
-        order_code = next_order_code(connection)
-        try:
-            cursor = connection.execute(
-                """
-                INSERT INTO sales_orders (
-                    order_code,
-                    order_time,
-                    business_day,
-                    status,
-                    order_type,
-                    table_id,
-                    guest_count,
-                    customer_id,
-                    total_amount,
-                    note,
-                    created_at,
-                    updated_at
-                )
-                VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                """,
-                (
-                    order_code,
-                    order_time,
-                    order_day,
-                    order_type,
-                    table_id,
-                    guest_count,
-                    payload.customer_id,
-                    clean_text(payload.note),
-                ),
+        output = order_to_output(connection, _insert_order(connection, payload))
+        connection.commit()
+
+    request_backup(reason="sale-order-created")
+    return output
+
+
+@router.post("/checkout", response_model=SaleOrderOutput, status_code=status.HTTP_201_CREATED)
+def checkout_sale(payload: SaleCheckoutInput) -> SaleOrderOutput:
+    sync_id = str(payload.client_sync_id)
+    contents = payload.model_dump_json(exclude={"client_sync_id"})
+    digest = hashlib.sha256(contents.encode()).hexdigest()
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        # Resolve retries before checking today's prices, funds or closed days.
+        previous = connection.execute(
+            "SELECT * FROM sales_checkout_requests WHERE client_sync_id = ?", (sync_id,)
+        ).fetchone()
+        if previous:
+            order = select_order(connection, previous["order_id"])
+            assert order is not None
+            if previous["payload_hash"] != digest or previous["order_version"] != order["version"]:
+                raise HTTPException(409, {
+                    "code": "SALE_CHECKOUT_CONFLICT",
+                    "message": f"Đã ghi đơn {order['order_code']}. Nội dung đã thay đổi. "
+                               "Hãy đối chiếu trong Đơn bán hàng trước khi lập đơn khác.",
+                })
+            return order_to_output(connection, order)
+
+        if payload.settlement in ("OPEN", "DEBT") and (
+            payload.fund_account_id is not None or payload.actual_received_amount is not None
+        ):
+            raise HTTPException(422, "Đơn chờ thanh toán hoặc ghi nợ không được ghi tiền vào quỹ.")
+        order = _insert_order(connection, SaleOrderInput(
+            order_time=payload.order_time, customer_id=payload.customer_id,
+            items=payload.items, surcharges=payload.surcharges,
+        ))
+        if order["total_amount"] != payload.expected_total_amount:
+            raise HTTPException(409, "Tổng tiền đã thay đổi. Hãy tải lại thực đơn và kiểm tra giá.")
+        if payload.settlement == "OPEN":
+            output = order_to_output(connection, order)
+            reason = "sale-order-created"
+        else:
+            payment = SalePaymentInput(
+                payment_method=payload.settlement, fund_account_id=payload.fund_account_id,
+                actual_received_amount=payload.actual_received_amount,
             )
-        except sqlite3.IntegrityError as exc:
-            if table_id is not None and (
-                "ux_sales_orders_open_table" in str(exc) or "sales_orders.table_id" in str(exc)
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Bàn vừa được mở bởi một đơn khác.",
-                ) from exc
-            raise
-        order_id = int(cursor.lastrowid)
-        ensure_sale_days_open(
-            connection, order_id, "CREATE", order_day,
-            allow_closed_day=payload.allow_closed_day,
-            closed_day_reason=payload.closed_day_reason,
-        )
-        total = insert_order_items(connection, order_id, payload.items)
-        total += insert_order_surcharges(
-            connection,
-            order_id,
-            payload.surcharges,
-        )
+            output = _settle_order(connection, order, payment, normalize_datetime(None))
+            reason = "sale-order-debt" if payload.settlement == "DEBT" else "sale-order-paid"
         connection.execute(
-            "UPDATE sales_orders SET total_amount = ? WHERE id = ?",
-            (total, order_id),
-        )
-        record_order_stock(
-            connection,
-            order_id,
-            movement_time=order_time,
+            """INSERT INTO sales_checkout_requests (client_sync_id, payload_hash, order_id, order_version)
+               VALUES (?, ?, ?, ?)""",
+            (sync_id, digest, output.id, output.version),
         )
         connection.commit()
 
-        row = select_order(connection, order_id)
-        assert row is not None
-        output = order_to_output(connection, row)
-
-    request_backup(reason="sale-order-created")
+    if receipt_image.paid(output):
+        output.receipt_image_saved = receipt_image.sync_archive(output)
+    request_backup(reason=reason)
     return output
 
 
@@ -1778,6 +1850,128 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
     return output
 
 
+def _settle_order(
+    connection: sqlite3.Connection,
+    order: sqlite3.Row,
+    payload: SalePaymentInput,
+    paid_at: str,
+    request_hash: str | None = None,
+) -> SaleOrderOutput:
+    order_id = order["id"]
+    check_order_version(order, payload.expected_version)
+    if (payload.expected_total_amount is not None and
+            payload.expected_total_amount != int(order["total_amount"])):
+        raise HTTPException(
+            status_code=409,
+            detail="Tổng tiền Order đã thay đổi. Tải lại đơn trước khi thanh toán.",
+        )
+    existing_debt = order["status"] == "PAID" and order["settlement_status"] == "DEBT"
+    if order["status"] != "OPEN" and not existing_debt:
+        raise HTTPException(
+            status_code=409,
+            detail="Đơn đã kết thúc thanh toán hoặc đã bị hủy.",
+        )
+
+    method = payload.payment_method
+    if method is None and payload.fund_account_id is not None:
+        # Backward compatible with the existing Web sales page.
+        account = connection.execute(
+            "SELECT type FROM fund_accounts WHERE id = ?",
+            (payload.fund_account_id,),
+        ).fetchone()
+        method = account["type"] if account else None
+    if method not in ("CASH", "BANK", "DEBT"):
+        raise HTTPException(status_code=422, detail="Chọn hình thức thanh toán.")
+
+    if existing_debt and method == "DEBT":
+        raise HTTPException(status_code=409, detail="Đơn đã ghi nợ.")
+    if existing_debt and (payload.request_einvoice or payload.customer_id is not None):
+        raise HTTPException(
+            status_code=409,
+            detail="Thu nợ không được thay đổi thông tin hóa đơn.",
+        )
+
+    customer_id = payload.customer_id if payload.customer_id is not None else order["customer_id"]
+    if customer_id is not None:
+        ensure_customer(connection, customer_id)
+    if method == "DEBT" and customer_id is None:
+        raise HTTPException(status_code=422, detail="Ghi nợ cần chọn khách hàng.")
+    if payload.request_einvoice and customer_id is None and not payload.invoice_buyer:
+        raise HTTPException(status_code=422, detail="Xuất HĐĐT cần chọn khách hàng.")
+
+    if method != "DEBT":
+        if payload.fund_account_id is None:
+            raise HTTPException(status_code=422, detail="Chọn quỹ hoặc tài khoản nhận tiền.")
+        fund = connection.execute(
+            "SELECT type, is_active FROM fund_accounts WHERE id = ?",
+            (payload.fund_account_id,),
+        ).fetchone()
+        if fund is None or not bool(fund["is_active"]) or fund["type"] != method:
+            raise HTTPException(status_code=422, detail="Quỹ không đúng hình thức thanh toán.")
+    elif payload.fund_account_id is not None or payload.actual_received_amount is not None:
+        raise HTTPException(status_code=422, detail="Ghi nợ không được ghi tiền vào quỹ.")
+
+    payment_day = business_day(paid_at).isoformat()
+    ensure_sale_days_open(
+        connection, order_id, "PAY", order["business_day"], payment_day,
+        allow_closed_day=payload.allow_closed_day,
+        closed_day_reason=payload.closed_day_reason,
+    )
+    if not existing_debt:
+        if not stock_processed(order):
+            record_order_stock(connection, order_id, movement_time=order["order_time"])
+        if customer_id is not None:
+            connection.execute(
+                "UPDATE sales_orders SET customer_id = ? WHERE id = ?",
+                (customer_id, order_id),
+            )
+
+    if method == "DEBT":
+        connection.execute(
+            """
+            UPDATE sales_orders
+            SET version = version + 1, status = 'PAID', settlement_status = 'DEBT',
+                fund_account_id = NULL, actual_received_amount = NULL,
+                payment_reference_code = NULL, paid_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (order_id,),
+        )
+    else:
+        collected = None
+        if existing_debt:
+            receipts = active_receipts(connection, [order_id])[order_id]
+            collected = sum(r.amount for r in receipts)
+            amount = collection_amount(order["total_amount"], collected, payload.actual_received_amount)
+        else:
+            amount = resolve_received_amount(order["total_amount"], payload.actual_received_amount)
+        apply_payment(
+            connection,
+            order_id,
+            fund_account_id=payload.fund_account_id,
+            actual_received_amount=amount,
+            previously_collected=collected,
+            paid_at=paid_at,
+            payment_day=payment_day,
+            component="DEBT_COLLECTION" if existing_debt else "SALE_PAYMENT",
+        )
+    if payload.request_einvoice:
+        try:
+            create_draft(connection, order_id, payload.invoice_buyer,
+                         payload.invoice_request_id, request_hash)
+        except sqlite3.DatabaseError as exc:
+            raise HTTPException(503, "Không lưu được hồ sơ HĐĐT. Đơn chưa chốt.") from exc
+    # Capture the header and receipts under the same lock, before the next collection.
+    row = select_order(connection, order_id)
+    assert row is not None
+    output = order_to_output(connection, row)
+    if method != "DEBT" and (existing_debt or amount > 0):
+        record(connection, "DEBT_COLLECT" if existing_debt else "SALE_PAYMENT", "ORDER", order_id,
+               code=order["order_code"], reference=row["payment_reference_code"], collected=amount)
+    return output
+
+
 @router.post("/orders/{order_id}/pay", response_model=SaleOrderOutput)
 def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
     """Close a table with cash, bank, or debt; invoice request remains a draft."""
@@ -1803,122 +1997,12 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                         return order_to_output(connection, order)
                     raise HTTPException(409, "Yêu cầu đã xử lý. Kiểm tra lại đơn bán.")
             ensure_einvoice_enabled(connection)
-        check_order_version(order, payload.expected_version)
-        if (payload.expected_total_amount is not None and
-                payload.expected_total_amount != int(order["total_amount"])):
-            raise HTTPException(
-                status_code=409,
-                detail="Tổng tiền Order đã thay đổi. Tải lại đơn trước khi thanh toán.",
-            )
-        existing_debt = order["status"] == "PAID" and order["settlement_status"] == "DEBT"
-        if order["status"] != "OPEN" and not existing_debt:
-            raise HTTPException(
-                status_code=409,
-                detail="Đơn đã kết thúc thanh toán hoặc đã bị hủy.",
-            )
-
-        method = payload.payment_method
-        if method is None and payload.fund_account_id is not None:
-            # Backward compatible with the existing Web sales page.
-            account = connection.execute(
-                "SELECT type FROM fund_accounts WHERE id = ?",
-                (payload.fund_account_id,),
-            ).fetchone()
-            method = account["type"] if account else None
-        if method not in ("CASH", "BANK", "DEBT"):
-            raise HTTPException(status_code=422, detail="Chọn hình thức thanh toán.")
-
-        if existing_debt and method == "DEBT":
-            raise HTTPException(status_code=409, detail="Đơn đã ghi nợ.")
-        if existing_debt and (payload.request_einvoice or payload.customer_id is not None):
-            raise HTTPException(
-                status_code=409,
-                detail="Thu nợ không được thay đổi thông tin hóa đơn.",
-            )
-
-        customer_id = payload.customer_id if payload.customer_id is not None else order["customer_id"]
-        if customer_id is not None:
-            ensure_customer(connection, customer_id)
-        if method == "DEBT" and customer_id is None:
-            raise HTTPException(status_code=422, detail="Ghi nợ cần chọn khách hàng.")
-        if payload.request_einvoice and customer_id is None and not payload.invoice_buyer:
-            raise HTTPException(status_code=422, detail="Xuất HĐĐT cần chọn khách hàng.")
-
-        if method != "DEBT":
-            if payload.fund_account_id is None:
-                raise HTTPException(status_code=422, detail="Chọn quỹ hoặc tài khoản nhận tiền.")
-            fund = connection.execute(
-                "SELECT type, is_active FROM fund_accounts WHERE id = ?",
-                (payload.fund_account_id,),
-            ).fetchone()
-            if fund is None or not bool(fund["is_active"]) or fund["type"] != method:
-                raise HTTPException(status_code=422, detail="Quỹ không đúng hình thức thanh toán.")
-        elif payload.fund_account_id is not None or payload.actual_received_amount is not None:
-            raise HTTPException(status_code=422, detail="Ghi nợ không được ghi tiền vào quỹ.")
-
-        payment_day = business_day(paid_at).isoformat()
-        ensure_sale_days_open(
-            connection, order_id, "PAY", order["business_day"], payment_day,
-            allow_closed_day=payload.allow_closed_day,
-            closed_day_reason=payload.closed_day_reason,
-        )
-        if not existing_debt:
-            if not stock_processed(order):
-                record_order_stock(connection, order_id, movement_time=order["order_time"])
-            if customer_id is not None:
-                connection.execute(
-                    "UPDATE sales_orders SET customer_id = ? WHERE id = ?",
-                    (customer_id, order_id),
-                )
-
-        if method == "DEBT":
-            connection.execute(
-                """
-                UPDATE sales_orders
-                SET version = version + 1, status = 'PAID', settlement_status = 'DEBT',
-                    fund_account_id = NULL, actual_received_amount = NULL,
-                    payment_reference_code = NULL, paid_at = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (order_id,),
-            )
-        else:
-            collected = None
-            if existing_debt:
-                receipts = active_receipts(connection, [order_id])[order_id]
-                collected = sum(r.amount for r in receipts)
-                amount = collection_amount(order["total_amount"], collected, payload.actual_received_amount)
-            else:
-                amount = resolve_received_amount(order["total_amount"], payload.actual_received_amount)
-            apply_payment(
-                connection,
-                order_id,
-                fund_account_id=payload.fund_account_id,
-                actual_received_amount=amount,
-                previously_collected=collected,
-                paid_at=paid_at,
-                payment_day=payment_day,
-                component="DEBT_COLLECTION" if existing_debt else "SALE_PAYMENT",
-            )
-        if payload.request_einvoice:
-            try:
-                create_draft(connection, order_id, payload.invoice_buyer,
-                             payload.invoice_request_id, request_hash)
-            except sqlite3.DatabaseError as exc:
-                raise HTTPException(503, "Không lưu được hồ sơ HĐĐT. Đơn chưa chốt.") from exc
-        # Capture the header and receipts under the same lock, before the next collection.
-        row = select_order(connection, order_id)
-        assert row is not None
-        output = order_to_output(connection, row)
-        if method != "DEBT" and (existing_debt or amount > 0):
-            record(connection, "DEBT_COLLECT" if existing_debt else "SALE_PAYMENT", "ORDER", order_id,
-                   code=order["order_code"], reference=row["payment_reference_code"], collected=amount)
+        output = _settle_order(connection, order, payload, paid_at, request_hash)
         connection.commit()
 
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
-    request_backup(reason="sale-order-paid" if method != "DEBT" else "sale-order-debt")
+    request_backup(reason="sale-order-debt" if payload.payment_method == "DEBT" else "sale-order-paid")
     return output
 
 

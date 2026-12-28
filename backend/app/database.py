@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def get_db_path() -> Path:
@@ -972,6 +972,15 @@ def init_db() -> None:
             connection.execute(
                 "ALTER TABLE sales_orders ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
             )
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS sales_checkout_requests (
+                client_sync_id TEXT PRIMARY KEY NOT NULL,
+                payload_hash TEXT NOT NULL,
+                order_id INTEGER NOT NULL UNIQUE REFERENCES sales_orders(id),
+                order_version INTEGER NOT NULL
+            ) WITHOUT ROWID
+        """)
 
         # Keep the names as printed at the time of the move, even after a rename.
         connection.execute(
