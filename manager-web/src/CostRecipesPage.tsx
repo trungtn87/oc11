@@ -29,8 +29,11 @@ import {
   getUnits,
   updateServiceOptionCost
 } from "./api";
+import { parseQuantity, quantityText } from "./quantity";
+import { RecipeQuantityInput, invalidQuantity, recipeQuantity, requireRecipeQuantity } from "./RecipeQuantityInput";
 import type {
   CostAlert,
+  CostRecipeInput,
   CostIngredientPrice,
   InventoryItem,
   ServiceOptionCost,
@@ -47,18 +50,23 @@ type CostForm = {
   display_order: number;
   is_active: boolean;
   has_recipe: boolean;
-  output_quantity?: number;
+  output_quantity?: string;
   output_unit_id?: number;
-  waste_percent: number;
-  alert_threshold_percent: number;
+  waste_percent: string;
+  alert_threshold_percent: string;
 };
 
 type RecipeLineDraft = {
   key: string;
   item_id?: number;
   unit_id?: number;
-  quantity?: number;
+  quantity?: string;
 };
+
+function percent(text?: string, minimum = 0) {
+  const value = parseQuantity(text, minimum);
+  return value !== null && value <= 100 ? value : null;
+}
 
 function formatCost(value: number | null | undefined) {
   if (value === null || value === undefined) {
@@ -113,9 +121,13 @@ export default function CostRecipesPage() {
   const [messageApi, messageContext] = message.useMessage();
 
   const hasRecipe = Form.useWatch("has_recipe", form) ?? false;
-  const outputQuantity = Form.useWatch("output_quantity", form);
+  const outputQuantity = recipeQuantity(Form.useWatch("output_quantity", form));
   const outputUnitId = Form.useWatch("output_unit_id", form);
-  const wastePercent = Form.useWatch("waste_percent", form) ?? 0;
+  const wastePercent = percent(Form.useWatch("waste_percent", form));
+  const threshold = percent(Form.useWatch("alert_threshold_percent", form), 0.01);
+  const invalidRecipe = hasRecipe && (
+    outputQuantity === null || wastePercent === null || threshold === null || lines.some(invalidQuantity)
+  );
 
   const priceMap = useMemo(
     () => new Map(prices.map((row) => [row.item_id, row])),
@@ -167,7 +179,7 @@ export default function CostRecipesPage() {
   }, [options, search]);
 
   const lineCalculation = (line: RecipeLineDraft) => {
-    if (!line.item_id || !line.unit_id || !line.quantity) {
+    if (!line.item_id || !line.unit_id) {
       return {
         conversionFactor: null as number | null,
         smallestUnitName: "",
@@ -191,12 +203,12 @@ export default function CostRecipesPage() {
       };
     }
 
+    const quantity = recipeQuantity(line.quantity);
     return {
       conversionFactor: conversion.quantity_in_smallest_unit,
       smallestUnitName: item.smallest_unit_name,
       price,
-      lineCost:
-        line.quantity * conversion.quantity_in_smallest_unit * price
+      lineCost: quantity === null ? null : quantity * conversion.quantity_in_smallest_unit * price
     };
   };
 
@@ -219,15 +231,9 @@ export default function CostRecipesPage() {
       (sum, row) => sum + (row.lineCost ?? 0),
       0
     );
-    const totalCost = baseCost * (1 + Number(wastePercent || 0) / 100);
-    const qty = Number(outputQuantity || 0);
-
-    return {
-      complete: qty > 0,
-      baseCost,
-      totalCost,
-      unitCost: qty > 0 ? totalCost / qty : null
-    };
+    const totalCost = wastePercent === null ? null : baseCost * (1 + wastePercent / 100);
+    const unitCost = totalCost === null || outputQuantity === null ? null : totalCost / outputQuantity;
+    return { complete: unitCost !== null, baseCost, totalCost, unitCost };
   }, [hasRecipe, lines, itemMap, priceMap, outputQuantity, wastePercent]);
 
   const openCreate = () => {
@@ -238,8 +244,8 @@ export default function CostRecipesPage() {
       display_order: 0,
       is_active: true,
       has_recipe: false,
-      waste_percent: 5,
-      alert_threshold_percent: 5
+      waste_percent: "5",
+      alert_threshold_percent: "5"
     });
     setModalOpen(true);
   };
@@ -253,17 +259,17 @@ export default function CostRecipesPage() {
       display_order: row.display_order,
       is_active: row.is_active,
       has_recipe: Boolean(recipe),
-      output_quantity: recipe?.output_quantity,
+      output_quantity: recipe ? quantityText.format(recipe.output_quantity) : undefined,
       output_unit_id: recipe?.output_unit_id,
-      waste_percent: recipe?.waste_percent ?? 5,
-      alert_threshold_percent: recipe?.alert_threshold_percent ?? 5
+      waste_percent: quantityText.format(recipe?.waste_percent ?? 5),
+      alert_threshold_percent: quantityText.format(recipe?.alert_threshold_percent ?? 5)
     });
     setLines(
       recipe?.items.map((line) => ({
         key: String(line.id),
         item_id: line.item_id,
         unit_id: line.unit_id,
-        quantity: line.quantity
+        quantity: quantityText.format(line.quantity)
       })) ?? []
     );
     setModalOpen(true);
@@ -297,23 +303,31 @@ export default function CostRecipesPage() {
     try {
       const values = await form.validateFields();
 
-      if (values.has_recipe && lines.length === 0) {
-        messageApi.error("Công thức cần ít nhất 1 nguyên liệu.");
-        return;
-      }
-
-      if (
-        values.has_recipe &&
-        lines.some(
-          (line) =>
-            !line.item_id ||
-            !line.unit_id ||
-            line.quantity === undefined ||
-            line.quantity <= 0
-        )
-      ) {
-        messageApi.error("Điền đủ nguyên liệu, đơn vị và số lượng.");
-        return;
+      let recipe: CostRecipeInput | null = null;
+      if (values.has_recipe) {
+        if (lines.length === 0) {
+          messageApi.error("Công thức cần ít nhất 1 nguyên liệu.");
+          return;
+        }
+        if (lines.some(line => !line.item_id || !line.unit_id)) {
+          messageApi.error("Chọn đủ nguyên liệu và đơn vị.");
+          return;
+        }
+        const waste = percent(values.waste_percent);
+        const alertThreshold = percent(values.alert_threshold_percent, 0.01);
+        if (waste === null || alertThreshold === null) return;
+        recipe = {
+          output_quantity: requireRecipeQuantity(values.output_quantity),
+          output_unit_id: Number(values.output_unit_id),
+          waste_percent: waste,
+          alert_threshold_percent: alertThreshold,
+          is_active: values.is_active,
+          items: lines.map(line => ({
+            item_id: Number(line.item_id),
+            unit_id: Number(line.unit_id),
+            quantity: requireRecipeQuantity(line.quantity)
+          }))
+        };
       }
 
       const payload: ServiceOptionCostInput = {
@@ -321,22 +335,7 @@ export default function CostRecipesPage() {
         note: values.note?.trim() || null,
         display_order: values.display_order ?? 0,
         is_active: values.is_active,
-        recipe: values.has_recipe
-          ? {
-              output_quantity: Number(values.output_quantity),
-              output_unit_id: Number(values.output_unit_id),
-              waste_percent: Number(values.waste_percent ?? 0),
-              alert_threshold_percent: Number(
-                values.alert_threshold_percent ?? 5
-              ),
-              is_active: values.is_active,
-              items: lines.map((line) => ({
-                item_id: Number(line.item_id),
-                unit_id: Number(line.unit_id),
-                quantity: Number(line.quantity)
-              }))
-            }
-          : null
+        recipe
       };
 
       setSaving(true);
@@ -550,25 +549,19 @@ export default function CostRecipesPage() {
     {
       title: "Số lượng",
       key: "quantity",
-      width: 130,
-      render: (_, line) => (
-        <InputNumber
-          min={0.000001}
-          step="any"
+      width: 112,
+      render: (_, line, index) => (
+        <RecipeQuantityInput
+          label={"Số lượng nguyên liệu " + (index + 1)}
           value={line.quantity}
-          style={{ width: "100%" }}
-          onChange={(value) =>
-            updateLine(line.key, {
-              quantity: typeof value === "number" ? value : undefined
-            })
-          }
+          onChange={quantity => updateLine(line.key, { quantity })}
         />
       )
     },
     {
       title: "ĐVT",
       key: "unit",
-      width: 140,
+      width: 92,
       render: (_, line) => {
         const item = line.item_id ? itemMap.get(line.item_id) : undefined;
         return (
@@ -713,6 +706,7 @@ export default function CostRecipesPage() {
         width={980}
         title={editing ? "Sửa kiểu chế biến / Cost" : "Thêm kiểu chế biến"}
         okText="Lưu"
+        okButtonProps={{ disabled: invalidRecipe }}
         cancelText="Hủy"
         confirmLoading={saving}
         onCancel={closeModal}
@@ -725,8 +719,8 @@ export default function CostRecipesPage() {
             display_order: 0,
             is_active: true,
             has_recipe: false,
-            waste_percent: 5,
-            alert_threshold_percent: 5
+            waste_percent: "5",
+            alert_threshold_percent: "5"
           }}
         >
           <div className="cost-master-grid">
@@ -783,9 +777,9 @@ export default function CostRecipesPage() {
                   <Form.Item
                     label="Sản lượng thành phẩm"
                     name="output_quantity"
-                    rules={[{ required: true, message: "Nhập sản lượng." }]}
+                    rules={[{ required: true, type: "number", transform: recipeQuantity, message: "Nhập sản lượng từ 0,000001." }]}
                   >
-                    <InputNumber min={0.000001} step="any" style={{ width: "100%" }} />
+                    <Input inputMode="decimal" placeholder="Ví dụ 1,5" />
                   </Form.Item>
 
                   <Form.Item
@@ -804,15 +798,23 @@ export default function CostRecipesPage() {
                     />
                   </Form.Item>
 
-                  <Form.Item label="Hao phí (%)" name="waste_percent">
-                    <InputNumber min={0} max={100} style={{ width: "100%" }} />
+                  <Form.Item
+                    label="Hao phí (%)"
+                    name="waste_percent"
+                    rules={[{ required: true, type: "number", transform: percent, message: "Nhập từ 0 đến 100%." }]}
+                  >
+                    <Input inputMode="decimal" />
                   </Form.Item>
 
                   <Form.Item
                     label="Cảnh báo khi Cost tăng (%)"
                     name="alert_threshold_percent"
+                    rules={[{
+                      required: true, type: "number", transform: value => percent(value, 0.01),
+                      message: "Nhập từ 0,01 đến 100%."
+                    }]}
                   >
-                    <InputNumber min={0.01} max={100} style={{ width: "100%" }} />
+                    <Input inputMode="decimal" />
                   </Form.Item>
                 </div>
 
@@ -833,6 +835,7 @@ export default function CostRecipesPage() {
                 <Table<RecipeLineDraft>
                   rowKey="key"
                   columns={ingredientColumns}
+                  scroll={{ x: 704 }}
                   dataSource={lines}
                   pagination={false}
                   size="small"
@@ -878,7 +881,7 @@ export default function CostRecipesPage() {
                     type="warning"
                     showIcon
                     message="Chưa thể tính đủ Cost"
-                    description="Có nguyên liệu chưa có giá nhập hoặc sản lượng thành phẩm chưa hợp lệ."
+                    description="Kiểm tra giá nhập, định lượng, sản lượng và hao phí."
                   />
                 )}
 

@@ -40,6 +40,12 @@ Nếu nội dung đã thay đổi, chọn **Xem đơn** và đối chiếu mã �
 
 Trong **Thực đơn → Món thực đơn**, nhập **Giá bán cơ bản** và **Phụ thu** theo số đồng nguyên. Có thể nhập `50000`, `50.000` hoặc `50 000 đ`. Nhập `0` nếu không thu thêm. Trước khi lưu, kiểm tra cột **Giá bán** của từng kiểu chế biến. Ví dụ, giá cơ bản 50.000 đ và phụ thu 5.000 đ cho giá bán 55.000 đ một phần.
 
+### Nhập định lượng và công thức
+
+Trong **Thực đơn → Món thực đơn**, nhập số lượng nguyên liệu chung cho một phần ở **Nguyên liệu**. Chỉ nhập phần dùng thêm cho từng kiểu chế biến ở **Định lượng**. Có thể nhập `0,15` hoặc `0.15` cho 150 g nếu đơn vị là kg. Bán hai phần sẽ trừ 0,3 kg nguyên liệu chung.
+
+Trong **Thực đơn → Chế biến & giá vốn**, dùng cùng cách nhập cho nguyên liệu và sản lượng cả mẻ. Nhập `2,5` cho hao phí 2,5%. Không nhập kèm đơn vị, ký hiệu phần trăm hoặc dấu phân cách hàng nghìn. Số lượng và sản lượng tối thiểu là 0,000001. Nếu một dòng bị báo lỗi, hãy sửa hoặc xóa dòng đó trước khi lưu.
+
 ### Kiểm tra tiền nhập hàng
 
 Trên Web quản lý, vào **Nhập hàng → Phiếu nhập**. Nhập đơn giá, phí vận chuyển và tiền thực trả theo số đồng nguyên, ví dụ `50000`, `50.000` hoặc `50 000 đ`. Nếu hàng miễn phí hoặc không có phí vận chuyển, nhập `0` vào ô tương ứng. Khi xóa số tiền hoặc dán `50.000,00`, bạn cần nhập lại trước khi lưu.

@@ -33,6 +33,8 @@ import {
   updateMenuItem
 } from "./api";
 import { DongInput, parseDong } from "./DongInput";
+import { quantityText } from "./quantity";
+import { RecipeQuantityInput, invalidQuantity, recipeQuantity, requireRecipeQuantity } from "./RecipeQuantityInput";
 import type {
   CostIngredientPrice,
   InventoryItem,
@@ -63,7 +65,7 @@ type ComponentDraft = {
   item_id?: number;
   unit_id?: number;
   recipe_id?: number;
-  quantity?: number;
+  quantity?: string;
 };
 
 type IngredientDraft = {
@@ -71,7 +73,7 @@ type IngredientDraft = {
   id?: number;
   item_id?: number;
   unit_id?: number;
-  quantity?: number;
+  quantity?: string;
 };
 
 type OptionDraft = {
@@ -143,6 +145,9 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
   const basePrice = parseDong(Form.useWatch("base_price", form));
   const invalidPrice = basePrice === null || optionDrafts.some(option => optionPrice(basePrice, option).total === null);
 
+  const invalidIngredients = ingredientDrafts.some(invalidQuantity);
+  const invalidComponents = optionDrafts.some(option => option.components.some(invalidQuantity));
+
   const itemMap = useMemo(
     () => new Map(inventoryItems.map((row) => [row.id, row])),
     [inventoryItems]
@@ -203,11 +208,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
   );
 
   const componentCost = (component: ComponentDraft) => {
-    const quantity = Number(component.quantity || 0);
-    if (quantity <= 0) {
-      return { unitCost: null as number | null, lineCost: null as number | null, unitName: "" };
-    }
-
+    const quantity = recipeQuantity(component.quantity);
     if (component.component_type === "ITEM") {
       if (!component.item_id || !component.unit_id) {
         return { unitCost: null, lineCost: null, unitName: "" };
@@ -227,7 +228,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       const unitCost = price * conversion.quantity_in_smallest_unit;
       return {
         unitCost,
-        lineCost: unitCost * quantity,
+        lineCost: quantity === null ? null : unitCost * quantity,
         unitName: conversion.unit_name
       };
     }
@@ -248,7 +249,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
     }
     return {
       unitCost: recipe.current_unit_cost,
-      lineCost: recipe.current_unit_cost * quantity,
+      lineCost: quantity === null ? null : recipe.current_unit_cost * quantity,
       unitName: recipe.output_unit_name
     };
   };
@@ -324,7 +325,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         id: ingredient.id,
         item_id: ingredient.item_id,
         unit_id: ingredient.unit_id,
-        quantity: ingredient.quantity
+        quantity: quantityText.format(ingredient.quantity)
       }))
     );
     setOptionDrafts(
@@ -341,7 +342,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           item_id: component.item_id ?? undefined,
           unit_id: component.unit_id ?? undefined,
           recipe_id: component.recipe_id ?? undefined,
-          quantity: component.quantity
+          quantity: quantityText.format(component.quantity)
         }))
       }))
     );
@@ -473,10 +474,6 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         messageApi.error("Chọn đủ nguyên liệu và đơn vị để trừ kho.");
         return false;
       }
-      if (!ingredient.quantity || ingredient.quantity <= 0) {
-        messageApi.error("Định lượng nguyên liệu phải lớn hơn 0.");
-        return false;
-      }
       const key = ingredient.item_id + ":" + ingredient.unit_id;
       if (seen.has(key)) {
         messageApi.error("Một nguyên liệu cùng đơn vị chỉ được thêm một lần.");
@@ -512,10 +509,6 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       }
 
       for (const component of option.components) {
-        if (!component.quantity || component.quantity <= 0) {
-          messageApi.error("Định lượng cần nhập số lượng lớn hơn 0.");
-          return false;
-        }
         if (
           component.component_type === "ITEM" &&
           (!component.item_id || !component.unit_id)
@@ -554,7 +547,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         ingredients: ingredientDrafts.map((ingredient) => ({
           item_id: Number(ingredient.item_id),
           unit_id: Number(ingredient.unit_id),
-          quantity: Number(ingredient.quantity)
+          quantity: requireRecipeQuantity(ingredient.quantity)
         })),
         options: optionDrafts.map((option) => {
           const { extra, error } = optionPrice(price, option);
@@ -569,7 +562,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
               item_id: component.component_type === "ITEM" ? Number(component.item_id) : null,
               unit_id: component.component_type === "ITEM" ? Number(component.unit_id) : null,
               recipe_id: component.component_type === "RECIPE" ? Number(component.recipe_id) : null,
-              quantity: Number(component.quantity)
+              quantity: requireRecipeQuantity(component.quantity)
             }))
           };
         })
@@ -758,7 +751,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       key: "components",
       width: 155,
       render: (_, option) => (
-        <Button onClick={() => openComponents(option.key)}>
+        <Button danger={option.components.some(invalidQuantity)} onClick={() => openComponents(option.key)}>
           {option.components.length > 0
             ? option.components.length + " thành phần"
             : "Nhập định lượng"}
@@ -877,17 +870,11 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
       title: "Số lượng",
       key: "quantity",
       width: 120,
-      render: (_, component) => (
-        <InputNumber
-          min={0.000001}
-          step="any"
+      render: (_, component, index) => (
+        <RecipeQuantityInput
+          label={"Số lượng thành phần " + (index + 1)}
           value={component.quantity}
-          style={{ width: "100%" }}
-          onChange={(value) =>
-            updateComponent(component.key, {
-              quantity: typeof value === "number" ? value : undefined
-            })
-          }
+          onChange={quantity => updateComponent(component.key, { quantity })}
         />
       )
     },
@@ -979,25 +966,19 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
     {
       title: "Số lượng",
       key: "quantity",
-      width: 140,
-      render: (_, ingredient) => (
-        <InputNumber
-          min={0.000001}
-          step="any"
+      width: 112,
+      render: (_, ingredient, index) => (
+        <RecipeQuantityInput
+          label={"Số lượng nguyên liệu " + (index + 1)}
           value={ingredient.quantity}
-          style={{ width: "100%" }}
-          onChange={(value) =>
-            updateIngredient(ingredient.key, {
-              quantity: typeof value === "number" ? value : undefined
-            })
-          }
+          onChange={quantity => updateIngredient(ingredient.key, { quantity })}
         />
       )
     },
     {
       title: "ĐVT",
       key: "unit",
-      width: 140,
+      width: 96,
       render: (_, ingredient) => {
         const item = ingredient.item_id ? itemMap.get(ingredient.item_id) : undefined;
         return (
@@ -1182,7 +1163,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         width={1120}
         title={editingItem ? "Sửa món thực đơn" : "Thêm món thực đơn"}
         okText="Lưu"
-        okButtonProps={{ disabled: invalidPrice }}
+        okButtonProps={{ disabled: invalidPrice || invalidIngredients || invalidComponents }}
         cancelText="Hủy"
         confirmLoading={saving}
         onCancel={closeModal}
@@ -1267,6 +1248,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
             <Space wrap>
               <Button
                 icon={<PlusOutlined />}
+                danger={invalidIngredients}
                 onClick={() => setIngredientModalOpen(true)}
               >
                 Nguyên liệu{ingredientDrafts.length ? " (" + ingredientDrafts.length + ")" : ""}
@@ -1290,6 +1272,14 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           />
         </Card>
 
+        {(invalidIngredients || invalidComponents) && (
+          <Text type="danger">
+            {invalidIngredients
+              ? "Mở Nguyên liệu để sửa số lượng chưa hợp lệ."
+              : "Kiểm tra số lượng trong Định lượng của kiểu chế biến được đánh dấu."}
+          </Text>
+        )}
+
         <div className="cost-reference-note">
           <Text type="secondary">
             Khi tạo mới hoặc thay đổi định lượng, tổng Cost hiện tại được chốt làm mốc.
@@ -1303,7 +1293,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         width={900}
         title="Nguyên liệu trừ kho"
         footer={
-          <Button type="primary" onClick={() => setIngredientModalOpen(false)}>
+          <Button type="primary" disabled={invalidIngredients} onClick={() => setIngredientModalOpen(false)}>
             Xong
           </Button>
         }
@@ -1327,6 +1317,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           rowKey="key"
           dataSource={ingredientDrafts}
           columns={ingredientColumns}
+          scroll={{ x: 670 }}
           pagination={false}
           size="small"
           locale={{ emptyText: "Chưa có nguyên liệu trừ kho." }}
@@ -1356,6 +1347,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
         footer={
           <Button
             type="primary"
+            disabled={currentOptionDraft?.components.some(invalidQuantity)}
             onClick={() => {
               setComponentModalOpen(false);
               setEditingOptionKey(null);
@@ -1387,6 +1379,7 @@ export default function MenuItemsPage({ initialEditId, onEditConsumed }: {
           rowKey="key"
           dataSource={currentOptionDraft?.components ?? []}
           columns={componentColumns}
+          scroll={{ x: 890 }}
           pagination={false}
           size="small"
           locale={{ emptyText: "Chưa có thành phần định lượng." }}
