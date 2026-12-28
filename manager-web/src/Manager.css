@@ -46,32 +46,125 @@
 }
 
 .app-shell .main-menu {
-  padding: 7px 7px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  height: 100%;
+  padding: 0 10px 12px;
+  color: #e1ebf6;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #58708a transparent;
 }
-
-.app-shell .main-menu > .ant-menu-item,
-.app-shell .main-menu > .ant-menu-submenu > .ant-menu-submenu-title {
-  height: 40px;
+.main-menu .brand {
+  flex: none;
+  min-height: 66px;
+  padding: 7px 10px;
+  font-size: 16px;
+  gap: 10px;
+}
+.main-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 11px;
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 0;
   border-radius: 7px;
-  font-size: 13px;
-  line-height: 40px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: 500 14px/1.35 "Segoe UI", Arial, sans-serif;
 }
-
-.app-shell .main-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
-  background: #213f60;
+.main-menu .anticon {
+  color: #b7cee9;
+  font-size: 17px;
+}
+.main-menu .anticon-down {
+  margin-left: auto;
+  font-size: 11px;
+}
+.main-menu [aria-expanded="true"] .anticon-down {
+  transform: rotate(180deg);
+}
+.main-menu button:hover {
+  background: #203b59;
+}
+.main-menu button[aria-expanded="true"] {
+  color: white;
+  background: #244465;
+}
+.main-menu .active-section {
   color: #fff;
+  font-weight: 650;
+  box-shadow: inset 3px 0 #82c4ff;
 }
-
-.app-shell .main-menu .ant-menu-item-selected {
-  border-radius: 7px;
-  background: #dcecff !important;
-  color: #163d71 !important;
-  box-shadow: none;
+.main-menu button[aria-current="page"] {
+  background: #dcecff;
+  color: #163d71;
+  font-weight: 650;
 }
-
-.app-shell .main-menu .ant-menu-item-selected .anticon {
-  color: var(--manager-link) !important;
+.main-menu [aria-current] .anticon { color: inherit; }
+.app-shell .main-menu button:focus-visible {
+  outline: 2px solid #86c5ff;
+  outline-offset: -2px;
 }
+.manager-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 10px 2px;
+  min-height: 36px;
+  border: 1px solid #45617d;
+  background: #1c3856;
+  border-radius: 8px;
+}
+.manager-find:focus-within { border-color: #9bd3ff; }
+.app-shell .main-menu .manager-find input {
+  min-width: 0;
+  width: 100%;
+  padding: 6px 0;
+  border: 0;
+  outline: none;
+  color: white;
+  background: transparent;
+  font-size: 13px;
+}
+.app-shell .manager-find input::placeholder { color: #c1d3e6; }
+.manager-find button {
+  width: auto;
+  padding: 7px;
+  min-height: 30px;
+}
+.manager-find .anticon-close { font-size: 13px; }
+.manager-links, .manager-results {
+  flex: 1 0 auto;
+}
+.manager-subnav {
+  border-left: 1px solid #46627f;
+  padding-left: 9px;
+  margin: 4px 0 6px 20px;
+}
+.manager-subnav button {
+  min-height: 35px;
+  color: #cfdef0;
+  font-size: 13px;
+}
+.manager-tools {
+  flex: none;
+  padding-top: 8px;
+  border-top: 1px solid #ffffff24;
+}
+.manager-results button {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+}
+.manager-results small { font-size: 12px; opacity: .82; }
+.manager-results p { margin: 8px; }
 
 .app-shell .topbar {
   height: 55px;
@@ -738,8 +831,75 @@
   }
 
   .app-shell .main-menu {
-    max-height: 42vh;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas: "brand tools" "find find" "links links";
+    height: auto;
+    max-height: 85dvh;
+    gap: 6px;
+    padding: 4px 8px 8px;
   }
+  .main-menu .brand {
+    grid-area: brand;
+    min-height: 44px;
+    padding: 0 3px;
+    gap: 6px;
+    font-size: 14px;
+    border: none;
+  }
+  .main-menu .brand-home-logo { width: 36px; height: 36px; }
+  .manager-tools {
+    grid-area: tools;
+    justify-self: end;
+    display: flex;
+    padding: 0;
+    border: none;
+  }
+  .manager-tools button {
+    gap: 5px;
+    width: auto;
+    font-size: 12px;
+    padding: 5px 7px;
+  }
+  .manager-find { grid-area: find; }
+  .manager-results { grid-area: links; }
+  .manager-links {
+    grid-area: links;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .manager-links > button {
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 0;
+    min-height: 50px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .manager-links .active-section {
+    box-shadow: inset 0 -2px #8bc9ff;
+    background: #244465;
+  }
+  .manager-links .anticon-down, .app-shell .topbar-section { display: none; }
+  .manager-subnav {
+    order: 1;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: #0d243d;
+    padding: 4px;
+    margin: 3px 0 0;
+    border: none;
+    border-radius: 9px;
+  }
+  .manager-subnav button {
+    min-height: 42px;
+    padding-inline: 9px;
+  }
+  .app-shell .today-chip { white-space: nowrap; }
+  .app-shell .topbar { gap: 8px; }
 
   .app-shell .topbar {
     padding-inline: 14px;

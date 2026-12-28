@@ -34,7 +34,7 @@ async function openCount(page: Page, direction: "thu" | "chi") {
   await page.goto("/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
-  await menu.getByText("Sổ tiền mặt - Sổ tiền gửi", { exact: true }).click();
+  await menu.getByText("Sổ quỹ", { exact: true }).click();
   await expect(page.locator(".money-ledger-table tbody").first()).toContainText("1.000.000");
   await page.getByRole("button", { name: new RegExp("Phiếu " + direction) }).first().click();
   const dialog = page.getByRole("dialog");

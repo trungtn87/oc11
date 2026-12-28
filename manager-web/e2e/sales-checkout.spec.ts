@@ -42,8 +42,8 @@ async function openCart(page: Page, failure: "lost" | "rejected" | "server" = "l
   });
   await page.goto("/");
   const menu = page.locator(".main-menu");
-  await menu.getByText("Bán hàng", { exact: true }).first().click();
-  await menu.getByText("Bán hàng", { exact: true }).last().click();
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Tạo đơn bán", { exact: true }).click();
   const item = page.locator(".sales-menu-card").filter({ hasText: "Mực hấp" });
   const add = async () => {
     await item.click();

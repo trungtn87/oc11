@@ -9,9 +9,8 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Phân hệ | Phạm vi hiện có |
 | --- | --- |
 | Tổng quan | Manager và POS dùng chung [/api/dashboard/summary](docs/features/dashboard.md) để đọc số liệu bán hàng, nhập hàng, quỹ và tồn kho. Manager chọn kỳ, POS xem hôm nay. |
-| Hàng hóa | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi đơn vị, trạng thái hoạt động và cờ theo dõi tồn kho độc lập. |
+| Hàng hóa & kho | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi, theo dõi tồn, đối chiếu và kiểm kho, lịch sử biến động, kho tiêu thụ và gợi ý đặt hàng. |
 | Nhập hàng | Nhà cung cấp, phiếu nhập, [trả nợ gộp](docs/features/purchase-debt.md), dữ liệu giá nhập và mặc định nhập hàng. |
-| Kho | Tồn kho thực tế, lịch sử biến động, điều chỉnh/kiểm kho theo nhiều mặt hàng, kho tiêu thụ. |
 | Thực đơn & Cost | Nhóm thực đơn, món ăn, nguyên liệu, kiểu chế biến, định lượng/công thức và cảnh báo cost. |
 | Bán hàng | POS, đơn bán hàng, khách hàng, [sơ đồ và chuyển bàn](docs/features/pos-table-transfer.md), phụ thu, thanh toán, hủy đơn và xử lý ảnh hưởng đến kho/quỹ. |
 | In ấn POS | [Tự lưu và sao chép ảnh phiếu thanh toán](docs/features/receipt-image.md). Gửi bếp, in bổ sung theo thay đổi món, in thanh toán/tạm tính/hủy, tùy chọn QR chuyển khoản trên phiếu tạm tính, cấu hình máy in Windows và mẫu in. |
@@ -20,6 +19,16 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
+
+### Tìm chức năng trên Web quản lý và POS
+
+Trên **Web quản lý**, gõ tên chức năng có dấu hoặc không dấu ở ô tìm kiếm. Ví dụ, gõ `ton kho` để chọn giữa **Tồn kho thực tế** và **Báo cáo tồn kho**. Khi chỉ còn một kết quả, nhấn Enter để mở. Nhấn Esc để xóa tìm kiếm.
+
+- **Bán hàng → Tạo đơn bán** mở màn hình lập đơn. **Đơn bán hàng** mở danh sách đơn.
+- **Hàng hóa & kho** gộp danh mục hàng, đơn vị tính, kiểm kho và gợi ý đặt hàng.
+- **Thu chi → Sổ quỹ** có hai tab tiền mặt và tiền gửi. **Sổ thu chi** tổng hợp các phiếu thu chi.
+
+Trên **POS**, mở **Menu** ở góc phải để chấm công, chuyển tiền đi chợ, nhập hàng nhanh, cấu hình in, mở Web quản lý hoặc bật **Chế độ tối**. Dùng phím mũi tên lên xuống để chọn và Esc để đóng.
 
 ### Mất kết nối khi tạo đơn bán trên Web quản lý
 
@@ -43,11 +52,11 @@ Khi chọn **Hủy và nhập lại**, hãy kiểm tra số tiền thực chi s�
 
 ### Nhập số tiền trên phiếu thu chi
 
-Trong **Sổ tiền mặt - Sổ tiền gửi** và **Sổ thu chi**, nhập số đồng nguyên lớn hơn 0 khi lập hoặc sửa phiếu, chuyển quỹ hay ghi số dư đầu kỳ. Để ghi 50.000 đ, có thể nhập `50000`, `50.000` hoặc `50 000 đ`. Nếu xóa số tiền hoặc dán `50.000,00`, hãy nhập lại trước khi lưu. Khi trả nợ phiếu nhập, tổng thanh toán được lấy từ chứng từ và chỉ cho xem.
+Trong **Sổ quỹ** và **Sổ thu chi**, nhập số đồng nguyên lớn hơn 0 khi lập hoặc sửa phiếu, chuyển quỹ hay ghi số dư đầu kỳ. Để ghi 50.000 đ, có thể nhập `50000`, `50.000` hoặc `50 000 đ`. Nếu xóa số tiền hoặc dán `50.000,00`, hãy nhập lại trước khi lưu. Khi trả nợ phiếu nhập, tổng thanh toán được lấy từ chứng từ và chỉ cho xem.
 
 ### Cân đối kiểm kê quỹ
 
-Trong **Thu chi → Sổ tiền mặt - Sổ tiền gửi**, chọn **Phiếu chi** nếu thiếu tiền hoặc **Phiếu thu** nếu thừa tiền, rồi chọn **Cân đối kiểm kê**. Nhập số tiền thực tế và kiểm tra chênh lệch trước khi lưu. Nếu quỹ có số dư mới trong lúc đếm, Web quản lý dừng ghi phiếu, cập nhật số dư và xóa số đếm cũ. Hãy kiểm đếm lại, nhập số thực tế mới và xác nhận chênh lệch. Nếu quỹ thực sự hết tiền, nhập `0`.
+Trong **Thu chi → Sổ quỹ**, chọn **Phiếu chi** nếu thiếu tiền hoặc **Phiếu thu** nếu thừa tiền, rồi chọn **Cân đối kiểm kê**. Nhập số tiền thực tế và kiểm tra chênh lệch trước khi lưu. Nếu quỹ có số dư mới trong lúc đếm, Web quản lý dừng ghi phiếu, cập nhật số dư và xóa số đếm cũ. Hãy kiểm đếm lại, nhập số thực tế mới và xác nhận chênh lệch. Nếu quỹ thực sự hết tiền, nhập `0`.
 
 ### Mất kết nối khi lưu phiếu thu chi
 
@@ -57,15 +66,15 @@ Nếu đã sửa nội dung sau khi máy chủ ghi phiếu, hệ thống sẽ b�
 
 ### Kiểm kho trên Web quản lý
 
-Trong **Kho → Tồn kho thực tế**, chọn **Đối chiếu** hoặc **Kiểm kho nhiều mặt hàng**. Nhập số đếm theo **đơn vị nhỏ nhất** ghi trên phiếu. Có thể dùng `1,5` hoặc `1.5` cho một rưỡi. Không dùng dấu phân cách hàng nghìn. Nếu tồn hệ thống là 2 kg và thực tế còn 1,5 kg, chênh lệch phải là −0,5 kg.
+Trong **Hàng hóa & kho → Tồn kho thực tế**, chọn **Đối chiếu** hoặc **Kiểm kho nhiều mặt hàng**. Nhập số đếm theo **đơn vị nhỏ nhất** ghi trên phiếu. Có thể dùng `1,5` hoặc `1.5` cho một rưỡi. Không dùng dấu phân cách hàng nghìn. Nếu tồn hệ thống là 2 kg và thực tế còn 1,5 kg, chênh lệch phải là −0,5 kg.
 
 Khi kiểm nhiều mặt hàng, để trống những dòng chưa kiểm. Nhập `0` khi đã đếm và xác nhận hết hàng. Khi đối chiếu một mặt hàng, có thể bấm **Hết hàng**. Nếu có số âm hoặc sai định dạng, hãy sửa dòng được báo lỗi trước khi lưu cả phiếu.
 
 ### Cần đặt hàng
 
-Trong **Web quản lý → Hàng hóa → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
+Trong **Web quản lý → Hàng hóa & kho → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
 
-Mở **Kho → Cần đặt hàng** hoặc bấm số mặt hàng sắp hết ở **Tổng quan**. Hàng đang dùng và có theo dõi tồn sẽ xuất hiện khi tồn kho bằng hoặc dưới mức tối thiểu. Ví dụ, còn 24 lon, mục tiêu 60 lon và lần nhập gần nhất là thùng 24 lon thì cần thêm 36 lon, tương ứng 2 thùng. Nếu chưa có phiếu nhập hợp lệ, trang chỉ hiện lượng thiếu theo đơn vị nhỏ nhất.
+Mở **Hàng hóa & kho → Cần đặt hàng** hoặc bấm số mặt hàng sắp hết ở **Tổng quan**. Hàng đang dùng và có theo dõi tồn sẽ xuất hiện khi tồn kho bằng hoặc dưới mức tối thiểu. Ví dụ, còn 24 lon, mục tiêu 60 lon và lần nhập gần nhất là thùng 24 lon thì cần thêm 36 lon, tương ứng 2 thùng. Nếu chưa có phiếu nhập hợp lệ, trang chỉ hiện lượng thiếu theo đơn vị nhỏ nhất.
 
 Bạn có thể sao chép từng nhóm nhà cung cấp, sao chép cả danh sách hoặc xuất CSV. Trang không tự tạo phiếu nhập hay gửi tin nhắn.
 

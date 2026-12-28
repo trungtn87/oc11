@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function openBook(page: Page, book = "Sổ tiền mặt - Sổ tiền gửi") {
+async function openBook(page: Page, book = "Sổ quỹ") {
   const writes: unknown[] = [];
   const voucher = {
     id: 8, reference_code: "PC-08", transaction_time: "2026-12-28T08:00",
@@ -47,7 +47,7 @@ async function openBook(page: Page, book = "Sổ tiền mặt - Sổ tiền gử
   return { writes, dialog, amount, save, select };
 }
 
-for (const book of ["Sổ tiền mặt - Sổ tiền gửi", "Sổ thu chi"]) {
+for (const book of ["Sổ quỹ", "Sổ thu chi"]) {
   test(`clearing or pasting into a voucher edit never changes the amount silently in ${book}`, async ({ page }) => {
     const { writes, dialog, amount, save } = await openBook(page, book);
     await page.getByRole("button", { name: "Sửa", exact: true }).click();

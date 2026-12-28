@@ -25,7 +25,7 @@ test("manager edits reorder levels in the default unit and can clear them", asyn
   });
   await page.goto("/");
   const menu = page.locator(".main-menu");
-  await menu.getByText("Hàng hóa", { exact: true }).click();
+  await menu.getByText("Hàng hóa & kho", { exact: true }).click();
   await menu.getByText("Danh sách hàng hóa").click();
   const edit = page.getByRole("button", { name: "Sửa", exact: true });
   await edit.click();

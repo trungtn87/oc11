@@ -1,7 +1,7 @@
 import { lazy, useEffect, useState } from "react";
-import { Alert, Card, ConfigProvider, Layout, Menu, Tabs, Typography } from "antd";
-import type { MenuProps } from "antd";
-import { AppstoreOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BarsOutlined, CalendarOutlined, ContainerOutlined, DatabaseOutlined, FileTextOutlined, HomeOutlined, ImportOutlined, InboxOutlined, SettingOutlined, ShoppingCartOutlined, TagsOutlined, TeamOutlined, UserOutlined, WalletOutlined } from "@ant-design/icons";
+import { Alert, Card, ConfigProvider, Layout, Tabs, Typography } from "antd";
+import { CalendarOutlined, UserOutlined } from "@ant-design/icons";
+import ManagerNavigation, { navigationTitle, sectionFor } from "./ManagerNavigation";
 import { BankAccountsPage, CashFundsPage } from "./FundAccountsPage";
 import { BankLedgerPage, CashLedgerPage } from "./MoneyLedgerPage";
 import FundVouchersPage from "./FundVouchersPage";
@@ -9,7 +9,6 @@ import { SalesOrdersPage, SalesPosPage } from "./SalesPage";
 import { EinvoiceRequestsPage } from "./EinvoicePage";
 import { EinvoiceConnections, EinvoiceSettingsPanel } from "./EinvoiceSettings";
 import { RestaurantTablesSettings } from "./RestaurantSettingsPage";
-import { oc11LogoDataUri } from "./oc11LogoData";
 import type { SaleOrder, VoucherPrefill } from "./types";
 import FundTransactionCategoriesPage from "./FundTransactionCategoriesPage";
 import InventoryStockPage from "./InventoryStockPage";
@@ -20,7 +19,7 @@ import ReductionSetting from "./ReductionSetting";
 import SurchargesPage from "./SurchargesPage";
 
 import { request } from "./api";
-import { isPageKey, pageTitles, type PageKey } from "./navigation";
+import { pageTitles, type PageKey } from "./navigation";
 import { useBackupWarning } from "./useBackupWarning";
 import Dashboard from "./Dashboard";
 import ItemGroupsPage from "./ItemGroupsPage";
@@ -69,117 +68,7 @@ function RuntimeVersion() {
   return <Text type="secondary">{label}</Text>;
 }
 
-function pageItem(key: PageKey, icon: React.ReactNode, label: string = pageTitles[key]) {
-  return { key, icon, label };
-}
-
-const menuItems: NonNullable<MenuProps["items"]> = [
-  pageItem("dashboard", <HomeOutlined />),
-  {
-    key: "sales",
-    icon: <ShoppingCartOutlined />,
-    label: "Bán hàng",
-    children: [
-      pageItem("sales-pos", <ShoppingCartOutlined />),
-      pageItem("sales-orders", <FileTextOutlined />),
-      pageItem("sales-einvoice", <FileTextOutlined />),
-      pageItem("sales-surcharges", <TagsOutlined />)
-    ]
-  },
-  {
-    key: "items",
-    icon: <AppstoreOutlined />,
-    label: "Hàng hóa",
-    children: [
-      pageItem("item-list", <BarsOutlined />),
-      pageItem("item-groups", <TagsOutlined />),
-      pageItem("units", <ContainerOutlined />)
-    ]
-  },
-  {
-    key: "menu",
-    icon: <BookOutlined />,
-    label: "Thực đơn",
-    children: [
-      pageItem("menu-items", <BarsOutlined />),
-      pageItem("menu-kitchen-print", <FileTextOutlined />),
-      pageItem("menu-groups", <TagsOutlined />),
-      pageItem("menu-cost", <AuditOutlined />)
-    ]
-  },
-  {
-    key: "purchases",
-    icon: <ImportOutlined />,
-    label: "Nhập hàng",
-    children: [
-      pageItem("purchase-orders", <FileTextOutlined />),
-      pageItem("suppliers", <TeamOutlined />)
-    ]
-  },
-  {
-    key: "inventory",
-    icon: <DatabaseOutlined />,
-    label: "Kho",
-    children: [
-      pageItem("stock", <InboxOutlined />),
-      pageItem("reorder", <ShoppingCartOutlined />),
-      pageItem("stock-sales", <AuditOutlined />)
-    ]
-  },
-  {
-    key: "cash",
-    icon: <WalletOutlined />,
-    label: "Thu chi",
-    children: [
-      pageItem("fund-accounts", <WalletOutlined />),
-      pageItem("money-ledgers", <FileTextOutlined />),
-      pageItem("fund-vouchers", <AuditOutlined />),
-      pageItem("cash-categories", <TagsOutlined />)
-    ]
-  },
-  {
-    key: "reports",
-    icon: <BarChartOutlined />,
-    label: "Báo cáo",
-    children: [
-      pageItem("report-closing", <AuditOutlined />, "Chốt ngày"),
-      pageItem("report-revenue", <FileTextOutlined />, "Doanh thu"),
-      pageItem("report-kitchen", <FileTextOutlined />, "Giảm/hủy món"),
-      pageItem("report-stock", <FileTextOutlined />, "Tồn kho"),
-      pageItem("report-purchases", <FileTextOutlined />, "Nhập hàng"),
-      pageItem("report-cash", <FileTextOutlined />, "Thu chi"),
-      pageItem("report-profit", <FileTextOutlined />, "Lợi nhuận"),
-      pageItem("report-tax-ledger", <BookOutlined />, "Sổ S1a-HKD")
-    ]
-  },
-  {
-    key: "employees",
-    icon: <TeamOutlined />,
-    label: "Nhân viên",
-    children: [
-      pageItem("employee-list", <TeamOutlined />),
-      pageItem("employee-attendance", <CalendarOutlined />),
-      pageItem("employee-payroll", <WalletOutlined />)
-    ]
-  },
-  pageItem("audit-log", <AuditOutlined />),
-  pageItem("settings", <SettingOutlined />)
-];
-
 const managerTheme = { token: { colorPrimary: "#1955a5" } };
-
-function BrandLogo() {
-  return (
-    <div className="brand">
-      <img
-        src={oc11LogoDataUri}
-        alt="Ốc 11"
-        className="brand-home-logo"
-      />
-      <span>Quản lý</span>
-    </div>
-  );
-}
 
 function PlaceholderPage({ title }: { title: string }) {
   return (
@@ -207,10 +96,7 @@ function App() {
   const calendarDay = clock?.calendar_day ?? localDay(new Date());
   const todayKey = clock?.business_day ?? calendarDay;
   const today = new Intl.DateTimeFormat("vi-VN").format(new Date(todayKey + "T00:00:00"));
-  const menuSection = menuItems.find((item) => item && "children" in item &&
-    item.children?.some((child) => child?.key === page));
-  const sectionTitle = page === "settings" ? pageTitles.settings :
-    menuSection && "label" in menuSection ? menuSection.label : null;
+  const sectionTitle = sectionFor(page);
 
   const renderPage = () => {
     if (page === "audit-log") return <AuditLogPage />;
@@ -473,33 +359,26 @@ function App() {
         width={224}
         className="sidebar"
       >
-        <BrandLogo />
-
-        <Menu
-          theme="dark"
-          mode="inline"
-          selectedKeys={[page]}
-          items={menuItems}
-          onClick={({ key }) => {
-            if (!isPageKey(key) || key === page) return;
+        <ManagerNavigation
+          page={page}
+          onNavigate={(key) => {
+            if (key === page) return;
             setReportRange(undefined);
             setLinkedPurchaseReceiptId(null);
             setLinkedSaleOrderId(null);
             setVoucherPrefill(null);
             setPage(key);
           }}
-          className="main-menu"
         />
       </Sider>
 
       <Layout>
         <Header className="topbar">
           <div className="topbar-left">
-            <Text strong className="topbar-title">Web quản lý</Text>
-            {sectionTitle && <>
-              <span aria-hidden="true">/</span>
-              <Text className="topbar-section">{sectionTitle}</Text>
-            </>}
+            {sectionTitle && (
+              <span className="topbar-section">{sectionTitle} <span aria-hidden="true">/</span></span>
+            )}
+            <Text strong className="topbar-title">{navigationTitle(page)}</Text>
           </div>
 
           <div className="topbar-right">

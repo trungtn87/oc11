@@ -187,30 +187,75 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
   font-size: 18px !important;
   line-height: 1;
 }
+.pos-topbar .pos-menu-button[aria-expanded="true"] {
+  background: var(--topbar-hover);
+}
 .pos-menu-popup {
   position: absolute;
-  right: 8px;
-  top: 48px;
-  width: 190px;
-  background: var(--panel);
+  right: 0;
+  top: 100%;
+  margin-top: 6px;
+  width: min(224px, calc(100vw - 32px));
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
   border: 1px solid var(--line);
-  box-shadow: 0 4px 12px rgba(0,0,0,.18);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px #07172b29, 0 2px 6px #07172b14;
   z-index: 50;
 }
+.pos-menu-popup > div + div {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+  margin-top: 4px;
+}
 .pos-menu-popup button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  height: 46px;
-  border: 0;
-  background: var(--panel);
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 8px;
   color: var(--ink);
   text-align: left;
-  padding: 0 16px;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
+  font: 500 15px/1.3 "Segoe UI", Arial, sans-serif;
 }
-.pos-menu-popup button:hover {
+@media (pointer: fine) and (min-width: 701px) {
+  .pos-menu-popup button { min-height: 38px; font-size: 14px; }
+}
+.pos-menu-popup .anticon {
+  color: var(--accent);
+  font-size: 18px;
+}
+.pos-menu-popup button:is(:hover, :focus-visible) {
   background: var(--hover);
+}
+.pos-menu-popup button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pos-theme-switch {
+  margin-left: auto;
+  padding: 3px;
+  width: 34px;
+  border-radius: 20px;
+  background: var(--muted);
+}
+.pos-theme-switch::after {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border-radius: 50%;
+}
+[aria-pressed="true"] > .pos-theme-switch { background: var(--accent); }
+[aria-pressed="true"] > .pos-theme-switch::after {
+  transform: translateX(14px);
+  background: var(--panel);
 }
 .pos-group-tabs button:focus-visible {
   outline: 2px solid var(--accent);
