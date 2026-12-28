@@ -28,7 +28,7 @@ async function openStocktake(page: Page, bulk: boolean, count = 1, loseResponse 
   });
   await page.goto("/");
   const menu = page.locator(".main-menu");
-  await menu.getByText("Kho", { exact: true }).click();
+  await menu.getByText("Hàng hóa & kho", { exact: true }).click();
   await menu.getByText("Tồn kho thực tế", { exact: true }).click();
   const row = page.locator(".stock-table tbody tr").filter({ hasText: "Ốc hương" });
   await expect(row).toContainText("0,2");

@@ -12,7 +12,7 @@ import {
   Tabs,
   theme
 } from "antd";
-import { AppstoreOutlined, DashboardOutlined, MenuOutlined, OrderedListOutlined } from "@ant-design/icons";
+import { AppstoreOutlined, DashboardOutlined, OrderedListOutlined } from "@ant-design/icons";
 
 import {
   request,
@@ -66,6 +66,7 @@ import { oc11LogoDataUri } from "./oc11LogoData";
 import PosDashboard from "./PosDashboard";
 import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
+import PosUtilityMenu from "./PosUtilityMenu";
 import PosQuickActions from "./PosQuickActions";
 import PosAttendance from "./PosAttendance";
 import type { PosQuickAction } from "./PosQuickActions";
@@ -214,7 +215,6 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
-  const [menuOpen, setMenuOpen] = useState(false);
   const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [quickAction, setQuickAction] = useState<PosQuickAction>(null);
   const [dashboardRevision, setDashboardRevision] = useState(0);
@@ -695,7 +695,6 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
 
   async function openPrinterConfig() {
     setPrinterTab("devices");
-    setMenuOpen(false);
     setPrinterModalOpen(true);
     setPrinterLoading(true);
     try {
@@ -1172,7 +1171,6 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     <div
       className={view === "MAP" ? "oc11-pos pos-map-mode"
         : view === "ORDERS" || view === "SALE" ? "oc11-pos pos-order-mode" : "oc11-pos"}
-      onClick={() => menuOpen && setMenuOpen(false)}
     >
       {contextHolder}
       {navigationModalHolder}
@@ -1199,63 +1197,15 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         </nav>
         <div className="pos-topbar-spacer" />
         <ReceiptImageButton order={lastReceipt} latest pos />
-        <div
-          className="pos-menu-wrap"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <button
-            type="button"
-            className="pos-menu-button"
-            aria-label="Menu"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((current) => !current)}
-          >
-            <MenuOutlined aria-hidden="true" />
-          </button>
-          {menuOpen && (
-            <div className="pos-menu-popup">
-              <button type="button" onClick={() => {
-                setMenuOpen(false);
-                setAttendanceOpen(true);
-              }}>
-                Chấm công
-              </button>
-              <button type="button" onClick={() => {
-                setMenuOpen(false);
-                setQuickAction("TRANSFER");
-              }}>
-                ↗ Chuyển tiền đi chợ
-              </button>
-              <button type="button" onClick={() => {
-                setMenuOpen(false);
-                setQuickAction("PURCHASE");
-              }}>
-                ＋ Nhập hàng nhanh
-              </button>
-              <button type="button" onClick={() => {
-                setMenuOpen(false);
-                setKitchenSettingsOpen(true);
-              }}>
-                ☑ Cấu hình in bếp
-              </button>
-              <button type="button" onClick={() => void openPrinterConfig()}>
-                ⚙ Cài đặt máy in
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  window.open("/", "_blank", "noopener,noreferrer");
-                }}
-              >
-                Đến Web quản lý
-              </button>
-              <button type="button" onClick={onToggleTheme}>
-                {posTheme === "dark" ? "Chế độ: Tối (chuyển sang Sáng)" : "Chế độ: Sáng (chuyển sang Tối)"}
-              </button>
-            </div>
-          )}
-        </div>
+        <PosUtilityMenu
+          dark={posTheme === "dark"}
+          onToggleTheme={onToggleTheme}
+          onAttendance={() => setAttendanceOpen(true)}
+          onTransfer={() => setQuickAction("TRANSFER")}
+          onPurchase={() => setQuickAction("PURCHASE")}
+          onKitchen={() => setKitchenSettingsOpen(true)}
+          onPrinters={() => void openPrinterConfig()}
+        />
       </header>
 
       {view === "DASHBOARD" && <PosDashboard key={dashboardRevision} />}

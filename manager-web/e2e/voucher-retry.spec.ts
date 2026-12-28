@@ -38,7 +38,7 @@ async function openLedger(page: Page) {
   await page.goto("/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thu chi", { exact: true }).click();
-  await menu.getByText("Sổ tiền mặt - Sổ tiền gửi", { exact: true }).click();
+  await menu.getByText("Sổ quỹ", { exact: true }).click();
   await expect(page.locator("tbody").first()).toContainText("1.000.000");
   const open = page.getByRole("button", { name: /Phiếu chi/ }).first();
   const dialog = page.getByRole("dialog");

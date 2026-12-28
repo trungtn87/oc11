@@ -107,14 +107,14 @@ test("POS theme persists without resetting the cart or styling the manager", asy
   await openNewOrder(page);
   const body = page.locator("body");
   const menu = page.getByRole("button", { name: "Menu", exact: true });
-  const toggle = page.locator(".pos-menu-popup").getByRole("button", { name: /^Chế độ:/ });
+  const toggle = page.locator(".pos-menu-popup").getByRole("button", { name: "Chế độ tối" });
   await expect(body).toHaveAttribute("data-pos-theme", "light");
   await page.getByRole("button", { name: /Chân gà sốt thái/ }).click();
   await menu.click();
-  await expect(toggle).toHaveText("Chế độ: Sáng (chuyển sang Tối)");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await toggle.click();
   await expect(body).toHaveCSS("color-scheme", "dark");
-  await expect(toggle).toHaveText("Chế độ: Tối (chuyển sang Sáng)");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await menu.click();
   await expect(page.getByTitle("Bỏ món")).toBeVisible();
   await page.getByRole("button", { name: "Huỷ", exact: true }).click();

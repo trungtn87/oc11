@@ -103,102 +103,6 @@ body {
   line-height: 1.35;
 }
 
-.main-menu {
-  flex: 1;
-  overflow-y: auto;
-  padding: 10px 8px 18px;
-  background: transparent !important;
-  border-inline-end: 0 !important;
-}
-
-.main-menu.ant-menu-dark,
-.main-menu.ant-menu-dark .ant-menu-sub {
-  background: transparent;
-}
-
-.main-menu .ant-menu-submenu-title,
-.main-menu .ant-menu-item {
-  width: calc(100% - 12px);
-  margin: 3px 6px;
-  border-radius: 10px;
-  color: #dce7f3;
-  font-weight: 500;
-}
-
-.main-menu > .ant-menu-item,
-.main-menu > .ant-menu-submenu > .ant-menu-submenu-title {
-  height: 46px;
-  line-height: 46px;
-}
-
-.main-menu .ant-menu-item .anticon,
-.main-menu .ant-menu-submenu-title .anticon {
-  color: #aec2d8;
-  font-size: 16px;
-}
-
-.main-menu .ant-menu-submenu-title:hover,
-.main-menu .ant-menu-item:hover {
-  background: rgba(255, 255, 255, 0.07) !important;
-  color: #ffffff !important;
-}
-
-.main-menu .ant-menu-submenu-title:hover .anticon,
-.main-menu .ant-menu-item:hover .anticon {
-  color: #ffffff;
-}
-
-.main-menu.ant-menu-dark .ant-menu-sub.ant-menu-inline {
-  margin: 2px 6px 8px;
-  padding: 5px 0;
-  background: rgba(3, 18, 34, 0.22) !important;
-  border: 1px solid rgba(255, 255, 255, 0.025);
-  border-radius: 10px;
-}
-
-.main-menu .ant-menu-sub .ant-menu-item {
-  width: calc(100% - 10px);
-  height: 36px;
-  margin: 1px 5px;
-  border-radius: 8px;
-  color: #c7d5e4;
-  font-size: 13px;
-  line-height: 36px;
-}
-
-/* Menu con: giảm độ thụt để icon/chữ nằm sát lề trái hơn. */
-.main-menu .ant-menu-sub.ant-menu-inline > .ant-menu-item {
-  padding-inline-start: 26px !important;
-}
-
-.main-menu .ant-menu-item-selected {
-  background: linear-gradient(90deg, #3d8bfd 0%, #2874eb 100%) !important;
-  box-shadow: 0 8px 18px rgba(34, 112, 232, 0.27);
-  color: #ffffff !important;
-  font-weight: 600;
-}
-
-.main-menu .ant-menu-item-selected .anticon {
-  color: #ffffff !important;
-}
-
-.main-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
-  color: #ffffff;
-}
-
-.main-menu .ant-menu-submenu-selected > .ant-menu-submenu-title .anticon {
-  color: #dcecff;
-}
-
-.sidebar-collapsed .main-menu {
-  padding-inline: 8px;
-}
-
-.sidebar-collapsed .main-menu .ant-menu-item,
-.sidebar-collapsed .main-menu .ant-menu-submenu-title {
-  margin-inline: 4px;
-}
-
 .topbar {
   display: flex;
   height: 72px;
@@ -847,27 +751,6 @@ body {
   font-size: 9px;
 }
 
-.main-menu {
-  padding: 8px 7px 15px;
-}
-
-.main-menu > .ant-menu-item,
-.main-menu > .ant-menu-submenu > .ant-menu-submenu-title {
-  height: 39px;
-  line-height: 39px;
-}
-
-.main-menu .ant-menu-sub .ant-menu-item {
-  height: 31px;
-  font-size: 12px;
-  line-height: 31px;
-}
-
-.main-menu .ant-menu-item .anticon,
-.main-menu .ant-menu-submenu-title .anticon {
-  font-size: 14px;
-}
-
 .topbar {
   height: 61px;
   padding: 0 24px;
@@ -1487,11 +1370,6 @@ body {
 
 
 /* Compact Manager UI only. POS uses its own large touch targets; keep portal dialogs separate. */
-.main-menu > .ant-menu-item,
-.main-menu > .ant-menu-submenu > .ant-menu-submenu-title {
-  font-size: 12px;
-}
-
 body:not(.oc11-pos-mode) .ant-btn:not(.ant-btn-link):not(.sidebar-toggle) {
   min-height: 27px;
   height: 27px;
@@ -2332,26 +2210,6 @@ body:not(.oc11-pos-mode) .sales-checkout-choices .ant-btn.ant-btn-lg {
   .sales-checkout-choices { grid-template-columns: 1fr; }
 }
 
-
-/* Expanded Manager sidebar: never truncate navigation labels. */
-.main-menu .ant-menu-sub .ant-menu-item {
-  height: auto;
-  min-height: 36px;
-  line-height: 1.35;
-  display: flex;
-  align-items: center;
-  padding-block: 8px;
-}
-.main-menu .ant-menu-sub .ant-menu-item .ant-menu-title-content {
-  min-width: 0;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-.main-menu .ant-menu-sub .ant-menu-item .anticon {
-  flex-shrink: 0;
-}
 
 /* Cost tables: readable name column at 1024px, scroll rather than crush. */
 .cost-options-table .ant-table-cell,
