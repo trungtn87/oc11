@@ -42,6 +42,12 @@ Nhập số đồng nguyên lớn hơn 0, chẳng hạn `20000`, `20.000` hoặc
 
 Khi thêm phụ thu có tên mới vào đơn, Web tự lưu tên và số tiền để dùng lần sau. Nếu chọn phụ thu đã lưu rồi chỉnh số tiền, mức mới chỉ áp dụng cho lần thêm đó. Để đổi mức mặc định cho các lần bán sau, vào **Bán hàng → Phụ thu → Sửa**.
 
+### Giới hạn thu thiếu khi thanh toán
+
+Trong **Cài đặt → Thanh toán**, nhập số đồng nguyên không âm cho mỗi đơn. Nhập `0` để yêu cầu thu đủ hoặc xóa trống ô rồi bấm **Lưu giới hạn** để bỏ giới hạn. Web giữ nguyên mức đã lưu nếu bạn nhập sai định dạng.
+
+Ví dụ, với giới hạn `1.000` đ, đơn 150.000 đ có thể thanh toán khi thu 149.000 đ. Phần thiếu 1.000 đ được ghi là chênh lệch. Nếu cần thu tiếp từ khách, chọn **Ghi nợ**. Khi thu thiếu vượt giới hạn, Web chặn thanh toán trực tiếp.
+
 ### Mất kết nối khi tạo đơn bán trên Web quản lý
 
 Nếu chưa rõ kết quả, hãy giữ nguyên giỏ hàng và bấm lại đúng nút vừa chọn trong cùng màn hình **Bán hàng**. Nếu máy chủ đã ghi đơn, Web trả lại mã đơn cũ. Kho chỉ trừ một lần. **Ghi nợ** ghi công nợ của khách, **Thanh toán** ghi tiền vào quỹ, còn **Lưu chờ thanh toán** giữ đơn mở.

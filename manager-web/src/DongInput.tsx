@@ -23,7 +23,7 @@ export const positiveDongRule = {
   message: "Nhập số đồng nguyên lớn hơn 0, ví dụ 50000 hoặc 50.000."
 };
 
-type DongInputProps = Pick<InputNumberProps, "id" | "status" | "disabled" | "readOnly" | "controls" | "step" | "style" | "addonAfter"> & {
+type DongInputProps = Pick<InputNumberProps, "id" | "status" | "disabled" | "readOnly" | "controls" | "step" | "style" | "addonAfter" | "placeholder"> & {
   value?: string | null;
   onChange?: (text: string) => void;
 };
