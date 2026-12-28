@@ -94,10 +94,18 @@ jobs:
               throw "Portable version, commit or build fingerprint is incorrect."
             }
 
-            $android = Invoke-RestMethod -Method Post -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/android/status" -TimeoutSec 5
+            # Create the first manager only in the runner's disposable database.
+            $headers = @{"X-OC11-Local"="1"}
+            $pin = (Get-Random -Minimum 0 -Maximum 1000000).ToString("D6")
+            $setup = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/auth/setup" `
+              -Headers $headers -ContentType "application/json" -Body (@{pin=$pin} | ConvertTo-Json) `
+              -SessionVariable oc11Session -TimeoutSec 10
+            if ($setup.user.role -ne "MANAGER") { throw "Manager setup failed." }
+
+            $android = Invoke-RestMethod -Method Post -Headers $headers -WebSession $oc11Session -Uri "http://127.0.0.1:8000/api/android/status" -TimeoutSec 5
             if (-not $android.pc) { throw "Android HTTPS listener unavailable." }
 
-            $backup = Invoke-RestMethod -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/backup/status" -TimeoutSec 5
+            $backup = Invoke-RestMethod -Headers $headers -WebSession $oc11Session -Uri "http://127.0.0.1:8000/api/backup/status" -TimeoutSec 5
             if (-not $backup.folder) {
               throw "Backup API did not return a backup folder."
             }
@@ -111,7 +119,7 @@ jobs:
             if ($pos.ExitCode -ne 0) { throw "POS launcher failed." }
 
             $bundle = Join-Path $env:RUNNER_TEMP "oc11-diagnostics"
-            Invoke-WebRequest -Headers @{"X-OC11-Local"="1"} -Uri "http://127.0.0.1:8000/api/backup/diagnostics" -OutFile "$bundle.zip" -TimeoutSec 15
+            Invoke-WebRequest -Headers $headers -WebSession $oc11Session -Uri "http://127.0.0.1:8000/api/backup/diagnostics" -OutFile "$bundle.zip" -TimeoutSec 15
             Expand-Archive -Path "$bundle.zip" -DestinationPath $bundle
             $summary = Get-Content "$bundle/diagnostics.json" -Raw | ConvertFrom-Json
             if ($summary.database.quick_check -ne "ok" -or $summary.version -cne $runtime.version -or
