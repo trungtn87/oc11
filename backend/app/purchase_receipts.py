@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 import math
 import sqlite3
@@ -49,6 +49,7 @@ class PurchaseReceiptInput(BaseModel):
     shipping_fee: Money = 0
     actual_paid_amount: Money | None = None
     goods_paid_amount: Money | None = None
+    goods_payable_amount: Money | None = None
     payment_status: str
     payment: PurchasePaymentInput | None = None
     shipping_payment: PurchasePaymentInput | None = None
@@ -85,8 +86,11 @@ class PurchaseReceiptOutput(BaseModel):
     receipt_time: str
     description: str | None
     goods_total: int
+    goods_rounding_amount: int = 0
+    payable_goods_amount: int
     shipping_fee: int
     total_amount: int
+    payable_amount: int
     actual_paid_amount: int | None
     goods_paid_amount: int | None
     payment_status: str
@@ -154,6 +158,40 @@ def ensure_receipt_days_open(
             entity_type=f"PURCHASE_RECEIPT_{action}",
             entity_id=str(receipt_id),
         )
+
+
+def resolve_goods_rounding_amount(
+    payment_status: str,
+    goods_total: int,
+    goods_payable_amount: int | None,
+    shipping_fee: int = 0,
+    *,
+    previous_goods_total: int | None = None,
+    previous_rounding: int = 0,
+) -> int:
+    if payment_status != "DEBT":
+        if goods_payable_amount is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Phiếu đã thanh toán dùng tiền thực trả cho hàng.",
+            )
+        return 0
+    if goods_payable_amount is None:
+        rounding = (
+            previous_rounding
+            if previous_goods_total is not None and goods_total == previous_goods_total
+            else 0
+        )
+    else:
+        if goods_total > 0 and goods_payable_amount <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Tiền thực trả cho hàng phải lớn hơn 0.",
+            )
+        rounding = int(goods_payable_amount) - goods_total
+    if goods_total + rounding + shipping_fee > MAX_MONEY:
+        raise HTTPException(422, "Tổng tiền phải trả vượt giới hạn.")
+    return rounding
 
 
 def resolve_actual_paid_amount(
@@ -796,6 +834,10 @@ def row_to_output(
             for item in select_receipt_items(connection, row["id"])
         ]
 
+    goods_total = int(row["goods_total"])
+    goods_rounding = int(row["goods_rounding_amount"] or 0)
+    payable_goods_amount = goods_total + goods_rounding
+    payable_amount = int(row["total_amount"]) + goods_rounding
     return PurchaseReceiptOutput(
         id=row["id"],
         version=row["version"],
@@ -804,9 +846,12 @@ def row_to_output(
         supplier_name=row["supplier_name"],
         receipt_time=row["receipt_time"],
         description=row["description"],
-        goods_total=row["goods_total"],
+        goods_total=goods_total,
+        goods_rounding_amount=goods_rounding,
+        payable_goods_amount=payable_goods_amount,
         shipping_fee=row["shipping_fee"],
         total_amount=row["total_amount"],
+        payable_amount=payable_amount,
         actual_paid_amount=(
             row["actual_paid_amount"]
             if row["actual_paid_amount"] is not None
@@ -955,6 +1000,8 @@ def purchase_hash(payload: PurchaseReceiptInput) -> str:
     data = payload.model_dump(
         mode="json", exclude={"client_sync_id", "allow_closed_day", "closed_day_reason"}
     )
+    if payload.goods_payable_amount is None:
+        data.pop("goods_payable_amount", None)
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1003,6 +1050,12 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
         supplier = ensure_supplier(connection, payload.supplier_id)
         prepared_items, goods_total = prepare_items(connection, payload.items)
         total_amount = goods_total + payload.shipping_fee
+        goods_rounding_amount = resolve_goods_rounding_amount(
+            payment_status,
+            goods_total,
+            payload.goods_payable_amount,
+            payload.shipping_fee,
+        )
         actual_paid_amount = resolve_actual_paid_amount(
             payment_status,
             total_amount,
@@ -1024,6 +1077,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 business_day,
                 description,
                 goods_total,
+                goods_rounding_amount,
                 shipping_fee,
                 total_amount,
                 actual_paid_amount,
@@ -1032,7 +1086,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """,
             (
                 receipt_code,
@@ -1043,6 +1097,7 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 receipt_day,
                 clean_text(payload.description),
                 goods_total,
+                goods_rounding_amount,
                 payload.shipping_fee,
                 total_amount,
                 actual_paid_amount,
@@ -1157,6 +1212,12 @@ def update_purchase_receipt(
                     )
 
             goods_total = int(existing["goods_total"])
+            resolve_goods_rounding_amount(
+                existing_status,
+                goods_total,
+                payload.goods_payable_amount,
+                payload.shipping_fee,
+            )
             new_total_amount = goods_total + payload.shipping_fee
             requested_amount = payload.actual_paid_amount
             if requested_amount is None and payload.goods_paid_amount is None:
@@ -1224,6 +1285,14 @@ def update_purchase_receipt(
 
             prepared_items, goods_total = prepare_items(connection, payload.items)
             total_amount = goods_total + payload.shipping_fee
+            goods_rounding_amount = resolve_goods_rounding_amount(
+                existing_status,
+                goods_total,
+                payload.goods_payable_amount,
+                payload.shipping_fee,
+                previous_goods_total=int(existing["goods_total"]),
+                previous_rounding=int(existing["goods_rounding_amount"] or 0),
+            )
             actual_paid_amount = resolve_actual_paid_amount(
                 existing_status,
                 total_amount,
@@ -1258,6 +1327,7 @@ def update_purchase_receipt(
                     business_day = ?,
                     description = ?,
                     goods_total = ?,
+                    goods_rounding_amount = ?,
                     shipping_fee = ?,
                     total_amount = ?,
                     actual_paid_amount = ?,
@@ -1270,6 +1340,7 @@ def update_purchase_receipt(
                     receipt_day,
                     clean_text(payload.description),
                     goods_total,
+                    goods_rounding_amount,
                     payload.shipping_fee,
                     total_amount,
                     actual_paid_amount,

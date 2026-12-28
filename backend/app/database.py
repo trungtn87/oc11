@@ -1376,6 +1376,7 @@ def init_db() -> None:
                 receipt_time TEXT NOT NULL,
                 description TEXT,
                 goods_total INTEGER NOT NULL DEFAULT 0 CHECK (goods_total >= 0),
+                goods_rounding_amount INTEGER NOT NULL DEFAULT 0,
                 shipping_fee INTEGER NOT NULL DEFAULT 0 CHECK (shipping_fee >= 0),
                 total_amount INTEGER NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
                 actual_paid_amount INTEGER CHECK (
@@ -1402,6 +1403,10 @@ def init_db() -> None:
                 "PRAGMA table_info(purchase_receipts)"
             ).fetchall()
         }
+        if "goods_rounding_amount" not in purchase_receipt_columns:
+            connection.execute(
+                "ALTER TABLE purchase_receipts ADD COLUMN goods_rounding_amount INTEGER NOT NULL DEFAULT 0"
+            )
         if "version" not in purchase_receipt_columns:
             connection.execute(
                 "ALTER TABLE purchase_receipts ADD COLUMN version INTEGER NOT NULL DEFAULT 0"

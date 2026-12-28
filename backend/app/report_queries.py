@@ -46,7 +46,8 @@ WITH receipts AS MATERIALIZED (
 """
 PURCHASE_CTE = RECEIPTS + " AND business_day BETWEEN ? AND ?)"
 OUTSTANDING_PURCHASES = RECEIPTS + """ AND payment_status='DEBT')
-    SELECT COUNT(*) AS purchase_count, COALESCE(SUM(total_amount - paid),0) AS supplier_debt
+    SELECT COUNT(*) AS purchase_count,
+           COALESCE(SUM(total_amount + goods_rounding_amount - paid),0) AS supplier_debt
     FROM receipts
 """
 
@@ -115,7 +116,7 @@ PURCHASES = PURCHASE_CTE.replace("BETWEEN ? AND ?", "BETWEEN :start AND :end") +
 SELECT r.id,r.receipt_time stamp,r.business_day day,r.receipt_code code,
        r.supplier_id,s.name vendor,r.goods_total goods,r.shipping_fee shipping,
        r.total_amount purchases,r.paid,
-       CASE WHEN r.payment_status='DEBT' THEN r.total_amount-r.paid ELSE 0 END due,
+       CASE WHEN r.payment_status='DEBT' THEN r.total_amount + r.goods_rounding_amount - r.paid ELSE 0 END due,
        CASE WHEN r.payment_status='DEBT' THEN 'Chưa trả' ELSE 'Đã trả' END status
 FROM receipts r JOIN suppliers s ON s.id=r.supplier_id
 """

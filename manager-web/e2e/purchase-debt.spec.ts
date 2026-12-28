@@ -1,4 +1,4 @@
-﻿import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 async function openDebts(page: Page) {
   const debt = {
@@ -199,4 +199,56 @@ test("replacement receipt is prefilled and retries share one sync ID per form", 
   await save.click();
   await expect(dialog).toBeHidden();
   expect(attempts[2].client_sync_id).not.toBe(attempts[0].client_sync_id);
+});
+
+test("debt receipt editor allows trimming odd goods change and uses payable amount", async ({ page }) => {
+  const receipt = {
+    id: 158, version: 0, receipt_code: "NK000158", receipt_time: "2026-12-28T08:00",
+    supplier_id: 12, supplier_name: "Hải sản Bình Anh", payment_status: "DEBT",
+    goods_total: 3765000, goods_rounding_amount: 0, payable_goods_amount: 3765000,
+    shipping_fee: 80000, total_amount: 3845000, payable_amount: 3845000,
+    actual_paid_amount: null, goods_paid_amount: null, is_void: false,
+    items: [{ id: 1, item_id: 8, item_name: "Hàu", unit_id: 3, quantity: 10, unit_price: 376500, line_total: 3765000 }]
+  };
+  let savedPayload: Record<string, unknown> | null = null;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const reply = (json: unknown) => route.fulfill({ json });
+    switch (url.pathname) {
+      case "/api/purchase-receipts/page":
+        return reply({ items: [receipt], page: 1, total_count: 1 });
+      case "/api/purchase-receipts/158":
+        if (request.method() === "PUT") {
+          savedPayload = request.postDataJSON();
+          return reply({ ...receipt, goods_rounding_amount: -5000, payable_goods_amount: 3760000, payable_amount: 3840000 });
+        }
+        return reply(receipt);
+      case "/api/suppliers":
+        return reply([{ id: 12, name: "Hải sản Bình Anh" }]);
+      case "/api/items":
+        return reply([{ id: 8, name: "Hàu", is_active: true, conversions: [{ unit_id: 3, unit_name: "Kg", is_active: true }] }]);
+      default:
+        return reply([]);
+    }
+  });
+  await page.goto("/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Nhập hàng", { exact: true }).click();
+  await menu.getByText("Phiếu nhập", { exact: true }).click();
+  await page.getByRole("button", { name: "Sửa" }).click();
+  const dialog = page.getByRole("dialog", { name: "Sửa phiếu NK000158" });
+  const paidInput = dialog.getByRole("spinbutton", { name: "Tiền thực trả cho hàng" });
+  await expect(paidInput).toHaveValue("3.765.000");
+  await paidInput.fill("3760000");
+  await expect(dialog).toContainText("-5.000 đ");
+  await expect(dialog).toContainText("Tổng thực trả 3.840.000 đ");
+  await dialog.getByRole("button", { name: "Lưu thay đổi" }).click();
+  await expect(dialog).toBeHidden();
+  expect(savedPayload).toMatchObject({
+    payment_status: "DEBT",
+    goods_paid_amount: null,
+    goods_payable_amount: 3760000,
+    shipping_fee: 80000
+  });
 });
