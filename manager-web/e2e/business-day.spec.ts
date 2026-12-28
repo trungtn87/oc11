@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("Manager sets the cutoff and keeps the tax ledger on the calendar day", async ({ page }) => {
@@ -29,7 +30,7 @@ test("Manager sets the cutoff and keeps the tax ledger on the calendar day", asy
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   const chip = page.locator(".today-chip");
   await expect(chip).toContainText("1/2/2026");

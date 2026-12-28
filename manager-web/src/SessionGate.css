@@ -1,0 +1,86 @@
+.pin-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 18px 12px;
+  color: #102b49;
+  background: radial-gradient(ellipse at top, #d9eef8, transparent 70%), #f1f5f9;
+}
+.pin-panel {
+  width: min(390px, 100%);
+  padding: 30px clamp(20px, 6vw, 38px) 15px;
+  text-align: center;
+  font-size: 14px;
+  background: white;
+  border: 1px solid #d8e4ef;
+  box-shadow: 0 18px 50px #12375c12;
+  border-radius: 24px;
+}
+.pin-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 19px;
+  color: #075985;
+  margin-bottom: 21px;
+}
+.pin-brand img { width: 52px; height: 52px; }
+.pin-panel h1 { font-size: 24px; font-weight: 700; margin: 0 0 7px; color: inherit; }
+.pin-panel p { color: #52677c; margin: 0 0 22px; font-size: 15px; line-height: 1.5; }
+.pin-digits {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 7px;
+  position: relative;
+}
+.pin-digits input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 18px; }
+.pin-digits span {
+  display: grid;
+  place-items: center;
+  height: 50px;
+  background: #f4f8fb;
+  color: #075985;
+  border: 1px solid #c5d4df;
+  border-radius: 10px;
+  font-size: 17px;
+}
+.pin-digits:focus-within .current, .pin-setup input:focus {
+  background: white;
+  border-color: #0369a1;
+  outline: 3px solid #0369a122;
+}
+.pin-panel .pin-primary {
+  min-height: 46px;
+  padding: 0 16px;
+  border: 1px solid #d6e0eb;
+  border-radius: 12px;
+  background: #0369a1;
+  color: white;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pin-panel button:focus-visible { outline: 3px solid #0369a1; }
+.pin-panel button:disabled { cursor: default; opacity: .6; }
+.pin-feedback { min-height: 38px; padding-top: 12px; color: #52677c; line-height: 1.4; }
+.pin-feedback [role=alert] { color: #b42318; }
+.pin-setup { display: grid; gap: 14px; text-align: left; }
+.pin-setup label { font-weight: 600; }
+.pin-setup input {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  border: 1px solid #b8ccd9;
+  padding: 10px 12px;
+  font-size: 16px;
+  border-radius: 9px;
+}
+.pin-setup .pin-primary { margin-top: 6px; }
+@media (max-height: 620px) {
+  .pin-screen { padding-block: 6px; }
+  .pin-panel { padding-block: 12px 5px; }
+  .pin-brand, .pin-panel p { margin-bottom: 12px; }
+  .pin-brand img { width: 38px; height: 38px; }
+}

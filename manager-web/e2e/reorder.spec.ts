@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
@@ -23,7 +24,7 @@ test("manager edits reorder levels in the default unit and can clear them", asyn
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Hàng hóa & kho", { exact: true }).click();
   await menu.getByText("Danh sách hàng hóa").click();
@@ -84,7 +85,7 @@ test("manager dashboard links to a read-only supplier list with text and CSV exp
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.getByRole("button", { name: "3 mặt hàng sắp hết" }).click();
   const group = page.getByRole("region", { name: "Hà Nội" });
   await expect(group).toContainText("2 thùng");

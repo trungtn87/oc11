@@ -27,7 +27,7 @@ def event(response, action):
     assert response.is_success, response.text
     with connect() as db:
         row, = db.execute("SELECT * FROM audit_log WHERE request_id=?", (response.headers["X-Request-ID"],))
-    assert row["action"] == action and row["actor"] is None
+    assert row["action"] == action and row["actor"] == "Quản lý"
     return json.loads(row["summary_json"])
 
 

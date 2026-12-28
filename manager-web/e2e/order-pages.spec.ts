@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -22,7 +23,7 @@ test("orders load another page with the applied filter and retain full totals", 
       json: orders.slice(0, 30)
     });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Đơn bán hàng", { exact: true }).click();
@@ -68,7 +69,7 @@ test("dashboard insights show aggregate results without downloading order histor
     } });
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.getByRole("button", { name: "Xem phân tích" }).click();
   const insights = page.locator("#dashboard-insights");
   await expect(insights).toContainText("Mực hấp");

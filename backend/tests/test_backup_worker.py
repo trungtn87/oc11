@@ -181,6 +181,7 @@ from backend.app.main import app
 backup.worker.clock = lambda: 0
 with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000),
                 headers={"X-OC11-Local": "1"}) as client:
+    assert client.post("/api/auth/setup", json={"pin": "001234"}).status_code == 201
     assert client.post("/api/item-groups", json={"name": "Group 1", "is_active": True}).status_code == 201
     assert backup.worker.status()["pending"]
     os._exit(0)

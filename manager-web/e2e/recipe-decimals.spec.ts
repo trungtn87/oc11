@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { MenuItemInput, ServiceOptionCostInput } from "../src/types";
 
@@ -41,7 +42,7 @@ async function openEditor(page: Page, section: "Món thực đơn" | "Chế bi�
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thực đơn", { exact: true }).click();
   await menu.getByText(section, { exact: true }).click();

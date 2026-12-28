@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { SaleOrderInput, SurchargePresetInput } from "../src/types";
 
@@ -30,7 +31,7 @@ async function openPage(page: Page, section: "Tạo đơn bán" | "Phụ thu") {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText(section, { exact: true }).click();

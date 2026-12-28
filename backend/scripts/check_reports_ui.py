@@ -34,6 +34,8 @@ def run(pw, connect, port):
         p.locator(".ant-drawer-content").last.wait_for(state="hidden")
 
     try:
+        assert p.request.post(f"http://127.0.0.1:{port}/api/auth/setup",
+                              headers={"X-OC11-Local": "1"}, data={"pin": "001234"}).ok
         p.goto(f"http://127.0.0.1:{port}/")
         click("Báo cáo")
         nav("Doanh thu")

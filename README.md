@@ -8,6 +8,7 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 
 | Phân hệ | Phạm vi hiện có |
 | --- | --- |
+| Đăng nhập | Mỗi tài khoản dùng một mã PIN 6 số riêng. Quản lý cấp quyền và PIN tại máy thu ngân. |
 | Tổng quan | Manager và POS dùng chung [/api/dashboard/summary](docs/features/dashboard.md) để đọc số liệu bán hàng, nhập hàng, quỹ và tồn kho. Manager chọn kỳ, POS xem hôm nay. |
 | Hàng hóa & kho | Danh sách hàng hóa, nhóm hàng, đơn vị tính, quy đổi, theo dõi tồn, đối chiếu và kiểm kho, lịch sử biến động, kho tiêu thụ và gợi ý đặt hàng. |
 | Nhập hàng | Nhà cung cấp, phiếu nhập, [trả nợ gộp](docs/features/purchase-debt.md), dữ liệu giá nhập và mặc định nhập hàng. |
@@ -17,8 +18,25 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
 | Hóa đơn điện tử | [Bật/tắt nhận yêu cầu, lưu nháp khi chốt đơn, tra cứu lịch sử và quản lý kết nối riêng](docs/features/einvoice.md). Mặc định tắt. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
-| Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
+| Cài đặt | Tài khoản, phân quyền, mã PIN, khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
+
+### Đăng nhập bằng PIN và phân quyền
+
+1. Lần đầu sau khi cài đặt hoặc nâng cấp, chủ quán mở **Web quản lý trên máy thu ngân**, nhập tên và đặt PIN quản lý gồm đúng 6 chữ số. Xác nhận lại mã rồi bấm **Tạo và đăng nhập**. Hãy hoàn tất bước này trước khi giao máy cho nhân viên. OC11 không có mã mặc định.
+2. Mở **Cài đặt → Tài khoản & PIN → Thêm tài khoản**. Nhập tên, chọn quyền rồi nhập PIN hoặc bấm **Tạo ngẫu nhiên**. Ghi lại mã để giao riêng cho từng người trước khi lưu. Mã có thể bắt đầu bằng số 0. Mỗi mã chỉ dùng cho một tài khoản, kể cả khi tài khoản đó đang khóa.
+3. Lần sau, nhập PIN bằng bàn phím của thiết bị. Khi nhập đủ 6 số, OC11 tự đăng nhập vào tài khoản tương ứng. Trước khi bàn giao ca, lưu đơn rồi chọn **Đăng xuất** ở góc trên bên phải Web quản lý hoặc trong **Menu** của POS.
+
+| Quyền | Thao tác |
+| --- | --- |
+| Quản lý | Dùng Web quản lý và toàn bộ POS, bao gồm hủy và mở lại đơn, xem quỹ, giá vốn, báo cáo và quản lý nhân viên. Cấp tài khoản, đổi quyền, sao lưu và các thao tác giới hạn tại máy thu ngân vẫn cần thực hiện trên máy đó. |
+| Thu ngân | Vào thẳng sơ đồ bàn POS. Xem và sửa đơn đang phục vụ, chuyển bàn, thêm khách, gửi bếp, in tạm tính, thu tiền, ghi nợ, nhận yêu cầu hóa đơn và in hóa đơn trong ngày. Việc hủy đơn, thu nợ cũ, chấm công, điều chuyển quỹ, nhập hàng và cài đặt cần quản lý. |
+
+**Đổi quyền.** Trên Web quản lý ở máy thu ngân, mở **Cài đặt → Tài khoản & PIN → Chỉnh sửa**, chọn **Thu ngân** hoặc **Quản lý** rồi bấm **Lưu thay đổi**. Để trống **Mã PIN mới** để giữ mã cũ. OC11 thu hồi mọi phiên của tài khoản vừa sửa. Người dùng nhập lại PIN để dùng quyền mới.
+
+**Quên PIN hoặc khóa tài khoản.** Trong cùng cửa sổ, quản lý có thể cấp lại mã hoặc tắt **Cho phép đăng nhập**. Mỗi quản lý có thể đổi PIN của mình nhưng không thể tự khóa hoặc hạ quyền. Hãy giữ an toàn mã quản lý hoặc cấp thêm một tài khoản quản lý tin cậy để có thể đặt lại mã khi cần. Hồ sơ chấm công và tài khoản đăng nhập được quản lý riêng.
+
+**Phiên sử dụng.** Các tab dùng chung phiên trên cùng trình duyệt và địa chỉ máy chủ. Phiên kéo dài tối đa 12 giờ và kết thúc khi đăng xuất hoặc khởi động lại máy chủ. Sau 5 lần nhập sai liên tiếp trong khoảng thời gian ngắn, địa chỉ máy đó phải đợi 60 giây. OC11 lưu bản băm scrypt của PIN trong SQLite. Khôi phục bản sao lưu cũng khôi phục tài khoản và PIN tại thời điểm sao lưu. Với bản sao lưu trước khi có tính năng này, hãy tạo lại quản lý đầu tiên.
 
 ### Tìm chức năng trên Web quản lý và POS
 
@@ -28,7 +46,7 @@ Trên **Web quản lý**, gõ tên chức năng có dấu hoặc không dấu �
 - **Hàng hóa & kho** gộp danh mục hàng, đơn vị tính, kiểm kho và gợi ý đặt hàng.
 - **Thu chi → Sổ quỹ** có hai tab tiền mặt và tiền gửi. **Sổ thu chi** tổng hợp các phiếu thu chi.
 
-Trên **POS**, mở **Menu** ở góc phải để chấm công, chuyển tiền đi chợ, nhập hàng nhanh, cấu hình in, mở Web quản lý hoặc bật **Chế độ tối**. Dùng phím mũi tên lên xuống để chọn và Esc để đóng.
+Trên **POS**, quản lý mở **Menu** ở góc phải để chấm công, chuyển tiền đi chợ, nhập hàng nhanh, cấu hình in, mở Web quản lý hoặc bật **Chế độ tối**. Dùng phím mũi tên lên xuống để chọn và Esc để đóng.
 
 ### Số lượng khi tạo hoặc sửa đơn bán
 
@@ -112,7 +130,7 @@ Trên máy thu ngân, mở **Web quản lý → Nhật ký thao tác**. Chọn k
 
 Nhật ký ghi các lần sửa, chuyển bàn, mở lại và hủy đơn, thu tiền và thu nợ, thay đổi quỹ và phiếu thu chi, thanh toán và hủy phiếu nhập, điều chỉnh kho, mở lại ngày, sửa giá món, đổi cài đặt nhạy cảm và thay đổi lựa chọn đơn trong sổ thuế. Khi một lần chuyển quỹ tạo hai phiếu hoặc chọn nhiều đơn cùng lúc, tìm theo từng mã đều ra cùng một dòng. Nhật ký bắt đầu từ lúc nâng cấp và được sao lưu cùng database.
 
-Cột **Người dùng** để trống khi chưa xác thực. Kênh POS hoặc Web quản lý do giao diện gửi qua `X-OC11-Channel`, chỉ dùng để ghi nhận nguồn. Máy chủ đồng bộ ghi nhận kênh Android. Yêu cầu thiếu kênh hoặc có kênh không hợp lệ được ghi là Hệ thống. API `GET /api/audit-log` chỉ cho đọc tại máy thu ngân.
+Cột **Người dùng** ghi tên tài khoản từ phiên đăng nhập Web hoặc POS. Nhật ký tạo và cập nhật tài khoản chỉ ghi thông tin thay đổi, không ghi mã PIN. Dòng cũ, đồng bộ Android và thao tác hệ thống có thể để trống tên người dùng. Kênh POS hoặc Web quản lý do giao diện gửi qua `X-OC11-Channel`, chỉ dùng để ghi nhận nguồn. Máy chủ đồng bộ ghi nhận kênh Android. Yêu cầu thiếu kênh hoặc có kênh không hợp lệ được ghi là Hệ thống. API `GET /api/audit-log` chỉ cho đọc tại máy thu ngân.
 
 ### Bán món chưa có định lượng
 
@@ -163,9 +181,9 @@ set "OC11_ALLOWED_HOSTS=192.168.1.10,may-thu-ngan"
 OC11.exe
 ```
 
-Thay địa chỉ và tên máy bằng giá trị thực tế dùng trong URL của máy chủ. Phân cách các tên bằng dấu phẩy, bỏ giao thức, cổng và đường dẫn. Ví dụ máy khác trong mạng có thể mở `http://192.168.1.10:8000/`. Giới hạn cổng 8000 trong mạng tin cậy bằng tường lửa. Kiểm tra tên máy và header không xác thực người dùng. Các chức năng nhạy cảm như sao lưu, sổ thuế và ghép Android vẫn chỉ dùng được trên máy thu ngân.
+Thay địa chỉ và tên máy bằng giá trị thực tế dùng trong URL của máy chủ. Phân cách các tên bằng dấu phẩy, bỏ giao thức, cổng và đường dẫn. Ví dụ máy khác trong mạng có thể mở `http://192.168.1.10:8000/`. Giới hạn cổng 8000 trong mạng tin cậy bằng tường lửa. HTTP trong LAN truyền PIN và cookie không mã hóa. Chỉ dùng mạng nội bộ tin cậy, không mở cổng trực tiếp ra Internet. Các chức năng nhạy cảm như sao lưu, sổ thuế và ghép Android vẫn chỉ dùng được trên máy thu ngân.
 
-Các yêu cầu đến `/api/` phải có `X-OC11-Local: 1` và nếu có `Sec-Fetch-Site` thì giá trị phải là `same-origin`. Hai đường dẫn `/api/health` và `/api/runtime` của launcher chỉ kiểm tra `Host`. Khi phát triển, gọi đường dẫn tương đối `/api/...` qua proxy Vite ở cổng 5173. Ứng dụng đồng bộ Android trên cổng 8443 dùng cơ chế xác thực riêng.
+Các yêu cầu đến `/api/` phải có `X-OC11-Local: 1` và nếu có `Sec-Fetch-Site` thì giá trị phải là `same-origin`. API nghiệp vụ còn yêu cầu cookie phiên HttpOnly sau khi đăng nhập qua `POST /api/auth/login` với trường `pin` dạng chuỗi. Hai đường dẫn `/api/health` và `/api/runtime` của launcher chỉ kiểm tra `Host`. Khi phát triển, gọi đường dẫn tương đối `/api/...` qua proxy Vite ở cổng 5173. Ứng dụng đồng bộ Android trên cổng 8443 dùng cơ chế xác thực riêng.
 
 ## 3. Sử dụng trên Windows
 

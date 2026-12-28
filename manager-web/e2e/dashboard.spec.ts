@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 
 const start = "2025-11-01";
@@ -50,7 +51,7 @@ async function mockOverview(page: Page) {
 test("overview separates business and cash dates, handles alerts and opens the same report period", async ({ page }) => {
   const state = await mockOverview(page);
   await page.addInitScript(() => localStorage.setItem("oc11.reports.operating", "[3]"));
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".dashboard-heading .ant-select").click();
   await page.locator(".ant-select-item-option").getByText("Tùy chọn").click();
   await page.getByLabel("Từ ngày").fill(start);
@@ -85,7 +86,7 @@ test("overview separates business and cash dates, handles alerts and opens the s
 test("overview handles errors and suppresses unreliable profit without losing summary or old data on failed refresh", async ({ page }) => {
   const state = await mockOverview(page);
   state.mode = "error";
-  await page.goto("/");
+  await openAsManager(page, "/");
   const money = page.locator(".metric-green");
   await expect(money).toContainText("500.000");
   await expect(page.getByText("Không tải được phân tích")).toBeVisible();

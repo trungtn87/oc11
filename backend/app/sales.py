@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import receipt_image
+from .api_access import is_cashier
 from .audit import record
 from .backup import request_backup
 from .settings import load_settings
@@ -764,12 +765,12 @@ def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOr
                 total_with_surcharges=int(item["line_total"]) + surcharge_total,
                 unit_cost_snapshot=(
                     float(item["unit_cost_snapshot"])
-                    if item["unit_cost_snapshot"] is not None
+                    if not is_cashier.get() and item["unit_cost_snapshot"] is not None
                     else None
                 ),
                 cost_total_snapshot=(
                     float(item["cost_total_snapshot"])
-                    if item["cost_total_snapshot"] is not None
+                    if not is_cashier.get() and item["cost_total_snapshot"] is not None
                     else None
                 ),
                 note=item["note"],
@@ -1304,6 +1305,8 @@ def list_orders(
     conditions: list[str] = []
     params: list[object] = []
 
+    if is_cashier.get() and order_status != "OPEN":
+        raise HTTPException(403, "Thu ngân chỉ được xem đơn đang phục vụ.")
     if order_status and order_status.strip():
         normalized = order_status.strip().upper()
         if normalized not in {"OPEN", "PAID", "DEBT", "VOID"}:
@@ -1408,6 +1411,13 @@ def list_orders(
 
 
 @router.get("/orders/{order_id}", response_model=SaleOrderOutput)
+def order_detail(order_id: int) -> SaleOrderOutput:
+    order = get_order(order_id)
+    if is_cashier.get() and order.status != "OPEN":
+        raise HTTPException(403, "Thu ngân chỉ được xem đơn đang phục vụ.")
+    return order
+
+
 def get_order(order_id: int) -> SaleOrderOutput:
     with connect() as connection:
         connection.execute("BEGIN")
@@ -1420,9 +1430,15 @@ def get_order(order_id: int) -> SaleOrderOutput:
         return order_to_output(connection, row)
 
 
+def check_receipt_access(paid_at: str | None):
+    if is_cashier.get() and (not paid_at or business_day(paid_at) != business_day(vietnam_now())):
+        raise HTTPException(403, "Thu ngân chỉ được in hóa đơn vừa thu trong ngày kinh doanh.")
+
+
 @router.get("/orders/{order_id}/receipt.png", response_class=Response)
 def download_receipt(order_id: int) -> Response:
     order = get_order(order_id)
+    check_receipt_access(order.paid_at)
     if not receipt_image.paid(order):
         raise HTTPException(409, "Chỉ xuất ảnh cho đơn đã thu tiền và chưa hủy.")
     try:
@@ -1436,6 +1452,8 @@ def download_receipt(order_id: int) -> Response:
 
 
 def _insert_order(connection: sqlite3.Connection, payload: SaleOrderInput) -> sqlite3.Row:
+    if is_cashier.get() and (payload.allow_closed_day or payload.order_time is not None):
+        raise HTTPException(403, "Thu ngân không được thay đổi thời gian bán hoặc bỏ qua chốt ngày.")
     order_time = normalize_datetime(payload.order_time)
     ensure_customer(connection, payload.customer_id)
     order_type = payload.order_type or (
@@ -1614,6 +1632,12 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
             target = "DEBT" if was_debt else "OPEN"
         else:
             target = "DEBT" if was_debt else ("PAID" if was_closed else "OPEN")
+
+        if is_cashier.get() and (
+            was_closed or target != "OPEN" or payload.order_time is not None
+            or payload.allow_reopen_paid or payload.allow_closed_day
+        ):
+            raise HTTPException(403, "Thu ngân chỉ được sửa đơn đang phục vụ và thanh toán qua POS.")
 
         if was_closed and target == "OPEN" and (
             not payload.allow_reopen_paid
@@ -1996,6 +2020,10 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
                             and json.loads(previous["snapshot"])["version"] == order["version"]):
                         return order_to_output(connection, order)
                     raise HTTPException(409, "Yêu cầu đã xử lý. Kiểm tra lại đơn bán.")
+        # A retry with the same invoice request above returns its committed result.
+        if is_cashier.get() and (order["status"] != "OPEN" or payload.allow_closed_day):
+            raise HTTPException(403, "Thu ngân chỉ được thanh toán đơn đang phục vụ.")
+        if payload.request_einvoice:
             ensure_einvoice_enabled(connection)
         output = _settle_order(connection, order, payload, paid_at, request_hash)
         connection.commit()

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -29,7 +30,7 @@ async function openNewOrder(page: Page) {
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await page.getByRole("button", { name: /Sơ đồ/ }).click();
   await page.getByRole("button", { name: /Bàn QR Test/ }).click();
   await expect(page.getByText("Order mới", { exact: true })).toBeVisible();
@@ -95,7 +96,7 @@ for (const [scenario, snapshot, pending] of [
       };
       return route.fulfill({ json: responses[path] ?? [] });
     });
-    await page.goto("/?mode=pos");
+    await openAsManager(page, "/?mode=pos");
     await page.getByRole("button", { name: "Sơ đồ", exact: true }).click();
     await page.locator(".pos-table").filter({ hasText: "Bàn QR Test" }).click();
     await page.getByRole("button", { name: "Tiếp tục order" }).click();
@@ -122,10 +123,10 @@ test("POS theme persists without resetting the cart or styling the manager", asy
 
   await page.reload();
   await expect(body).toHaveAttribute("data-pos-theme", "dark");
-  await page.goto("/");
+  await openAsManager(page, "/");
   await expect(page.locator(".app-shell")).toBeVisible();
   await expect(body).not.toHaveAttribute("data-pos-theme");
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await menu.click();
   await toggle.click();
   await expect(body).toHaveAttribute("data-pos-theme", "light");

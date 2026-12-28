@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 async function waitForDialog(dialog: Locator) {
@@ -53,7 +54,7 @@ async function openReceipts(page: Page, paid: boolean, missingVersion = false) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Nhập hàng", { exact: true }).click();
   await menu.getByText("Phiếu nhập", { exact: true }).click();

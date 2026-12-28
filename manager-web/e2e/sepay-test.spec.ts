@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("SePay requires explicit standard template choice and one confirmation before issue", async ({ page }) => {
@@ -31,7 +32,7 @@ test("SePay requires explicit standard template choice and one confirmation befo
     posted.push(url);
     return route.fulfill({ json: { ...run, phase: phases[posted.length - 1], version: posted.length } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Kết nối HĐĐT" }).click();

@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -34,7 +35,7 @@ test("Manager configures reduction tickets and reviews the same change on the or
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   const open = (name: string) => menu.getByText(name, { exact: true }).click();
   await open("Thực đơn");

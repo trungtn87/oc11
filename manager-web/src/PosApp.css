@@ -206,6 +206,13 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
   box-shadow: 0 12px 32px #07172b29, 0 2px 6px #07172b14;
   z-index: 50;
 }
+.pos-username {
+  padding: 8px 12px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 600;
+}
 .pos-menu-popup > div + div {
   border-top: 1px solid var(--line);
   padding-top: 4px;

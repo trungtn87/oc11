@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import type { checkoutSale } from "../src/api";
 
@@ -40,7 +41,7 @@ async function openCart(page: Page, failure: "lost" | "rejected" | "server" = "l
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Tạo đơn bán", { exact: true }).click();

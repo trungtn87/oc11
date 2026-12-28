@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ClockCircleOutlined, ExportOutlined, ImportOutlined, MenuOutlined,
-  MoonOutlined, PrinterOutlined, ProfileOutlined, SwapOutlined
+  LogoutOutlined, MoonOutlined, PrinterOutlined, ProfileOutlined, SwapOutlined
 } from "@ant-design/icons";
+
+import { useAccess } from "./SessionGate";
 
 type Props = {
   dark: boolean;
@@ -15,6 +17,8 @@ type Props = {
 };
 
 export default function PosUtilityMenu(props: Props) {
+  const { user, logout } = useAccess();
+  const manager = user.role === "MANAGER";
   const [open, setOpen] = useState(false);
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -70,7 +74,8 @@ export default function PosUtilityMenu(props: Props) {
       </button>
       {open && (
         <div id="pos-utilities" className="pos-menu-popup" ref={panel} role="group" aria-label="Tiện ích POS">
-          <div role="group" aria-label="Thao tác nhanh">
+          <div className="pos-username">{user.name} · {manager ? "Quản lý" : "Thu ngân"}</div>
+          {manager && <><div role="group" aria-label="Thao tác nhanh">
             <button type="button" onClick={() => run(props.onAttendance)}>
               <ClockCircleOutlined aria-hidden /> Chấm công
             </button>
@@ -88,10 +93,13 @@ export default function PosUtilityMenu(props: Props) {
             <button type="button" onClick={() => run(props.onPrinters)}>
               <PrinterOutlined aria-hidden /> Cài đặt máy in
             </button>
-          </div>
+          </div></>}
           <div role="group" aria-label="Hệ thống">
-            <button type="button" onClick={() => run(() => window.open("/", "_blank", "noopener,noreferrer"))}>
+            {manager && <button type="button" onClick={() => run(() => window.open("/", "_blank", "noopener,noreferrer"))}>
               <ExportOutlined aria-hidden /> Đến Web quản lý
+            </button>}
+            <button type="button" onClick={() => run(logout)}>
+              <LogoutOutlined aria-hidden /> Đăng xuất
             </button>
             <button type="button" aria-pressed={props.dark} onClick={props.onToggleTheme}>
               <MoonOutlined aria-hidden /> Chế độ tối

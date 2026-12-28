@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("manager opts into selling without recipes and opens the correct dish", async ({ page }) => {
@@ -31,7 +32,7 @@ test("manager opts into selling without recipes and opens the correct dish", asy
     return route.fulfill({ json: [] });
   });
   const open = async () => {
-    await page.goto("/");
+    await openAsManager(page, "/");
     await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
     await page.getByRole("tab", { name: "Định lượng", exact: true }).click();
   };

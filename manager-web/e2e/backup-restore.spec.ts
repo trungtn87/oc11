@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("restore requires confirmation, remains pending after reload and can be cancelled", async ({ page }) => {
@@ -27,7 +28,7 @@ test("restore requires confirmation, remains pending after reload and can be can
     return route.fulfill({ json: [] });
   });
   const openSettings = async () => {
-    await page.goto("/");
+    await openAsManager(page, "/");
     await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
     await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
   };
@@ -72,7 +73,7 @@ test("cashier downloads diagnostics and can retry after access is denied", async
     if (path === "/api/backup/status") return route.fulfill({ json: { folder: "Local" } });
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
   const button = page.getByRole("button", { name: "Tải gói chẩn đoán" });

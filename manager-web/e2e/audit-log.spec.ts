@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 
 test("manager filters and pages through read-only activity, then retries a failed load", async ({ page }) => {
@@ -21,7 +22,7 @@ test("manager filters and pages through read-only activity, then retries a faile
     }));
     return route.fulfill({ json: { items, total: filtered ? 26 : 1 } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Nhật ký thao tác").click();
   const table = page.getByRole("table").last();
   await expect(table).toContainText("KK01");
@@ -53,7 +54,7 @@ test("manager filters and pages through read-only activity, then retries a faile
 test("POS identifies its requests without opening the manager audit page", async ({ page }) => {
   await page.route("**/api/**", route => route.fulfill({ json: [] }));
   const menu = page.waitForRequest("**/api/pos/tables*");
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await page.getByRole("button", { name: /Sơ đồ/ }).click();
   expect((await menu).headers()["x-oc11-channel"]).toBe("POS");
   await expect(page.getByText("Nhật ký thao tác")).toHaveCount(0);

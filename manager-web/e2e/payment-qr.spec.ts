@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 import type { FundAccount, PaymentQrInput, SaleOrder } from "../src/types";
@@ -70,7 +71,7 @@ async function mockPos(page: Page) {
 }
 
 async function openCheckout(page: Page) {
-  await page.goto("/?mode=pos");
+  await openAsManager(page, "/?mode=pos");
   await page.getByRole("button", { name: "Sơ đồ", exact: true }).click();
   await page.locator(".pos-table").filter({ hasText: "Bàn QR Test" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Thanh toán", exact: true }).click();

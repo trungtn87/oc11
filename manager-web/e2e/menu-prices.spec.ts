@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { MenuItemInput } from "../src/types";
 
@@ -38,7 +39,7 @@ async function openMenu(page: Page) {
       default: return reply([]);
     }
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Thực đơn", { exact: true }).click();
   await menu.getByText("Món thực đơn", { exact: true }).click();

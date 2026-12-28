@@ -66,6 +66,7 @@ import { oc11LogoDataUri } from "./oc11LogoData";
 import PosDashboard from "./PosDashboard";
 import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
 import MenuKitchenPrintSettings from "./MenuKitchenPrintSettings";
+import { useAccess } from "./SessionGate";
 import PosUtilityMenu from "./PosUtilityMenu";
 import PosQuickActions from "./PosQuickActions";
 import PosAttendance from "./PosAttendance";
@@ -73,6 +74,11 @@ import type { PosQuickAction } from "./PosQuickActions";
 import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
 import ReceiptImageButton from "./ReceiptImageButton";
 import PaymentQrPanel from "./PaymentQrPanel";
+
+type PosAccount = Pick<FundAccount, "id" | "name" | "type" | "account_number" | "is_active" | "is_default">;
+type PosOption = Pick<MenuItemOption, "id" | "service_option_name" | "is_active" | "sale_price">;
+type PosItem = Pick<MenuItem, "id" | "name" | "menu_group_id" | "menu_group_name" | "is_active" | "base_price">
+  & { options: PosOption[] };
 
 type PosView = "DASHBOARD" | "MAP" | "ORDERS" | "SALE" | "CHECKOUT";
 
@@ -203,13 +209,16 @@ export default function PosApp() {
 }
 
 function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggleTheme: () => void }) {
-  const [view, setView] = useState<PosView>("DASHBOARD");
-  const [salesRequested, setSalesRequested] = useState(false);
+  const { user } = useAccess();
+  const manager = user.role === "MANAGER";
+  const getPaymentAccounts = () => manager ? getFundAccounts() : request<PosAccount[]>("/api/pos/payment-accounts");
+  const [view, setView] = useState<PosView>(manager ? "DASHBOARD" : "MAP");
+  const [salesRequested, setSalesRequested] = useState(!manager);
   const [areas, setAreas] = useState<RestaurantArea[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [orders, setOrders] = useState<SaleOrder[]>([]);
-  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
-  const [accounts, setAccounts] = useState<FundAccount[]>([]);
+  const [menuItems, setMenuItems] = useState<PosItem[]>([]);
+  const [accounts, setAccounts] = useState<PosAccount[]>([]);
   const [surchargePresets, setSurchargePresets] = useState<SurchargePreset[]>([]);
   const menuGridRef = useRef<HTMLDivElement | null>(null);
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
@@ -239,7 +248,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [cart, setCart] = useState<CartLine[]>([]);
   const [kitchenStatus, setKitchenStatus] = useState<PosKitchenStatus | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [optionItem, setOptionItem] = useState<MenuItem | null>(null);
+  const [optionItem, setOptionItem] = useState<PosItem | null>(null);
   const [noteLineKey, setNoteLineKey] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [kitchenNote, setKitchenNote] = useState("");
@@ -319,7 +328,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     async function initialize() {
       try {
         const [menu, funds, presets] = await Promise.all([
-          getMenuItems(), getFundAccounts(), getSurchargePresets()
+          manager ? getMenuItems() : request<PosItem[]>("/api/pos/menu"),
+          getPaymentAccounts(), getSurchargePresets()
         ]);
         if (cancelled) return;
         setMenuItems(menu.filter((item) => item.is_active));
@@ -532,7 +542,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     }
   }
 
-  function addItem(item: MenuItem, option: MenuItemOption | null = null) {
+  function addItem(item: PosItem, option: PosOption | null = null) {
     // Every tap creates an independent Order line, including repeated dishes.
     const unitPrice = option?.sale_price ?? item.base_price;
     newLineSequence += 1;
@@ -554,7 +564,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     setOptionItem(null);
   }
 
-  function selectMenuItem(item: MenuItem) {
+  function selectMenuItem(item: PosItem) {
     const options = item.options.filter((option) => option.is_active);
     if (options.length) {
       setOptionItem(item);
@@ -599,7 +609,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
       const known = surchargePresets.some(
         (preset) => preset.name.toLocaleLowerCase("vi") === name.toLocaleLowerCase("vi")
       );
-      if (!known) {
+      if (manager && !known) {
         const preset = await createSurchargePreset({ name, amount });
         setSurchargePresets((current) => [...current, preset].sort(
           (a, b) => a.name.localeCompare(b.name, "vi")
@@ -859,7 +869,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   async function refreshCheckoutDetails() {
     if (!checkoutOrder) return null;
     const [order, funds] = await Promise.all([
-      getSaleOrder(checkoutOrder.id), getFundAccounts()
+      getSaleOrder(checkoutOrder.id), getPaymentAccounts()
     ]);
     if (order.status !== "OPEN" || order.table_id !== checkoutOrder.table_id) {
       messageApi.warning("Đơn đã thay đổi. Đã cập nhật lại sơ đồ bàn.");
@@ -1176,15 +1186,15 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
       {navigationModalHolder}
       <header className="pos-topbar">
         <button className="pos-home" type="button" aria-label="Trang chủ Ốc 11"
-          onClick={() => setViewSafely("DASHBOARD")}>
+          onClick={() => setViewSafely(manager ? "DASHBOARD" : "MAP")}>
           {(view === "MAP" || view === "ORDERS" || view === "SALE") && <img src={oc11LogoDataUri} alt="" />}
           <span aria-hidden="true">Ốc 11</span>
         </button>
         <nav className="pos-primary-nav" aria-label="Điều hướng POS">
-          <button type="button" aria-current={view === "DASHBOARD" ? "page" : undefined}
+          {manager && <button type="button" aria-current={view === "DASHBOARD" ? "page" : undefined}
             onClick={() => setViewSafely("DASHBOARD")}>
             <DashboardOutlined aria-hidden="true" /> Tổng quan
-          </button>
+          </button>}
           <button type="button"
             aria-current={view === "ORDERS" || view === "SALE" || view === "CHECKOUT" ? "page" : undefined}
             onClick={() => setViewSafely("ORDERS")}>
@@ -1208,7 +1218,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         />
       </header>
 
-      {view === "DASHBOARD" && <PosDashboard key={dashboardRevision} />}
+      {manager && view === "DASHBOARD" && <PosDashboard key={dashboardRevision} />}
 
       {view === "MAP" && (
         <PosTableMap
@@ -1563,7 +1573,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         onClose={() => setQuickAction(null)}
         onSaved={async () => {
           setDashboardRevision((current) => current + 1);
-          if (salesRequested) setAccounts(await getFundAccounts());
+          if (salesRequested) setAccounts(await getPaymentAccounts());
         }}
       />
 
@@ -1674,11 +1684,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
             disabled={cancelLoading} onClick={() => void startTableMove()}>
             Chuyển bàn
           </Button>
-          <Button block danger className="pos-table-actions-cancel"
+          {manager && <Button block danger className="pos-table-actions-cancel"
             disabled={busy || cancelLoading} loading={cancelLoading}
             onClick={() => void openCancelFromTable()}>
             Hủy order
-          </Button>
+          </Button>}
           <Button block type="primary" className="pos-table-actions-payment" disabled={busy || cancelLoading} onClick={() => {
             const id = tableActions?.open_order_id;
             setTableActions(null);

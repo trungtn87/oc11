@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 
@@ -9,7 +10,7 @@ async function openOrders(page: Page, order: Record<string, unknown> = { ...fixt
     if (path.startsWith("/api/sales/orders/1")) return route.fulfill({ json: order });
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Đơn bán hàng", { exact: true }).click();
@@ -79,7 +80,7 @@ test("backup settings identify preserved files and refresh after a folder change
         : []
     } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
   const warning = page.getByText("OC11 đã giữ lại 1 bản sao lưu cũ");
@@ -99,7 +100,7 @@ test("cancelled folder selection stays silent and backup failures show an error"
       last_error: path.endsWith("/run") ? "Ổ đĩa đã đầy" : null
     } });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();
   await page.getByRole("button", { name: "Chọn thư mục Google Drive" }).click();
@@ -115,7 +116,7 @@ test("manager warns on stale backups across pages and clears the warning on reco
   await page.route("**/api/**", (route) => route.fulfill({
     json: route.request().url().endsWith("/backup-health") ? health : []
   }));
-  await page.goto("/");
+  await openAsManager(page, "/");
   const stale = page.getByText("Đã hơn 24 giờ kể từ lần sao lưu thành công.", { exact: false });
   await expect(stale).toBeVisible();
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
@@ -139,7 +140,7 @@ test("settings show the running release and commit, never the EXE timestamp", as
     }
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await expect(page.getByText("OC11 v2.5.14 · Commit a3b4c5d6", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Sao lưu dữ liệu" }).click();

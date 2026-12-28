@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test, type Page } from "@playwright/test";
 
 const base = "/api/reports/tax-ledger";
@@ -43,7 +44,7 @@ async function openLedger(page: Page, selection = true) {
     ] });
     return route.fulfill({ json: [] });
   });
-  await page.goto("/");
+  await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Báo cáo", { exact: true }).click();
   await menu.getByText("Sổ S1a-HKD", { exact: true }).click();

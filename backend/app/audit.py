@@ -12,6 +12,7 @@ from .database import connect
 from .logging_setup import request_id
 
 router = APIRouter(tags=["audit"])
+actor = ContextVar("audit_actor", default=None)
 channel = ContextVar("audit_channel", default="SYSTEM")
 
 
@@ -23,8 +24,8 @@ def record(db: sqlite3.Connection, action: str, entity_type: str, entity_id: int
     identifier = request_id.get() or uuid4().hex
     inserted = db.execute("""
         INSERT INTO audit_log(at, channel, actor, action, entity_type, entity_id, summary_json, request_id)
-        VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
-    """, (vietnam_now(), channel.get(), action, entity_type, str(entity_id),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (vietnam_now(), channel.get(), actor.get(), action, entity_type, str(entity_id),
           json.dumps(summary, ensure_ascii=False, allow_nan=False), identifier))
     if inserted.rowcount != 1:
         raise sqlite3.IntegrityError("Audit event was not recorded")

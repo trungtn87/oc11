@@ -1,3 +1,4 @@
+import { openAsManager } from "./signedIn";
 import { expect, test } from "@playwright/test";
 import fixture from "./fixtures/payment-qr.json" with { type: "json" };
 import type { SaleOrderInput } from "../src/types";
@@ -27,7 +28,7 @@ for (const settlement of ["PAID", "DEBT"] as const) {
       }
     });
 
-    await page.goto("/");
+    await openAsManager(page, "/");
     const menu = page.locator(".main-menu");
     await menu.getByText("Bán hàng", { exact: true }).click();
     await menu.getByText("Đơn bán hàng", { exact: true }).click();
