@@ -28,6 +28,12 @@ Trên máy thu ngân, vào **Cài đặt → Thanh toán** để đặt mức th
 
 Mở **Báo cáo → Doanh thu → Đơn thu lệch** để đối chiếu theo ngày bán. Số âm là thu thiếu, số dương là thu thừa. Đơn cũ đã tất toán giữ nguyên trạng thái. Đơn đang trả nợ từng phần chỉ ghi nhận phần còn nợ, không tính thành chênh lệch.
 
+## Xóa đơn bán trên Web quản lý
+
+Chọn **Xóa** trong danh sách hoặc **Xóa đơn** trong chi tiết. Kiểm tra trạng thái, tổng tiền, số phiếu thu sẽ đảo, công nợ sẽ giảm và phần nguyên liệu hoàn kho. Việc đảo phiếu thu chỉ điều chỉnh sổ quỹ trong OC11. Quán tự đối chiếu tiền thực tế với khách.
+
+Nếu POS hoặc người khác vừa thu tiền, thu nợ hay sửa đơn, OC11 từ chối lệnh xóa theo phiên bản cũ và tải lại dữ liệu. Kiểm tra đơn mới nhất trước khi quyết định có xóa tiếp hay không. OC11 không tự gửi lại lệnh xóa.
+
 ## Chốt ngày
 
 1. Kiểm tra ngày trên máy chủ và chọn ngày cần đối chiếu. Gửi hết phiếu từ điện thoại. Nếu còn đơn mở đến hết ngày đã chọn, kể cả đơn từ hôm trước hoặc đơn mang về, nút lưu sẽ bị khóa. Xem mã đơn, bàn, khu vực và giờ mở trong cảnh báo. Thanh toán hoặc hủy từng đơn trên POS rồi chọn **Tải lại**.
