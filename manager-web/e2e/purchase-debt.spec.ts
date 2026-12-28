@@ -50,6 +50,7 @@ test("single receipt payment verifies the supplier and prefilled funds", async (
   await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
   await expect(page.getByText("Đã tạo phiếu chi PC-001.")).toBeVisible();
   expect(posts).toEqual([expect.objectContaining({
+    client_sync_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     expected_supplier_id: 12, source_type: "PURCHASE_RECEIPT", source_id: "7",
     fund_account_id: 1, shipping_fund_account_id: 1, amount: 230000
   })]);
@@ -70,6 +71,7 @@ test("pay selected receipts of one supplier with a single voucher", async ({ pag
   await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
   await expect(page.getByText("Đã tạo phiếu chi PC-001.")).toBeVisible();
   expect(posts).toEqual([expect.objectContaining({
+    client_sync_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     direction: "OUT", fund_account_id: 1, amount: 430000, source_type: "PURCHASE_RECEIPT_BATCH",
     purchase_batch: {
       supplier_id: 12,

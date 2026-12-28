@@ -1,7 +1,9 @@
 import { useToday } from "./dashboardData";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { purchaseSyncId as newSyncId } from "./purchaseSyncId";
 import { useLatestRequest } from "./useLatestRequest";
 import {
+  Alert,
   Button,
   Dropdown,
   Form,
@@ -179,6 +181,9 @@ function MoneyLedgerPage({
   const [voucherOpen, setVoucherOpen] = useState(false);
   const [voucherDirection, setVoucherDirection] = useState<VoucherDirection>("IN");
   const [voucherSaving, setVoucherSaving] = useState(false);
+  const [voucherSyncId, setVoucherSyncId] = useState("");
+  const [createError, setCreateError] = useState("");
+  const errorNotice = useRef<HTMLDivElement>(null);
   const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
   const [quickCategorySaving, setQuickCategorySaving] = useState(false);
   const [voucherSource, setVoucherSource] = useState<VoucherPrefill | null>(null);
@@ -291,6 +296,10 @@ function MoneyLedgerPage({
   }, [accountType, active]);
 
   useEffect(() => {
+    if (createError) errorNotice.current?.scrollIntoView({ block: "center" });
+  }, [createError]);
+
+  useEffect(() => {
     if (!active || !initialVoucher || allAccounts.length === 0 || categories.length === 0) {
       return;
     }
@@ -305,6 +314,7 @@ function MoneyLedgerPage({
           (initialVoucher.category_name ?? "").toLocaleLowerCase("vi")
     );
 
+    setVoucherSyncId(newSyncId());
     setVoucherDirection(initialVoucher.direction);
     setVoucherSource(initialVoucher);
     form.resetFields();
@@ -354,6 +364,7 @@ function MoneyLedgerPage({
           );
 
     setEditingVoucher(null);
+    setVoucherSyncId(newSyncId());
     setVoucherDirection(direction);
     setVoucherSource(null);
     form.resetFields();
@@ -386,10 +397,22 @@ function MoneyLedgerPage({
   };
 
   const closeVoucher = () => {
+    setCreateError("");
+    setVoucherSyncId("");
     setEditingVoucher(null);
     setVoucherOpen(false);
     setVoucherSource(null);
     form.resetFields();
+  };
+
+  const cancelVoucher = () => {
+    if (voucherSaving) return;
+    closeVoucher();
+    // A lost response can leave a committed voucher missing from the visible ledger.
+    if (createError) {
+      void loadAccounts();
+      void loadLedger();
+    }
   };
 
   const changeAccountType = (nextType: FundAccountType) => {
@@ -402,9 +425,10 @@ function MoneyLedgerPage({
   };
 
   const saveVoucher = async () => {
+    if (voucherSaving) return;
+    setVoucherSaving(true);
     try {
       const values = await form.validateFields();
-      setVoucherSaving(true);
 
       if (editingVoucher) {
         await updateFundTransaction(editingVoucher.id, {
@@ -423,6 +447,8 @@ function MoneyLedgerPage({
       }
 
       const payload: FundTransactionCreateInput = {
+        // One ID per form, even if the first successful response was lost.
+        client_sync_id: voucherSyncId,
         account_type: selectedVoucherAccount?.type ?? values.account_type,
         purchase_batch: batch,
         expected_shipping_fee: debt?.shipping_fee,
@@ -458,12 +484,21 @@ function MoneyLedgerPage({
       closeVoucher();
       await loadAccounts();
       await loadLedger();
-      messageApi.success(
-        `Đã tạo ${voucherDirection === "IN" ? "phiếu thu" : "phiếu chi"} ${saved.reference_codes.join(", ")}.`
-      );
+      const codes = saved.reference_codes.join(", ");
+      if (saved.replayed) {
+        messageApi.info(`Đã ghi nhận ${codes} trước đó. Không tạo thêm phiếu.`, 6);
+      } else {
+        messageApi.success(`Đã tạo ${voucherDirection === "IN" ? "phiếu thu" : "phiếu chi"} ${codes}.`);
+      }
     } catch (error) {
       if (error instanceof Error) {
-        messageApi.error(error.message);
+        if (editingVoucher) {
+          messageApi.error(error.message);
+        } else {
+          setCreateError(error instanceof TypeError || error instanceof SyntaxError
+            ? "Chưa nhận được kết quả lưu phiếu. Nếu mất kết nối, giữ nguyên nội dung và thử lại tại đây."
+            : error.message);
+        }
       }
     } finally {
       setVoucherSaving(false);
@@ -749,7 +784,8 @@ function MoneyLedgerPage({
         okText={debt ? "Xác nhận thanh toán" : "Lưu phiếu"}
         cancelText="Hủy"
         confirmLoading={voucherSaving}
-        onCancel={closeVoucher}
+        cancelButtonProps={{ disabled: voucherSaving }}
+        onCancel={cancelVoucher}
         onOk={() => void saveVoucher()}
       >
         <Form<VoucherForm> name={`ledger-${accountType}`} form={form} layout="vertical">
@@ -996,6 +1032,16 @@ function MoneyLedgerPage({
                 </Text>.
               </Text>
             )}
+          {createError && (
+            <div ref={errorNotice}>
+              <Alert
+                type="warning"
+                showIcon
+                message={createError}
+                description="Kiểm tra sổ tiền trước khi lập phiếu mới."
+              />
+            </div>
+          )}
         </Form>
       </Modal>
 

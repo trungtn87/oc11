@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import uuid
@@ -99,6 +100,7 @@ class VoucherInput(BaseModel):
 
 
 class FundTransactionCreateInput(VoucherInput):
+    client_sync_id: uuid.UUID | None = None
     purchase_batch: PurchaseBatch | None = None
     account_type: str
     fund_account_id: int
@@ -120,6 +122,7 @@ class FundTransactionCreateInput(VoucherInput):
 class FundTransactionCreateOutput(BaseModel):
     created_ids: list[int]
     reference_codes: list[str]
+    replayed: bool = False
 
 
 class FundTransactionUpdateInput(VoucherInput):
@@ -398,9 +401,16 @@ def purchase_debt_parts(
     return str(receipt["id"]), parts
 
 
+def voucher_hash(payload: FundTransactionCreateInput) -> str:
+    data = payload.model_dump(mode="json", exclude={"client_sync_id"})
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 @router.post(
     "",
     response_model=FundTransactionCreateOutput,
+    response_model_exclude_defaults=True,
     status_code=status.HTTP_201_CREATED,
 )
 def create_fund_transaction(
@@ -428,8 +438,24 @@ def create_fund_transaction(
     if not purchase and (payload.shipping_fund_account_id is not None or payload.expected_shipping_fee is not None):
         raise HTTPException(422, "Chỉ tách phí vận chuyển khi trả nợ từng phiếu nhập.")
 
+    sync_id = str(payload.client_sync_id) if payload.client_sync_id else None
+    payload_hash = voucher_hash(payload) if sync_id else None
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        # Check under the write lock and before revalidating mutable state.
+        # The first write may already have settled the debt or exhausted the fund.
+        if sync_id:
+            previous = connection.execute(
+                "SELECT payload_hash, result_json FROM fund_transaction_requests WHERE client_sync_id = ?",
+                (sync_id,),
+            ).fetchone()
+            if previous:
+                saved = FundTransactionCreateOutput.model_validate_json(previous["result_json"])
+                if previous["payload_hash"] != payload_hash:
+                    codes = ", ".join(saved.reference_codes)
+                    raise HTTPException(409, f"Đã ghi phiếu {codes} với nội dung khác. Hãy đối chiếu sổ tiền.")
+                return saved.model_copy(update={"replayed": True})
+
         transaction_day = business_day(payload.transaction_time).isoformat()
         override_id = ensure_business_day_open(
             connection, transaction_day,
@@ -730,14 +756,16 @@ def create_fund_transaction(
         record(connection, "VOUCHER_CREATE", "VOUCHER", created_ids[0],
                code=", ".join(reference_codes), ids=created_ids, kind=transaction_type,
                direction=direction, amount=voucher_amount)
+        result = FundTransactionCreateOutput(created_ids=created_ids, reference_codes=reference_codes)
+        if sync_id:
+            connection.execute(
+                "INSERT INTO fund_transaction_requests (client_sync_id, payload_hash, result_json) VALUES (?, ?, ?)",
+                (sync_id, payload_hash, result.model_dump_json(exclude_defaults=True)),
+            )
         connection.commit()
 
     request_backup(reason="fund-transaction-created")
-    return FundTransactionCreateOutput(
-        created_ids=created_ids,
-        reference_codes=reference_codes,
-    )
-
+    return result
 
 
 def editable_voucher(connection: sqlite3.Connection, transaction_id: int) -> sqlite3.Row:

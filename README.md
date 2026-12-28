@@ -21,6 +21,12 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
+### Mất kết nối khi lưu phiếu thu chi
+
+Trên Web quản lý, nếu chưa nhận được kết quả, giữ nguyên nội dung và bấm lại **Lưu phiếu** hoặc **Xác nhận thanh toán** trong cùng cửa sổ lập phiếu. Nếu máy chủ đã ghi, bạn sẽ thấy lại mã phiếu cũ. Số dư quỹ và công nợ chỉ thay đổi một lần, kể cả khi chuyển quỹ hoặc trả nợ nhiều phiếu nhập.
+
+Nếu đã sửa nội dung sau khi máy chủ ghi phiếu, hệ thống sẽ báo mã phiếu cần đối chiếu và từ chối ghi thêm. **Đóng cửa sổ lập phiếu hoặc tải lại trang sẽ bắt đầu một lần lập mới.** Khi đó, hãy kiểm tra sổ tiền trước khi lập lại để tránh ghi trùng.
+
 ### Cần đặt hàng
 
 Trong **Web quản lý → Hàng hóa → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
