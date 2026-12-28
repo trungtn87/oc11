@@ -130,6 +130,12 @@ Mở **Hàng hóa & kho → Cần đặt hàng** hoặc bấm số mặt hàng s
 
 Bạn có thể sao chép từng nhóm nhà cung cấp, sao chép cả danh sách hoặc xuất CSV. Trang không tự tạo phiếu nhập hay gửi tin nhắn.
 
+### Nhập lương tháng
+
+Trong **Nhân viên → Danh sách nhân viên**, nhập lương theo số đồng nguyên. Ví dụ, `9000000`, `9.000.000` và `9 000 000 đ` đều là 9 triệu đồng. Nếu dán `9 000 000,00` từ bảng tính, hãy bỏ phần `,00` trước khi lưu. Chỉ nhập `0` khi mức lương thực sự bằng 0.
+
+Khi nhân viên đang có lương, thay đổi sẽ áp dụng từ đầu tháng sau. Kiểm tra mức hiện tại và mức đã lên lịch trong danh sách. Với lương tháng 9 triệu đồng, một công đủ 8 giờ tương ứng 300.000 đ trên **Bảng lương**.
+
 ### Nhật ký thao tác
 
 Trên máy thu ngân, mở **Web quản lý → Nhật ký thao tác**. Chọn khoảng ngày, loại thao tác hoặc nhập mã chứng từ rồi bấm **Lọc**. Nhật ký dùng giờ Việt Nam theo thời điểm thao tác, kể cả khi sửa chứng từ của ngày kinh doanh khác. Mỗi trang có 25 dòng, mới nhất trước. Mở dấu **+** để xem mã yêu cầu và danh sách đơn nếu thao tác gộp.
