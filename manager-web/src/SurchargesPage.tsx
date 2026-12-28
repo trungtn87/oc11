@@ -3,8 +3,8 @@ import {
   Button,
   Card,
   Form,
+  Grid,
   Input,
-  InputNumber,
   message,
   Modal,
   Space,
@@ -19,13 +19,14 @@ import {
   getSurchargePresets,
   updateSurchargePreset
 } from "./api";
+import { DongInput, positiveDong, positiveDongRule } from "./DongInput";
 import type { SurchargePreset, SurchargePresetInput } from "./types";
 
 const { Title, Text } = Typography;
 
 type FormValues = {
   name: string;
-  amount: number;
+  amount: string;
 };
 
 function money(value: number) {
@@ -33,12 +34,14 @@ function money(value: number) {
 }
 
 export default function SurchargesPage() {
+  const { sm } = Grid.useBreakpoint();
   const [items, setItems] = useState<SurchargePreset[]>([]);
   const [editing, setEditing] = useState<SurchargePreset | null>(null);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<FormValues>();
+  const amount = positiveDong(Form.useWatch("amount", form));
   const [messageApi, messageContext] = message.useMessage();
 
   const load = async () => {
@@ -60,22 +63,25 @@ export default function SurchargesPage() {
 
   const openCreate = () => {
     setEditing(null);
-    form.setFieldsValue({ name: "", amount: 0 });
+    form.resetFields();
     setOpen(true);
   };
 
   const openEdit = (item: SurchargePreset) => {
     setEditing(item);
-    form.setFieldsValue({ name: item.name, amount: item.amount });
+    form.resetFields();
+    form.setFieldsValue({ name: item.name, amount: String(item.amount) });
     setOpen(true);
   };
 
   const save = async () => {
     try {
       const values = await form.validateFields();
+      const savedAmount = positiveDong(values.amount);
+      if (savedAmount === null) return;
       const payload: SurchargePresetInput = {
         name: values.name.trim(),
-        amount: Math.round(Number(values.amount || 0))
+        amount: savedAmount
       };
       setSaving(true);
       if (editing) {
@@ -128,17 +134,17 @@ export default function SurchargesPage() {
       title: "Số tiền mặc định",
       dataIndex: "amount",
       key: "amount",
-      width: 180,
+      width: sm ? 180 : 116,
       align: "right",
       render: (value: number) => `${money(value)} đ`
     },
     {
       title: "",
       key: "actions",
-      width: 150,
+      width: sm ? 150 : 70,
       align: "right",
       render: (_, item) => (
-        <Space>
+        <Space direction={sm ? "horizontal" : "vertical"}>
           <Button size="small" onClick={() => openEdit(item)}>Sửa</Button>
           <Button size="small" danger onClick={() => remove(item)}>Xóa</Button>
         </Space>
@@ -176,6 +182,7 @@ export default function SurchargesPage() {
         title={editing ? "Sửa phụ thu" : "Thêm phụ thu"}
         okText="Lưu"
         cancelText="Hủy"
+        okButtonProps={{ disabled: amount === null }}
         confirmLoading={saving}
         onOk={() => void save()}
         onCancel={() => setOpen(false)}
@@ -188,28 +195,8 @@ export default function SurchargesPage() {
           >
             <Input maxLength={120} autoFocus placeholder="VD: Thêm sốt" />
           </Form.Item>
-          <Form.Item
-            label="Số tiền mặc định"
-            name="amount"
-            rules={[
-              {
-                validator: (_, value) =>
-                  Number(value) > 0
-                    ? Promise.resolve()
-                    : Promise.reject(new Error("Số tiền phải lớn hơn 0."))
-              }
-            ]}
-          >
-            <InputNumber<number>
-              min={1}
-              precision={0}
-              style={{ width: "100%" }}
-              formatter={(value) =>
-                value === undefined || value === null ? "" : money(Number(value))
-              }
-              parser={(value) => Number((value ?? "").replace(/[^0-9]/g, ""))}
-              addonAfter="đ"
-            />
+          <Form.Item label="Số tiền mặc định" name="amount" rules={[positiveDongRule]}>
+            <DongInput style={{ width: "100%" }} addonAfter="đ" />
           </Form.Item>
         </Form>
       </Modal>
