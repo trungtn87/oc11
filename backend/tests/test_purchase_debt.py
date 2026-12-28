@@ -463,3 +463,19 @@ def test_single_fund_edit_preserves_split_debt_vouchers(purchase, goods):
     assert response.json()["shipping_payment_fund_account_id"] == cash
     with sqlite3.connect(db) as connection:
         assert connection.execute(query).fetchall() == before
+
+
+@pytest.mark.parametrize("fixture_name", ["purchase", "batch_payment"])
+def test_replaying_debt_payment_returns_original_vouchers_without_paying_twice(request, fixture_name):
+    client, db, _, payment, _, _ = request.getfixturevalue(fixture_name)
+    payment["client_sync_id"] = "501badfa-b14c-46ce-aa21-a9b98fbdc595"
+    first = client.post("/api/fund-transactions", json=payment)
+    assert first.status_code == 201
+    expected = balances(client)
+    again = client.post("/api/fund-transactions", json=payment)
+    assert again.json() == {**first.json(), "replayed": True}
+    assert balances(client) == expected
+    with sqlite3.connect(db) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM fund_transactions WHERE direction='OUT'").fetchone()[0]
+        assert count == len(first.json()["created_ids"])
+        assert conn.execute("SELECT COUNT(*) FROM purchase_receipts WHERE payment_status='DEBT'").fetchone()[0] == 0

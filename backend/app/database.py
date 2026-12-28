@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 def get_db_path() -> Path:
@@ -364,6 +364,14 @@ def init_db() -> None:
                 """
             )
 
+        # One create request can post multiple vouchers (transfers, split freight).
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS fund_transaction_requests (
+                client_sync_id TEXT PRIMARY KEY NOT NULL,
+                payload_hash TEXT NOT NULL,
+                result_json TEXT NOT NULL
+            ) WITHOUT ROWID
+        """)
 
         connection.execute(
             """

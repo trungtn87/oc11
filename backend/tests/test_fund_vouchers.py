@@ -1,11 +1,13 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 
 from fastapi.testclient import TestClient
 
+from backend.app import database, fund_transactions, settings
 from backend.app.database import connect
 from backend.app.main import app
 
@@ -297,3 +299,121 @@ def test_reject_forged_sources_and_oversized_money(expense):
     voucher = client.post(url, json=payload).json()["created_ids"][0]
     assert client.put(f"{url}/{voucher}", json={**payload, "amount": 2**63}).status_code == 422
     assert balance(client, "CASH", payload["fund_account_id"]) == 20_000
+
+
+VOUCHERS = "/api/fund-transactions"
+
+
+@pytest.mark.parametrize("direction", ["IN", "OUT"])
+def test_simultaneous_transfer_retries_share_both_vouchers_and_one_audit(expense, direction, monkeypatch):
+    client, payload = expense
+    bank, _ = add_account(client, "Ngân hàng", "BANK", 100_000)
+    cash_id = payload["fund_account_id"]
+    transfer = {**payload, "client_sync_id": str(uuid4()), "direction": direction,
+                "transaction_type": "TRANSFER", "related_fund_account_id": bank["id"], "amount": 30_000}
+    backups = []
+    monkeypatch.setattr(fund_transactions, "request_backup", lambda reason: backups.append(reason))
+    start = Barrier(2, timeout=10)
+
+    def send():
+        start.wait()
+        return client.post(VOUCHERS, json=transfer)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(send) for _ in range(2)]
+        responses = [task.result() for task in attempts]
+    assert all(response.status_code == 201 for response in responses)
+    first, replay = sorted((r.json() for r in responses), key=lambda r: r.get("replayed", False))
+    assert replay == {**first, "replayed": True}
+    assert len(first["created_ids"]) == len(first["reference_codes"]) == 2
+    cash_balance = 70_000 if direction == "OUT" else 130_000
+    assert balance(client, "CASH", cash_id) == cash_balance
+    assert balance(client, "BANK", bank["id"]) == 200_000 - cash_balance
+    with connect() as db:
+        linked = db.execute(
+            "SELECT id, group_id FROM fund_transactions WHERE transaction_type='TRANSFER' ORDER BY id"
+        ).fetchall()
+        assert [row["id"] for row in linked] == first["created_ids"]
+        assert linked[0]["group_id"] == linked[1]["group_id"]
+        assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action='VOUCHER_CREATE'").fetchone()[0] == 3
+    assert backups == ["fund-transaction-created"]
+
+
+@pytest.mark.parametrize("direction", ["IN", "OUT"])
+def test_voucher_retry_conflict_new_intent_and_void(expense, direction):
+    client, payload = expense
+    if direction == "IN":
+        payload.update(direction=direction, category_id=add_category(client, direction))
+    payload.update(client_sync_id=str(uuid4()), amount=20_000)
+    first = client.post(VOUCHERS, json=payload).json()
+    for change in [{"amount": 30_000}, {"description": "Khác"}, {"transaction_time": "2026-10-13T11:00"}]:
+        conflict = client.post(VOUCHERS, json={**payload, **change})
+        assert conflict.status_code == 409
+        assert first["reference_codes"][0] in conflict.text
+    assert client.post(VOUCHERS, json=payload).json() == {**first, "replayed": True}
+    second = client.post(VOUCHERS, json={**payload, "client_sync_id": str(uuid4())}).json()
+    assert second["created_ids"] != first["created_ids"]
+    assert balance(client, "CASH", payload["fund_account_id"]) == (140_000 if direction == "IN" else 60_000)
+    assert client.delete(f"{VOUCHERS}/{first['created_ids'][0]}").status_code == 200
+    # A late replay must not recreate a voucher voided after its first save.
+    assert client.post(VOUCHERS, json=payload).json() == {**first, "replayed": True}
+    assert balance(client, "CASH", payload["fund_account_id"]) == (120_000 if direction == "IN" else 80_000)
+
+
+def test_retry_after_failed_validation_and_rollback_uses_same_id(expense):
+    client, payload = expense
+    payload["client_sync_id"] = str(uuid4())
+    assert client.post(VOUCHERS, json={**payload, "amount": 150_000}).status_code == 409
+    with connect() as db:
+        db.execute("""CREATE TRIGGER reject_voucher AFTER INSERT ON fund_transaction_requests
+                      BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="test rollback"):
+        client.post(VOUCHERS, json=payload)
+    with connect() as db:
+        db.execute("DROP TRIGGER reject_voucher")
+        assert db.execute("SELECT COUNT(*) FROM fund_transaction_requests").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action='VOUCHER_CREATE'").fetchone()[0] == 1
+    assert balance(client, "CASH", payload["fund_account_id"]) == 100_000
+    assert client.post(VOUCHERS, json=payload).status_code == 201
+    assert balance(client, "CASH", payload["fund_account_id"]) == 20_000
+
+
+def test_opening_and_adjustment_retries_do_not_reset_later_balance(expense):
+    client, payload = expense
+    account_id = client.post("/api/fund-accounts", json={"name": "Quỹ phụ", "type": "CASH"}).json()["id"]
+    opening = {**payload, "fund_account_id": account_id, "transaction_type": "OPENING_BALANCE",
+               "direction": "IN", "client_sync_id": str(uuid4())}
+    adjustment = {**opening, "transaction_type": "BALANCE_ADJUSTMENT", "actual_balance": 90_000,
+                  "amount": None, "client_sync_id": str(uuid4())}
+    saved = [client.post(VOUCHERS, json=row).json() for row in (opening, adjustment)]
+    assert client.post(VOUCHERS, json={**payload, "fund_account_id": account_id}).status_code == 201
+    for row, original in zip((opening, adjustment), saved):
+        assert client.post(VOUCHERS, json=row).json() == {**original, "replayed": True}
+    assert balance(client, "CASH", account_id) == 10_000
+
+
+def test_v12_upgrade_preserves_vouchers_and_retries_after_restart(tmp_path):
+    folder = tmp_path / "backup"
+    settings.update_settings(lambda data: data.update(backup_folder=str(folder)))
+    database.init_db()
+    with connect() as db:
+        db.execute("DROP TABLE fund_transaction_requests")
+        db.execute("PRAGMA user_version=12")
+        db.execute("INSERT INTO fund_accounts(name, type, current_balance) VALUES ('Quỹ cũ','CASH',100000)")
+        db.execute("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+                      direction,amount,reference_code) VALUES(1,'2026-10-01','OPENING_BALANCE','IN',100000,'OLD')""")
+    payload = dict(client_sync_id=str(uuid4()), account_type="CASH", fund_account_id=1,
+                   transaction_type="BALANCE_ADJUSTMENT", direction="OUT",
+                   transaction_time="2026-10-12T09:00", actual_balance=90_000)
+    with TestClient(app) as client:
+        first = client.post(VOUCHERS, json=payload).json()
+        assert first["created_ids"] == [2]
+    with TestClient(app) as client:
+        assert client.post(VOUCHERS, json=payload).json() == {**first, "replayed": True}
+        assert balance(client, "CASH", 1) == 90_000
+        assert client.get(VOUCHERS + "?account_type=CASH").json()["items"][0]["reference_code"] == "OLD"
+    snapshot, = folder.glob(f"oc11_before-upgrade_v12-v{database.SCHEMA_VERSION}_*.db")
+    with sqlite3.connect(snapshot) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert db.execute("SELECT reference_code FROM fund_transactions").fetchall() == [("OLD",)]
