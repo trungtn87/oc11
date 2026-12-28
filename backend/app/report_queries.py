@@ -135,7 +135,14 @@ SELECT t.id,COALESCE(t.reference_code,'#'||t.id) code,t.transaction_time stamp,
        CASE WHEN p.id IS NOT NULL THEN 'PURCHASE_RECEIPT' ELSE t.source_type END source_type,
        COALESCE(t.source_id,CAST(p.id AS TEXT)) source_id,t.source_component,
        CASE WHEN t.source_type='PURCHASE_RECEIPT_BATCH' THEN
-           (SELECT group_concat(receipt_code, ', ') FROM purchase_receipts WHERE batch_payment_id=t.id)
+           (SELECT group_concat(receipt_code, ', ') FROM purchase_receipts
+            WHERE batch_payment_id=t.id
+               OR (t.group_id IS NOT NULL AND batch_payment_id=(
+                   SELECT g.id FROM fund_transactions g
+                   WHERE g.group_id=t.group_id AND g.source_type='PURCHASE_RECEIPT_BATCH'
+                     AND g.source_component='GOODS'
+                   LIMIT 1
+               )))
            ELSE COALESCE(s.order_code,p.receipt_code,'') END origin,
        f.id fund_id,f.name account,f.type fund_type,
        CASE WHEN t.direction='IN' THEN 'Thu' ELSE 'Chi' END flow,
@@ -149,6 +156,8 @@ SELECT t.id,COALESCE(t.reference_code,'#'||t.id) code,t.transaction_time stamp,
             WHEN t.source_type='SALE' THEN 'Bán hàng'
             WHEN t.source_type='PURCHASE_RECEIPT' AND t.source_component='SHIPPING' THEN 'Vận chuyển'
             WHEN t.source_type='PURCHASE_RECEIPT' AND t.source_component='GOODS' THEN 'Tiền hàng'
+            WHEN t.source_type='PURCHASE_RECEIPT_BATCH' AND t.source_component='SHIPPING' THEN 'Vận chuyển (trả gộp)'
+            WHEN t.source_type='PURCHASE_RECEIPT_BATCH' AND t.source_component='GOODS' THEN 'Tiền hàng (trả gộp)'
             WHEN t.source_type='PURCHASE_RECEIPT_BATCH' THEN 'Trả nợ gộp phiếu nhập'
             WHEN p.shipping_fee>0 THEN 'Chi gộp nhập hàng'
             WHEN p.id IS NOT NULL OR t.source_type='PURCHASE_RECEIPT' THEN 'Tiền hàng'

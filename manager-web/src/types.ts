@@ -1,4 +1,4 @@
-export type ItemGroup = {
+﻿export type ItemGroup = {
   id: number;
   name: string;
   note: string | null;
@@ -146,6 +146,7 @@ export type FundTransaction = {
   reference_code: string | null;
   source_type: string | null;
   source_id: string | null;
+  source_component?: "GOODS" | "SHIPPING" | null;
   source_reference_code: string | null;
   description: string | null;
   note: string | null;
@@ -168,6 +169,15 @@ export type FundTransactionType =
   | "BALANCE_ADJUSTMENT"
   | "OPENING_BALANCE";
 
+export type BatchPaymentPart = {
+  id: number;
+  reference_code: string;
+  fund_account_id: number;
+  fund_account_name: string;
+  source_component: "GOODS" | "SHIPPING" | null;
+  amount: number;
+};
+
 export type PurchaseBatchDetail = {
   reference_code: string;
   fund_account_id: number;
@@ -175,6 +185,7 @@ export type PurchaseBatchDetail = {
   supplier_name: string;
   amount: number;
   receipts: Pick<PurchaseReceipt, "id" | "receipt_code" | "total_amount">[];
+  payments?: BatchPaymentPart[];
 };
 
 export type PurchaseBatch = {

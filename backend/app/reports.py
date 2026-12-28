@@ -180,7 +180,15 @@ def payments(source: Literal["SALE", "PURCHASE_RECEIPT"], document_id: int):
         if record[1] is not None:
             return rows(
                 db,
-                f"SELECT * FROM ({FLOWS}) WHERE id=:batch AND source_type='PURCHASE_RECEIPT_BATCH'",
+                f"""SELECT * FROM ({FLOWS})
+                WHERE source_type='PURCHASE_RECEIPT_BATCH'
+                  AND (id=:batch OR id IN (
+                      SELECT st.id FROM fund_transactions bt
+                      JOIN fund_transactions st ON st.group_id = bt.group_id
+                      WHERE bt.id=:batch AND bt.group_id IS NOT NULL
+                        AND st.source_type='PURCHASE_RECEIPT_BATCH'
+                  ))
+                ORDER BY id""",
                 {**args, "batch": record[1]},
             )
         linked = rows(

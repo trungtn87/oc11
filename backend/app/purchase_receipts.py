@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 import json
 import math
 import sqlite3
@@ -678,7 +678,18 @@ def payment_lookup(component: str) -> str:
         for active in ("AND ft.is_void = 0", "AND r.is_void = 1") for match in matches
     ]
     single = "COALESCE(" + ", ".join(lookups) + ")"
-    batch = "r.batch_payment_id" if component == "GOODS" else "CASE WHEN r.shipping_fee > 0 THEN r.batch_payment_id END"
+    batch = (
+        "CASE WHEN COALESCE((SELECT bt.source_component FROM fund_transactions bt WHERE bt.id = r.batch_payment_id), '') "
+        "!= 'SHIPPING' THEN r.batch_payment_id END"
+        if component == "GOODS"
+        else "CASE WHEN r.shipping_fee > 0 THEN COALESCE(("
+             "SELECT st.id FROM fund_transactions bt "
+             "JOIN fund_transactions st ON st.group_id = bt.group_id "
+             "WHERE bt.id = r.batch_payment_id AND bt.group_id IS NOT NULL "
+             "AND st.source_type = 'PURCHASE_RECEIPT_BATCH' AND st.source_component = 'SHIPPING' "
+             "ORDER BY st.id DESC LIMIT 1"
+             "), r.batch_payment_id) END"
+    )
     return f"CASE WHEN r.batch_payment_id IS NOT NULL THEN {batch} ELSE {single} END"
 
 

@@ -1,4 +1,4 @@
-import { useToday } from "./dashboardData";
+﻿import { useToday } from "./dashboardData";
 import { useEffect, useRef, useState } from "react";
 import { purchaseSyncId as newSyncId } from "./purchaseSyncId";
 import { useLatestRequest } from "./useLatestRequest";
@@ -831,9 +831,7 @@ function MoneyLedgerPage({
             <>
               {batch && <p>Sau khi xác nhận, bạn không thể sửa hoặc hủy riêng từng phiếu nhập trong nhóm.</p>}
               <Form.Item
-                label={batch
-                  ? `Quỹ thanh toán cả tiền hàng và phí vận chuyển · ${formatMoney(debt.amount)} đ`
-                  : shippingOnly
+                label={shippingOnly
                   ? `Phí vận chuyển · ${formatMoney(shippingFee)} đ`
                   : `Tiền hàng · ${formatMoney(debt.amount - shippingFee)} đ`}
                 name="fund_account_id"

@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo, useState } from "react";
+﻿import { useRef, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Button,
@@ -811,6 +811,7 @@ export default function PurchaseOrdersPage({
       onPayDebt({
         direction: "OUT",
         amount: selected.reduce((sum, row) => sum + row.total_amount, 0),
+        shipping_fee: selected.reduce((sum, row) => sum + row.shipping_fee, 0),
         category_name: "Thanh toán nhà cung cấp",
         description: `Thanh toán gộp ${selected.length} phiếu nhập - ${receipt.supplier_name}`,
         note: note.length <= 1000 ? note : null,
@@ -1581,7 +1582,7 @@ export default function PurchaseOrdersPage({
           onCancel={() => setDebtPicker(null)}
           onOk={() => preparePayment(debtPicker.selected)}
         >
-          <p>Chọn các phiếu nhập cần trả. Khi chọn nhiều phiếu, tiền hàng và phí vận chuyển sẽ được chi từ cùng một quỹ.</p>
+          <p>Chọn các phiếu nhập cần trả. Khi chọn nhiều phiếu, bạn vẫn có thể chọn quỹ riêng cho tiền hàng và phí vận chuyển.</p>
           <Table<PurchaseReceipt>
             size="small"
             rowKey="id"

@@ -105,7 +105,7 @@ def daily_snapshot(db, day):
                COALESCE(SUM(CASE WHEN source_type IN ('PURCHASE_RECEIPT','PURCHASE_RECEIPT_BATCH') THEN expense END),0) buying,
                COALESCE(SUM(CASE WHEN source_component='SHIPPING' THEN expense
                    WHEN kind='Chi gộp nhập hàng' AND source_component IS NULL THEN purchase_shipping_fee
-                   WHEN source_type='PURCHASE_RECEIPT_BATCH' THEN
+                   WHEN source_type='PURCHASE_RECEIPT_BATCH' AND source_component IS NULL THEN
                        (SELECT SUM(shipping_fee) FROM purchase_receipts WHERE batch_payment_id=flows.id)
                    END),0) freight
         FROM ({FLOWS}) flows
