@@ -18,6 +18,7 @@ import {
 import type { TableProps } from "antd";
 import { DongInput, parseDong } from "./DongInput";
 import { addDong, purchaseLineTotal, purchaseQuantity } from "./purchaseAmounts";
+import { parseQuantity } from "./quantity";
 import { purchaseSyncId } from "./purchaseSyncId";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
@@ -93,8 +94,10 @@ type QuickItemForm = {
 
 type QuickConversionForm = {
   unit_id: number;
-  quantity_in_smallest_unit: number;
+  quantity_in_smallest_unit: string;
 };
+
+const quickFactor = (text?: string) => parseQuantity(text, 0.001);
 
 function money(value: number) {
   return new Intl.NumberFormat("vi-VN").format(value);
@@ -177,6 +180,7 @@ export default function PurchaseOrdersPage({
   const [quickSupplierForm] = Form.useForm<QuickSupplierForm>();
   const [quickItemForm] = Form.useForm<QuickItemForm>();
   const [quickConversionForm] = Form.useForm<QuickConversionForm>();
+  const factorText = Form.useWatch("quantity_in_smallest_unit", quickConversionForm);
   const paymentStatus = Form.useWatch("payment_status", form);
   const accountType = Form.useWatch("account_type", form);
   const shippingAccountType = Form.useWatch("shipping_account_type", form);
@@ -730,6 +734,8 @@ export default function PurchaseOrdersPage({
     if (!conversionItem || !conversionLineKey) return;
     try {
       const values = await quickConversionForm.validateFields();
+      const factor = quickFactor(values.quantity_in_smallest_unit);
+      if (factor === null) return;
       if (conversionItem.conversions.some((row) => row.unit_id === values.unit_id)) {
         messageApi.warning("Đơn vị này đã có quy đổi.");
         return;
@@ -750,7 +756,7 @@ export default function PurchaseOrdersPage({
           })),
           {
             unit_id: values.unit_id,
-            quantity_in_smallest_unit: values.quantity_in_smallest_unit,
+            quantity_in_smallest_unit: factor,
             is_active: true
           }
         ]
@@ -760,7 +766,7 @@ export default function PurchaseOrdersPage({
       const currentStock = stockDefaults.find((row) => row.item_id === conversionItem.id);
       const newPrice = currentStock?.last_purchase_price_per_smallest_unit == null
         ? undefined
-        : Math.round(currentStock.last_purchase_price_per_smallest_unit * values.quantity_in_smallest_unit);
+        : Math.round(currentStock.last_purchase_price_per_smallest_unit * factor);
       updateLine(conversionLineKey, {
         unit_id: values.unit_id,
         priceText: newPrice?.toString()
@@ -1560,6 +1566,7 @@ export default function PurchaseOrdersPage({
         }
         width={500}
         okText="Lưu quy đổi"
+        okButtonProps={{ disabled: quickFactor(factorText) === null }}
         cancelText="Hủy"
         confirmLoading={quickSaving}
         onCancel={() => setQuickConversionOpen(false)}
@@ -1588,9 +1595,12 @@ export default function PurchaseOrdersPage({
             <Form.Item
               name="quantity_in_smallest_unit"
               label={`1 đơn vị nhập = bao nhiêu ${conversionItem.smallest_unit_name}`}
-              rules={[{ required: true, message: "Nhập hệ số quy đổi." }]}
+              rules={[{
+                required: true, type: "number", transform: quickFactor,
+                message: "Nhập hệ số quy đổi từ 0,001 trở lên, ví dụ 1,5."
+              }]}
             >
-              <InputNumber<number> min={0.001} style={{ width: "100%" }} />
+              <Input inputMode="decimal" placeholder="Ví dụ 1,5" />
             </Form.Item>
             <Text type="secondary">
               Quy đổi được lưu vào hàng hóa và sẽ dùng tự động cho các lần nhập sau.

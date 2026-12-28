@@ -14,6 +14,7 @@ export type InventoryItemForm = {
 
 export type ConversionDraft = {
   unit_id: number;
+  factorText?: string;
   quantity_in_smallest_unit: number | null;
   is_active: boolean;
 };

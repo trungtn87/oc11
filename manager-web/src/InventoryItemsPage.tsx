@@ -5,6 +5,7 @@ import type { TableProps } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { createInventoryItem, createItemGroup, createUnit, getInventoryItems, getItemGroups, getUnits, setItemStockTracking, updateInventoryItem } from "./api";
 import type { InventoryItem, ItemGroup, Unit } from "./types";
+import { parseQuantity, quantityText } from "./quantity";
 
 type StatusFilter = "all" | "active" | "inactive";
 
@@ -408,6 +409,7 @@ export default function InventoryItemsPage() {
   const selectedSmallestUnitId = form.getFieldValue("smallest_unit_id") as number | undefined;
   const selectedDefaultUnitId = Form.useWatch("default_unit_id", form);
   const factor = conversions.find(row => row.unit_id === selectedDefaultUnitId)?.quantity_in_smallest_unit ?? null;
+  const invalidConversion = conversions.find(row => row.quantity_in_smallest_unit === null);
   const levelBinding = stockLevelBinding(factor);
   const unit = selectedDefaultUnitId ? unitLabel(selectedDefaultUnitId) : "";
 
@@ -494,6 +496,7 @@ export default function InventoryItemsPage() {
         width={665}
         title={editingItem ? "Sửa hàng hóa" : "Thêm hàng hóa"}
         okText="Lưu"
+        okButtonProps={{ disabled: Boolean(invalidConversion) }}
         cancelText="Hủy"
         confirmLoading={saving}
         onCancel={closeModal}
@@ -670,17 +673,21 @@ export default function InventoryItemsPage() {
 
                   <div className="conversion-factor">
                     <Text type="secondary">1 {unitLabel(row.unit_id)} =</Text>
-                    <InputNumber
-                      min={0.000001}
-                      step="any"
-                      value={row.quantity_in_smallest_unit}
+                    <Input
+                      aria-label={`Hệ số quy đổi ${unitLabel(row.unit_id)}`}
+                      inputMode="decimal"
+                      placeholder="Ví dụ 1,5"
+                      status={row.quantity_in_smallest_unit === null ? "error" : undefined}
+                      value={row.factorText ?? (row.quantity_in_smallest_unit === null
+                        ? "" : quantityText.format(row.quantity_in_smallest_unit))}
                       disabled={isSmallest}
-                      onChange={(value) =>
+                      onChange={(event) => {
+                        const factorText = event.target.value;
                         updateConversion(index, {
-                          quantity_in_smallest_unit:
-                            typeof value === "number" ? value : null
-                        })
-                      }
+                          factorText,
+                          quantity_in_smallest_unit: parseQuantity(factorText, 0.000001)
+                        });
+                      }}
                     />
                     <Text>{selectedSmallestUnitId ? unitLabel(selectedSmallestUnitId) : ""}</Text>
                   </div>
@@ -705,6 +712,11 @@ export default function InventoryItemsPage() {
             })}
           </div>
 
+          {invalidConversion && (
+            <Text type="danger" role="alert">
+              Nhập hệ số quy đổi cho {unitLabel(invalidConversion.unit_id)} từ 0,000001 trở lên, ví dụ 1,5.
+            </Text>
+          )}
           {selectedDefaultUnitId &&
             selectedSmallestUnitId &&
             selectedDefaultUnitId !== selectedSmallestUnitId && (
