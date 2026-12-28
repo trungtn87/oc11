@@ -179,6 +179,12 @@ test("replacement receipt is prefilled and retries share one sync ID per form", 
   await open.click();
   await expect(dialog.getByLabel("Ngày nhập")).toHaveValue("2026-10-05T08:00");
   await expect(dialog).toContainText("Tổng phiếu 302 đ");
+  const price = dialog.locator(".purchase-line").getByRole("spinbutton").last();
+  await price.clear();
+  await price.blur();
+  await expect(save).toBeDisabled();
+  await price.fill("201");
+  await expect(dialog).toContainText("Tổng phiếu 302 đ");
   await save.click();
   await expect(page.locator(".ant-message-error")).toBeVisible();
   await save.click();
