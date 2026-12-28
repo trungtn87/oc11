@@ -62,6 +62,7 @@ for (const [label, settlement] of [
     const { requests, writes, add, warning } = await openCart(page);
     const submit = page.getByRole("button", { name: label, exact: true });
     if (settlement === "DEBT") {
+      await page.locator(".sales-actual-row input").clear();
       await page.locator(".sales-customer-selection .ant-select-selector").click();
       await page.locator(".ant-select-item-option").filter({ hasText: "Khách hàng A" }).click();
     }
@@ -122,4 +123,23 @@ test("Manager can correct a rejected payment without saving an open order", asyn
   await expect(page.locator(".sales-cart-empty")).toBeVisible();
   expect(requests.map(r => r.actual_received_amount)).toEqual([250000, 300000]);
   expect(writes).toEqual(["/api/sales/checkout", "/api/sales/checkout"]);
+});
+
+test("invalid cash entry blocks payment but still lets the manager save an open order", async ({ page }) => {
+  const { requests, item } = await openCart(page);
+  const amount = page.locator(".sales-actual-row input");
+  const pay = page.getByRole("button", { name: "THANH TOÁN", exact: true });
+  await amount.fill("50.000,00");
+  await amount.blur();
+  await expect(pay).toBeDisabled();
+  await expect(amount).toHaveValue("50.000,00");
+  await amount.clear();
+  await item.click();
+  await expect(amount).toHaveValue("");
+  await expect(pay).toBeDisabled();
+  expect(requests).toEqual([]);
+  const save = page.getByRole("button", { name: "LƯU CHỜ THANH TOÁN", exact: true });
+  await save.click();
+  await expect(page.locator(".sales-payment-box .ant-alert")).toContainText("Chưa rõ kết quả");
+  expect(requests[0]).toMatchObject({ settlement: "OPEN", actual_received_amount: null });
 });
