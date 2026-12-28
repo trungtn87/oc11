@@ -33,6 +33,8 @@ Trên Web quản lý, vào **Nhập hàng → Phiếu nhập**. Nhập đơn gi�
 
 Với **Số lượng**, nhập `1,5` hoặc `1.5` cho một ký rưỡi. Nhập liền các chữ số khi số lượng từ một nghìn trở lên, ví dụ `1500`. Web làm tròn từng dòng đến đồng gần nhất rồi cộng tiền hàng. Ví dụ, 1,001 kg × 100.500 đ/kg được tính là 100.601 đ. Khi lập phiếu đã thanh toán, **Tiền thực trả cho hàng** tự cập nhật theo tiền hàng đến khi bạn sửa ô này. Chỉ nhập phần trả cho hàng, phí vận chuyển được cộng riêng một lần. Kiểm tra **Tổng thực chi** trước khi lưu. Phiếu chưa thanh toán ghi nợ theo tổng tiền hàng và phí vận chuyển.
 
+Khi khai báo **Quy đổi đơn vị** trong danh sách hàng hóa hoặc **Thêm nhanh quy đổi** trên phiếu nhập, nhập `1,5` hoặc `1.5` nếu một túi nặng 1,5 kg. Nhập hai túi sẽ tăng tồn 3 kg. Kiểm tra lại đơn giá theo túi trước khi lưu. Hệ số tối thiểu là 0,000001 trong danh sách hàng hóa và 0,001 khi thêm nhanh.
+
 ### Khi nhiều người cùng sửa phiếu nhập
 
 Nếu phiếu nhập đã thay đổi từ lúc bạn mở biểu mẫu, Web quản lý sẽ chặn lưu để giữ nguyên số liệu mới. Bạn có thể sao chép ghi chú trong bản sửa chưa lưu rồi chọn **Xem phiếu mới nhất**. Kiểm tra số lượng, phí vận chuyển và quỹ thanh toán. Nếu vẫn cần sửa, chọn **Sửa** trên phiếu mới và nhập lại phần cần thay đổi.

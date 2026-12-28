@@ -6,11 +6,11 @@ export const quantityText = new Intl.NumberFormat("en", {
 
 // Typed quantities are non-negative. Both separators are decimal points,
 // never thousands separators. Each form applies its own minimum.
-export function parseQuantity(value?: string) {
+export function parseQuantity(value?: string, minimum = 0) {
   const text = value?.trim().replace(",", ".");
   if (!text || !/^(?:\d+|\d*\.\d+)$/.test(text)) return null;
   const quantity = Number(text);
-  if (quantity > Number.MAX_SAFE_INTEGER) return null;
+  if (quantity < minimum || quantity > Number.MAX_SAFE_INTEGER) return null;
   // Do not silently round a pasted quantity to a different number.
   const [whole, fraction = ""] = text.split(".");
   const decimal = fraction.replace(/0+$/, "");
