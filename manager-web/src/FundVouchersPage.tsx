@@ -5,7 +5,6 @@ import {
   Button,
   Form,
   Input,
-  InputNumber,
   message,
   Modal,
   Select,
@@ -14,6 +13,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { DongInput, positiveDong, positiveDongRule } from "./DongInput";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 import {
   deleteFundTransaction,
@@ -34,7 +34,7 @@ const { Title, Text } = Typography;
 const { TextArea } = Input;
 
 type DirectionFilter = "all" | "IN" | "OUT";
-type VoucherForm = FundTransactionUpdateInput & { account_type: FundAccountType };
+type VoucherForm = Omit<FundTransactionUpdateInput, "amount"> & { account_type: FundAccountType; amount: string };
 
 function localDay(date: Date) {
   const year = date.getFullYear();
@@ -92,6 +92,7 @@ export default function FundVouchersPage({
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<VoucherForm>();
+  const amount = positiveDong(Form.useWatch("amount", form));
   const accountType = Form.useWatch("account_type", form);
   const [messageApi, messageContext] = message.useMessage();
   const [modal, modalContext] = Modal.useModal();
@@ -183,11 +184,11 @@ export default function FundVouchersPage({
       fund_account_id: voucher.fund_account_id,
       transaction_time: voucher.transaction_time.replace(" ", "T").slice(0, 16),
       category_id: voucher.category_id ?? undefined,
-      amount: voucher.amount,
+      amount: String(voucher.amount),
       description: voucher.description,
       note: voucher.note
     });
-  }, [selected, form]);
+  }, [selected, editing, form]);
 
   const closeVoucher = () => {
     setSelected(null);
@@ -206,12 +207,14 @@ export default function FundVouchersPage({
     if (!selected || !canEdit(selected)) return;
     try {
       const values = await form.validateFields();
+      const savedAmount = positiveDong(values.amount);
+      if (savedAmount === null) return;
       setSaving(true);
       await updateFundTransaction(selected.id, {
         fund_account_id: values.fund_account_id,
         transaction_time: values.transaction_time,
         category_id: values.category_id,
-        amount: values.amount,
+        amount: savedAmount,
         description: values.description?.trim() || null,
         note: values.note?.trim() || null
       });
@@ -409,7 +412,7 @@ export default function FundVouchersPage({
           editing ? (
             <Space>
               <Button onClick={() => setEditing(false)}>Hủy</Button>
-              <Button type="primary" loading={saving} onClick={() => void save()}>Lưu thay đổi</Button>
+              <Button type="primary" disabled={amount === null} loading={saving} onClick={() => void save()}>Lưu thay đổi</Button>
             </Space>
           ) : selected?.source_type === "PURCHASE_RECEIPT_BATCH" ? (
             <div className="supplier-modal-footer">
@@ -489,14 +492,8 @@ export default function FundVouchersPage({
                   />
                 </Form.Item>
               </div>
-              <Form.Item label="Số tiền (đ)" name="amount"
-                rules={[{ required: true, message: "Nhập số tiền." }]}>
-                <InputNumber<number>
-                  min={1} step={1000} precision={0}
-                  style={{ width: "100%" }} controls={false}
-                  formatter={(value) => value == null ? "" : formatMoney(Number(value))}
-                  parser={(value) => Number((value || "").replace(/\D/g, ""))}
-                />
+              <Form.Item label="Số tiền (đ)" name="amount" rules={[positiveDongRule]}>
+                <DongInput step={1000} style={{ width: "100%" }} controls={false} />
               </Form.Item>
               <Form.Item label="Diễn giải" name="description">
                 <Input maxLength={500} />

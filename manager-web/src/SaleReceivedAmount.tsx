@@ -1,15 +1,8 @@
 import { useId } from "react";
-import { InputNumber, Typography } from "antd";
+import { Typography } from "antd";
+import { DongInput, parseDong } from "./DongInput";
 
 const dong = new Intl.NumberFormat("vi-VN");
-
-function parseDong(text: string): number | null {
-  // Check the grouping before removing separators. Never turn "-50000" into 50000.
-  const digits = text.trim().replace(/(?:đ|₫|VND)$/i, "").trimEnd();
-  if (!/^(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+)$/.test(digits)) return null;
-  const amount = Number(digits.replace(/[.\s]/g, ""));
-  return Number.isSafeInteger(amount) ? amount : null;
-}
 
 export function receivedAmount(text: string, total: number, remaining?: number) {
   const amount = parseDong(text);
@@ -36,25 +29,14 @@ export function SaleReceivedAmount({
     <>
       <div className="sales-actual-row">
         <span>{label}</span>
-        <InputNumber<number | "">
+        <DongInput
           aria-label={label}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? errorId : undefined}
-          inputMode="numeric"
-          keyboard={amount !== null}
-          controls={amount !== null}
           disabled={disabled}
           status={error ? "error" : undefined}
-          min={0}
-          precision={0}
-          value={amount}
-          parser={(value) => parseDong(value ?? "") ?? ""}
-          formatter={(value, info) => {
-            if (info.userTyping) return info.input;
-            return value == null || value === "" ? text : dong.format(Number(value));
-          }}
-          onInput={onInput}
-          onStep={(value) => onInput(String(value))}
+          value={text}
+          onChange={onInput}
           addonAfter="đ"
         />
       </div>

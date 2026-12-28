@@ -8,7 +8,6 @@ import {
   Dropdown,
   Form,
   Input,
-  InputNumber,
   message,
   Modal,
   Select,
@@ -17,6 +16,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { DongInput, parseDong, positiveDong, positiveDongRule } from "./DongInput";
 import VoidPurchaseBatchButton from "./VoidPurchaseBatchButton";
 
 import {
@@ -68,8 +68,8 @@ type VoucherForm = {
   transaction_type: FundTransactionType;
   transaction_time: string;
   category_id?: number;
-  amount?: number;
-  actual_balance?: number;
+  amount?: string;
+  actual_balance?: string;
   related_fund_account_id?: number;
   description?: string;
   note?: string;
@@ -202,7 +202,8 @@ function MoneyLedgerPage({
   const transactionType = Form.useWatch("transaction_type", form);
   const voucherAccountType = Form.useWatch("account_type", form);
   const voucherAccountId = Form.useWatch("fund_account_id", form);
-  const actualBalance = Form.useWatch("actual_balance", form);
+  const actualBalance = parseDong(Form.useWatch("actual_balance", form));
+  const voucherAmount = positiveDong(Form.useWatch("amount", form));
   const [messageApi, messageContext] = message.useMessage();
 
   const beginAccounts = useLatestRequest(active);
@@ -327,7 +328,7 @@ function MoneyLedgerPage({
       transaction_type: "NORMAL",
       transaction_time: toLocalDateTimeInput(new Date()),
       category_id: category?.id,
-      amount: initialVoucher.amount,
+      amount: String(initialVoucher.amount),
       description: initialVoucher.description,
       note: initialVoucher.note ?? undefined
     });
@@ -344,9 +345,10 @@ function MoneyLedgerPage({
   const selectedVoucherAccount =
     allAccounts.find((account) => account.id === voucherAccountId) ?? null;
 
+  // Reset the field, including any unparseable text still shown by InputNumber.
   // A count belongs only to the fund and balance shown when it was entered.
   useEffect(() => {
-    if (transactionType === "BALANCE_ADJUSTMENT") form.setFieldValue("actual_balance", null);
+    if (transactionType === "BALANCE_ADJUSTMENT") form.resetFields(["actual_balance"]);
   }, [form, transactionType, voucherAccountId, selectedVoucherAccount?.current_balance]);
 
   const activeCategories = categories.filter(
@@ -357,7 +359,6 @@ function MoneyLedgerPage({
   const adjustmentDifference =
     transactionType === "BALANCE_ADJUSTMENT" &&
     selectedVoucherAccount &&
-    actualBalance !== undefined &&
     actualBalance !== null
       ? actualBalance - selectedVoucherAccount.current_balance
       : null;
@@ -396,7 +397,7 @@ function MoneyLedgerPage({
       transaction_type: "NORMAL",
       transaction_time: voucher.transaction_time.replace(" ", "T"),
       category_id: voucher.category_id ?? undefined,
-      amount: voucher.amount,
+      amount: String(voucher.amount),
       description: voucher.description ?? undefined,
       note: voucher.note ?? undefined
     });
@@ -437,13 +438,16 @@ function MoneyLedgerPage({
     setVoucherSaving(true);
     try {
       const values = await form.validateFields();
+      const adjusting = values.transaction_type === "BALANCE_ADJUSTMENT";
+      const amount = adjusting ? parseDong(values.actual_balance) : positiveDong(values.amount);
+      if (amount === null) return;
 
       if (editingVoucher) {
         await updateFundTransaction(editingVoucher.id, {
           fund_account_id: values.fund_account_id,
           transaction_time: values.transaction_time,
           category_id: values.category_id!,
-          amount: values.amount!,
+          amount,
           description: values.description?.trim() || null,
           note: values.note?.trim() || null
         });
@@ -454,11 +458,9 @@ function MoneyLedgerPage({
         return;
       }
 
-      const adjusting = values.transaction_type === "BALANCE_ADJUSTMENT";
       if (adjusting && (
         selectedVoucherAccount?.id !== values.fund_account_id ||
-        !Number.isSafeInteger(selectedVoucherAccount?.current_balance) ||
-        !Number.isSafeInteger(values.actual_balance)
+        !Number.isSafeInteger(selectedVoucherAccount?.current_balance)
       )) {
         setCreateError("Không xác định được số dư hoặc số tiền kiểm kê. Kiểm tra lại quỹ và số tiền.");
         return;
@@ -479,8 +481,8 @@ function MoneyLedgerPage({
           values.transaction_type === "NORMAL"
             ? values.category_id
             : undefined,
-        amount: adjusting ? undefined : values.amount,
-        actual_balance: adjusting ? values.actual_balance : undefined,
+        amount: adjusting ? undefined : amount,
+        actual_balance: adjusting ? amount : undefined,
         expected_balance: adjusting ? selectedVoucherAccount?.current_balance : undefined,
         related_fund_account_id:
           values.transaction_type === "TRANSFER"
@@ -508,7 +510,7 @@ function MoneyLedgerPage({
           messageApi.error(error.message);
         } else if (error instanceof ApiError && error.detail?.code === "FUND_BALANCE_CHANGED") {
           const balance = error.detail.current_balance;
-          form.setFieldValue("actual_balance", null);
+          form.resetFields(["actual_balance"]);
           setCreateError("");
           setRecountNotice(error.message);
           if (typeof balance === "number") {
@@ -808,7 +810,7 @@ function MoneyLedgerPage({
           : batch ? `Trả nợ gộp ${batch.receipts.length} phiếu nhập`
           : debt ? "Trả nợ phiếu nhập" : voucherDirection === "IN" ? "Phiếu thu" : "Phiếu chi"}
         okText={debt ? "Xác nhận thanh toán" : "Lưu phiếu"}
-        okButtonProps={{ disabled: transactionType === "BALANCE_ADJUSTMENT" && adjustmentDifference === null }}
+        okButtonProps={{ disabled: transactionType === "BALANCE_ADJUSTMENT" ? adjustmentDifference === null : voucherAmount === null }}
         cancelText="Hủy"
         confirmLoading={voucherSaving}
         cancelButtonProps={{ disabled: voucherSaving }}
@@ -982,17 +984,12 @@ function MoneyLedgerPage({
                 <Form.Item
                   label="Số tiền thực tế"
                   name="actual_balance"
-                  rules={[{ required: true, message: "Nhập số tiền thực tế." }]}
+                  rules={[{
+                    required: true, type: "number", transform: parseDong,
+                    message: "Nhập số đồng nguyên, ví dụ 0 hoặc 50.000."
+                  }]}
                 >
-                  <InputNumber<string | number>
-                    min={0}
-                    precision={0}
-                    style={{ width: "100%" }}
-                    formatter={(value) =>
-                      value == null || value === "" ? "" : formatMoney(Number(value))
-                    }
-                    parser={(value) => (value ?? "").replace(/[^0-9]/g, "")}
-                  />
+                  <DongInput style={{ width: "100%" }} />
                 </Form.Item>
               </div>
 
@@ -1015,23 +1012,9 @@ function MoneyLedgerPage({
                   : debt ? "Tổng thanh toán" : "Số tiền"
               }
               name="amount"
-              rules={[{ required: true, message: "Nhập số tiền." }]}
+              rules={[positiveDongRule]}
             >
-              <InputNumber<number>
-                readOnly={!!debt}
-                controls={!debt}
-                min={1}
-                precision={0}
-                style={{ width: "100%" }}
-                formatter={(value) =>
-                  value === undefined || value === null
-                    ? ""
-                    : new Intl.NumberFormat("vi-VN").format(Number(value))
-                }
-                parser={(value) =>
-                  Number((value ?? "").replace(/[^0-9]/g, ""))
-                }
-              />
+              <DongInput readOnly={!!debt} style={{ width: "100%" }} />
             </Form.Item>
           )}
 
