@@ -36,6 +36,12 @@ Trên Web quản lý, nhập `1,5` hoặc `1.5` cho một đơn vị rưỡi. S�
 
 Web làm tròn thành tiền từng dòng đến đồng gần nhất rồi cộng phụ thu. Ví dụ, 1,001 kg × 100.500 đ/kg thành 100.601 đ. **Tiền thực thu** tự cập nhật theo tổng đơn mới đến khi bạn sửa ô này. Kiểm tra lại tiền thực thu nếu sau đó thay đổi số lượng.
 
+### Phụ thu món và phụ thu đơn hàng
+
+Nhập số đồng nguyên lớn hơn 0, chẳng hạn `20000`, `20.000` hoặc `20 000 đ`. Nếu nhập `-5000` hay `20.000,00`, Web giữ nguyên nội dung để bạn sửa trước khi thêm phụ thu hoặc lưu mức mặc định.
+
+Khi thêm phụ thu có tên mới vào đơn, Web tự lưu tên và số tiền để dùng lần sau. Nếu chọn phụ thu đã lưu rồi chỉnh số tiền, mức mới chỉ áp dụng cho lần thêm đó. Để đổi mức mặc định cho các lần bán sau, vào **Bán hàng → Phụ thu → Sửa**.
+
 ### Mất kết nối khi tạo đơn bán trên Web quản lý
 
 Nếu chưa rõ kết quả, hãy giữ nguyên giỏ hàng và bấm lại đúng nút vừa chọn trong cùng màn hình **Bán hàng**. Nếu máy chủ đã ghi đơn, Web trả lại mã đơn cũ. Kho chỉ trừ một lần. **Ghi nợ** ghi công nợ của khách, **Thanh toán** ghi tiền vào quỹ, còn **Lưu chờ thanh toán** giữ đơn mở.

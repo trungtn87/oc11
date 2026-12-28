@@ -5,8 +5,8 @@ import {
   Alert,
   Button,
   Card,
+  Form,
   Input,
-  InputNumber,
   message,
   Modal,
   Select,
@@ -16,6 +16,7 @@ import {
   Typography
 } from "antd";
 import type { TableProps } from "antd";
+import { DongInput, positiveDong, positiveDongRule } from "./DongInput";
 import ReceiptImageButton from "./ReceiptImageButton";
 import { receivedAmount, SaleReceivedAmount } from "./SaleReceivedAmount";
 import { addDong, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
@@ -53,6 +54,8 @@ import type {
 } from "./types";
 
 const { Title, Text } = Typography;
+
+type SurchargeFormValues = { name: string; amount: string };
 
 type CartSurcharge = {
   key: string;
@@ -198,8 +201,8 @@ export function SalesPosPage({
   const [surchargeTarget, setSurchargeTarget] = useState<
     { type: "ITEM"; lineKey: string } | { type: "ORDER" } | null
   >(null);
-  const [surchargeName, setSurchargeName] = useState("");
-  const [surchargeAmount, setSurchargeAmount] = useState<number>(0);
+  const [surchargeForm] = Form.useForm<SurchargeFormValues>();
+  const surchargeAmount = positiveDong(Form.useWatch("amount", surchargeForm));
   const [surchargePresetId, setSurchargePresetId] = useState<number>();
   const [lastReceipt, setLastReceipt] = useState<SaleOrder | null>(null);
   const [saving, setSaving] = useState<CheckoutMode | null>(null);
@@ -359,9 +362,6 @@ export function SalesPosPage({
     setCart([]);
     setOrderSurcharges([]);
     setSurchargeTarget(null);
-    setSurchargePresetId(undefined);
-    setSurchargeName("");
-    setSurchargeAmount(0);
     setReceivedText(null);
     setEditPaymentStatus("OPEN");
     setCustomerId(undefined);
@@ -497,46 +497,25 @@ export function SalesPosPage({
     );
   };
 
-  const openItemSurcharge = (lineKey: string) => {
-    setSurchargePresetId(undefined);
-    setSurchargeName("");
-    setSurchargeAmount(0);
-    setSurchargeTarget({ type: "ITEM", lineKey });
-  };
-
-  const openOrderSurcharge = () => {
-    setSurchargePresetId(undefined);
-    setSurchargeName("");
-    setSurchargeAmount(0);
-    setSurchargeTarget({ type: "ORDER" });
-  };
-
-  const selectSurchargePreset = (presetId: number | undefined) => {
-    setSurchargePresetId(presetId);
+  const selectSurchargePreset = (presetId?: number) => {
     const preset = surchargePresets.find((item) => item.id === presetId);
+    setSurchargePresetId(preset?.id);
     if (preset) {
-      setSurchargeName(preset.name);
-      setSurchargeAmount(preset.amount);
+      surchargeForm.setFieldsValue({ name: preset.name, amount: String(preset.amount) });
+    } else {
+      surchargeForm.resetFields();
     }
   };
 
-  const startNewSurcharge = () => {
-    setSurchargePresetId(undefined);
-    setSurchargeName("");
-    setSurchargeAmount(0);
+  const openSurcharge = (target: NonNullable<typeof surchargeTarget>) => {
+    selectSurchargePreset();
+    setSurchargeTarget(target);
   };
 
-  const addSurcharge = async () => {
-    const name = surchargeName.trim();
-    const amount = Math.round(Number(surchargeAmount || 0));
-    if (!name) {
-      messageApi.warning("Nhập tên phụ thu.");
-      return;
-    }
-    if (amount <= 0) {
-      messageApi.warning("Số tiền phụ thu phải lớn hơn 0.");
-      return;
-    }
+  const addSurcharge = async (values: SurchargeFormValues) => {
+    const name = values.name.trim();
+    const amount = positiveDong(values.amount);
+    if (amount === null) return;
 
     const knownPreset = surchargePresets.find(
       (item) => item.name.trim().toLocaleLowerCase("vi") === name.toLocaleLowerCase("vi")
@@ -577,9 +556,6 @@ export function SalesPosPage({
     }
 
     setSurchargeTarget(null);
-    setSurchargePresetId(undefined);
-    setSurchargeName("");
-    setSurchargeAmount(0);
   };
 
   const removeItemSurcharge = (lineKey: string, surchargeKey: string) => {
@@ -907,7 +883,7 @@ export function SalesPosPage({
                       type="link"
                       size="small"
                       className="sales-add-surcharge"
-                      onClick={() => openItemSurcharge(line.key)}
+                      onClick={() => openSurcharge({ type: "ITEM", lineKey: line.key })}
                     >
                       + Phụ thu
                     </Button>
@@ -972,7 +948,7 @@ export function SalesPosPage({
                 <Button
                   type="link"
                   size="small"
-                  onClick={openOrderSurcharge}
+                  onClick={() => openSurcharge({ type: "ORDER" })}
                 >
                   + Thêm phụ thu
                 </Button>
@@ -1195,6 +1171,7 @@ export function SalesPosPage({
       </Modal>
 
       <Modal
+        forceRender
         open={surchargeTarget !== null}
         title={
           surchargeTarget?.type === "ITEM"
@@ -1203,10 +1180,16 @@ export function SalesPosPage({
         }
         okText="Thêm phụ thu"
         cancelText="Hủy"
-        onOk={() => void addSurcharge()}
+        okButtonProps={{ disabled: surchargeAmount === null }}
+        onOk={() => surchargeForm.submit()}
         onCancel={() => setSurchargeTarget(null)}
       >
-        <div className="sales-surcharge-form">
+        <Form
+          className="sales-surcharge-form"
+          form={surchargeForm}
+          layout="vertical"
+          onFinish={addSurcharge}
+        >
           <label>
             <span>Phụ thu đã lưu</span>
             <Space.Compact style={{ width: "100%" }}>
@@ -1226,45 +1209,35 @@ export function SalesPosPage({
               <Button
                 aria-label="Tạo phụ thu mới"
                 title="Tạo phụ thu mới"
-                onClick={startNewSurcharge}
+                onClick={() => selectSurchargePreset()}
               >
                 +
               </Button>
             </Space.Compact>
           </label>
-          <label>
-            <span>Tên phụ thu</span>
+          <Form.Item
+            label="Tên phụ thu"
+            name="name"
+            style={{ marginBottom: 0 }}
+            rules={[{ required: true, whitespace: true, message: "Nhập tên phụ thu." }]}
+          >
             <Input
               autoFocus
-              value={surchargeName}
               maxLength={120}
               placeholder="VD: Thêm sốt, thêm phô mai..."
-              onChange={(event) => setSurchargeName(event.target.value)}
-              onPressEnter={() => void addSurcharge()}
+              onPressEnter={(event) => {
+                event.preventDefault();
+                surchargeForm.submit();
+              }}
             />
-          </label>
-          <label>
-            <span>Số tiền</span>
-            <InputNumber<number>
-              min={1}
-              precision={0}
-              value={surchargeAmount}
-              onChange={(value) => setSurchargeAmount(Number(value ?? 0))}
-              formatter={(value) =>
-                value === undefined || value === null
-                  ? ""
-                  : money(Number(value))
-              }
-              parser={(value) =>
-                Number((value ?? "").replace(/[^0-9]/g, ""))
-              }
-              addonAfter="đ"
-            />
-          </label>
+          </Form.Item>
+          <Form.Item label="Số tiền" name="amount" style={{ marginBottom: 0 }} rules={[positiveDongRule]}>
+            <DongInput addonAfter="đ" style={{ width: "100%" }} />
+          </Form.Item>
           <Text type="secondary">
             Phụ thu chỉ cộng vào tiền thanh toán, không tự trừ nguyên liệu trong kho.
           </Text>
-        </div>
+        </Form>
       </Modal>
     </>
   );
