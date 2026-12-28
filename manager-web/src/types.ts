@@ -83,6 +83,8 @@ export type InventoryItem = {
   note: string | null;
   is_active: boolean;
   is_stock_tracked: boolean;
+  min_stock_quantity: number | null;
+  target_stock_quantity: number | null;
   conversions: ItemUnitConversion[];
 };
 
@@ -94,6 +96,8 @@ export type InventoryItemInput = {
   note: string | null;
   is_active: boolean;
   is_stock_tracked?: boolean;
+  min_stock_quantity?: number | null;
+  target_stock_quantity?: number | null;
   conversions: ItemUnitConversionInput[];
 };
 
@@ -989,6 +993,7 @@ export type DashboardSummary = {
   cash: { income: number; expense: number };
   funds: { count: number; balance: number };
   accounts: Pick<FundAccount, "id" | "name" | "type" | "bank_name" | "current_balance" | "is_active">[];
+  reorder_count: number;
   stock: { positive: number; zero: number; negative: number; estimated_value: number };
   alerts: { id: number; name: string; quantity: number; unit: string; unit_price: number | null }[];
   recent_receipts: Pick<PurchaseReceipt, "id" | "receipt_code" | "receipt_time" | "supplier_name" | "total_amount">[];

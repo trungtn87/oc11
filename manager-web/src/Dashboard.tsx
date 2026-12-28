@@ -329,6 +329,10 @@ function DashboardMetrics({ data, period, onNavigate }: {
                   <Text type={stockEmptyCount > 0 ? "danger" : "secondary"}>
                     {stock.zero} mặt hàng hết · {stock.negative} mặt hàng âm kho
                   </Text>
+                  <Button size="small" type={data.reorder_count ? "primary" : "default"}
+                    onClick={() => onNavigate("reorder")}>
+                    {data.reorder_count ?? 0} mặt hàng sắp hết
+                  </Button>
                   <Button size="small" onClick={() => onNavigate("stock")}>
                     Xem tồn kho
                   </Button>

@@ -14,6 +14,7 @@ export const pageTitles = {
   "purchase-orders": "Phiếu nhập",
   "suppliers": "Nhà cung cấp",
   stock: "Tồn kho thực tế",
+  reorder: "Cần đặt hàng",
   "stock-sales": "Kho tiêu thụ",
   "fund-accounts": "Quỹ tiền mặt & tài khoản ngân hàng",
   "money-ledgers": "Sổ tiền mặt - Sổ tiền gửi",

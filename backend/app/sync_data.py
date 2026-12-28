@@ -25,7 +25,11 @@ def snapshot(request: Request):
         db.execute("BEGIN")
         now = vietnam_now()
         data = {
-            "items": read_items(db),
+            # Reorder settings are Manager-only. Keep the Android catalog and ETag stable.
+            "items": [
+                item.model_dump(exclude={"min_stock_quantity", "target_stock_quantity"})
+                for item in read_items(db)
+            ],
             "item_groups": read_item_groups(db),
             "inventory": read_inventory_stock(db, None, None, now, "ALL"),
             "purchase_defaults": read_item_purchase_defaults(db, now),

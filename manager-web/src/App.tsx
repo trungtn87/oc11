@@ -34,6 +34,7 @@ import PaymentSettings from "./PaymentSettings";
 import RecipeSettings from "./RecipeSettings";
 import "./Manager.css";
 
+const ReorderPage = lazy(() => import("./ReorderPage"));
 const AuditLogPage = lazy(() => import("./AuditLogPage"));
 const ReportsPage = lazy(() => import("./reports/ReportsPage"));
 const TaxLedgerPage = lazy(() => import("./reports/TaxLedgerPage"));
@@ -121,6 +122,7 @@ const menuItems: NonNullable<MenuProps["items"]> = [
     label: "Kho",
     children: [
       pageItem("stock", <InboxOutlined />),
+      pageItem("reorder", <ShoppingCartOutlined />),
       pageItem("stock-sales", <AuditOutlined />)
     ]
   },
@@ -298,6 +300,8 @@ function App() {
     if (page === "stock") {
       return <InventoryStockPage />;
     }
+
+    if (page === "reorder") return <ReorderPage onItems={() => setPage("item-list")} />;
 
     if (page === "stock-sales") {
       return <ConsumptionPage />;

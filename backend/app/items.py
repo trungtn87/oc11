@@ -9,7 +9,7 @@ from .backup import request_backup
 from .cost_recipes import refresh_cost_alerts_for_items
 from .database import connect
 from .menu import refresh_menu_cost_alerts_for_items
-from .numeric_inputs import PositiveQuantity
+from .numeric_inputs import NonNegativeQuantity, PositiveQuantity
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -34,6 +34,8 @@ class ItemInput(BaseModel):
     is_active: bool = True
     # None keeps the previous setting on legacy PUT clients.
     is_stock_tracked: bool | None = None
+    min_stock_quantity: NonNegativeQuantity | None = None
+    target_stock_quantity: NonNegativeQuantity | None = None
     conversions: list[ItemUnitConversionInput] = Field(default_factory=list)
 
 
@@ -49,11 +51,26 @@ class ItemOutput(BaseModel):
     note: str | None
     is_active: bool
     is_stock_tracked: bool
+    min_stock_quantity: float | None
+    target_stock_quantity: float | None
     conversions: list[ItemUnitConversionOutput]
 
 
 class StockTrackingInput(BaseModel):
     is_stock_tracked: bool
+
+
+def stock_levels(payload: ItemInput, existing: sqlite3.Row | None = None) -> tuple[float | None, float | None]:
+    # An explicit null clears a level. Older clients omit both fields on update.
+    def level(key: str) -> float | None:
+        if existing is not None and key not in payload.model_fields_set:
+            return existing[key]
+        return getattr(payload, key)
+
+    minimum, target = level("min_stock_quantity"), level("target_stock_quantity")
+    if minimum is not None and target is not None and target < minimum:
+        raise HTTPException(422, "Tồn mục tiêu phải lớn hơn hoặc bằng tồn tối thiểu.")
+    return minimum, target
 
 
 def clean_name(value: str) -> str:
@@ -229,6 +246,16 @@ def replace_conversions(
         raise HTTPException(409, "Đơn vị quy đổi đang được dùng trong công thức hoặc món.")
 
     conversions = normalize_conversions(payload)
+    # Recreating unchanged conversion IDs would invalidate the Android catalog
+    # even for a Manager-only threshold edit.
+    current = connection.execute("""
+        SELECT unit_id, quantity_in_smallest_unit, is_active
+        FROM item_unit_conversions WHERE item_id = ?
+    """, (item_id,))
+    if {tuple(row) for row in current} == {
+        (c.unit_id, c.quantity_in_smallest_unit, c.is_active) for c in conversions
+    }:
+        return
     connection.execute(
         "DELETE FROM item_unit_conversions WHERE item_id = ?",
         (item_id,),
@@ -268,7 +295,9 @@ def select_item(connection: sqlite3.Connection, item_id: int) -> sqlite3.Row | N
             su.name AS smallest_unit_name,
             i.note,
             i.is_active,
-            i.is_stock_tracked
+            i.is_stock_tracked,
+            i.min_stock_quantity,
+            i.target_stock_quantity
         FROM items AS i
         JOIN item_groups AS g ON g.id = i.item_group_id
         JOIN units AS du ON du.id = i.default_unit_id
@@ -329,6 +358,8 @@ def row_to_output(
         note=row["note"],
         is_active=bool(row["is_active"]),
         is_stock_tracked=bool(row["is_stock_tracked"]),
+        min_stock_quantity=row["min_stock_quantity"],
+        target_stock_quantity=row["target_stock_quantity"],
         conversions=conversions,
     )
 
@@ -354,7 +385,9 @@ def read_items(connection):
             su.name AS smallest_unit_name,
             i.note,
             i.is_active,
-            i.is_stock_tracked
+            i.is_stock_tracked,
+            i.min_stock_quantity,
+            i.target_stock_quantity
         FROM items AS i
         JOIN item_groups AS g ON g.id = i.item_group_id
         JOIN units AS du ON du.id = i.default_unit_id
@@ -403,9 +436,11 @@ def create_item(payload: ItemInput) -> ItemOutput:
                 smallest_unit_id,
                 note,
                 is_active,
-                is_stock_tracked
+                is_stock_tracked,
+                min_stock_quantity,
+                target_stock_quantity
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 cleaned_name,
@@ -415,6 +450,7 @@ def create_item(payload: ItemInput) -> ItemOutput:
                 clean_optional(payload.note),
                 int(payload.is_active),
                 int(payload.is_stock_tracked if payload.is_stock_tracked is not None else True),
+                *stock_levels(payload),
             ),
         )
 
@@ -448,7 +484,8 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         existing = connection.execute(
-            "SELECT id, smallest_unit_id, is_stock_tracked FROM items WHERE id = ?",
+            "SELECT id, smallest_unit_id, is_stock_tracked, min_stock_quantity, target_stock_quantity "
+            "FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
 
@@ -490,7 +527,9 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
                 smallest_unit_id = ?,
                 note = ?,
                 is_active = ?,
-                is_stock_tracked = ?
+                is_stock_tracked = ?,
+                min_stock_quantity = ?,
+                target_stock_quantity = ?
             WHERE id = ?
             """,
             (
@@ -502,6 +541,7 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
                 int(payload.is_active),
                 int(existing["is_stock_tracked"]) if payload.is_stock_tracked is None
                 else int(payload.is_stock_tracked),
+                *stock_levels(payload, existing),
                 item_id,
             ),
         )
