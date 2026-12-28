@@ -9,7 +9,7 @@ from .daily_close import router as close_router
 from .database import connect
 from .inventory import normalize_stock_search
 from .order_revisions import kitchen_reductions, order_history
-from .report_queries import FLOWS, LINES, VIEWS, bounds, category_choices, operating_sql, period, rows
+from .report_queries import FLOWS, LINES, VIEWS, bounds, category_choices, operating_sql, period, rows, selected
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 router.include_router(close_router)
@@ -18,20 +18,6 @@ router.include_router(close_router)
 def validate(start, end):
     if start > end or (end - start).days >= 366 or start.year < 1900:
         raise HTTPException(422, "Chọn khoảng thời gian hợp lệ, tối đa 366 ngày.")
-
-
-def selected(value):
-    if value is None:
-        return None
-    if value == "":
-        return []
-    try:
-        keys = sorted({int(k) for k in value.split(",")})
-        if len(keys) > 500 or min(keys) < 1:
-            raise ValueError
-        return keys
-    except ValueError:
-        raise HTTPException(422, "Danh sách loại chi không hợp lệ.")
 
 
 @router.get("/orders/{order_id}/revisions")

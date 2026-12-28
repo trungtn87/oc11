@@ -8,6 +8,8 @@ import Closing from "./Closing";
 import OrderRevisions from "./OrderRevisions";
 import Details, { Pair } from "./Details";
 import {
+  categoryKey,
+  storedCategories,
   dateText,
   fmt,
   Kind,
@@ -25,13 +27,6 @@ import {
 import Results from "./Results";
 import "./reports.css";
 
-const categoryKey = "oc11.reports.operating";
-function storedCategories(): number[] | undefined {
-  try {
-    const value = JSON.parse(localStorage.getItem(categoryKey) || "null");
-    if (Array.isArray(value) && value.every(Number.isInteger)) return value;
-  } catch {}
-}
 function initialPeriod(today: string) {
   const fallback = { start: shift(today, -6), end: today };
   try {
@@ -290,8 +285,10 @@ function Report({
     </>
   );
 }
-export default function ReportsPage({ page, today }: { page: `report-${Kind | "closing" | "kitchen"}`; today: string }) {
-  const [range, setRange] = useState(() => initialPeriod(today));
+export default function ReportsPage({ page, today, initialRange }: {
+  page: `report-${Kind | "closing" | "kitchen"}`; today: string; initialRange?: Range;
+}) {
+  const [range, setRange] = useState(() => initialRange ?? initialPeriod(today));
   const [day, setDay] = useState(today);
   const [revision, setRev] = useState(0);
   const reload = () => setRev((r) => r + 1);

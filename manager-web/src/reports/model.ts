@@ -184,3 +184,11 @@ export function exportCSV(title: string, head: string[], rows: (string | number 
 }
 
 export const requestPage = (args: Query) => request<Page>(query("rows", args));
+
+export const categoryKey = "oc11.reports.operating";
+export function storedCategories(): number[] | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(categoryKey) || "null");
+    if (Array.isArray(value) && value.every(Number.isInteger)) return value;
+  } catch {}
+}

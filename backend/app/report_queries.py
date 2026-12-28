@@ -2,8 +2,53 @@
 
 from datetime import date, timedelta
 
-from .dashboard import LEGACY_PURCHASE_PAYMENT_ID, PURCHASE_CTE
+from fastapi import HTTPException
+
 from .inventory import STOCK_SNAPSHOT
+
+# Resolve a receipt r to at most one legacy payment. Use the same rule when
+# classifying expenses so a reused code cannot hide other operating vouchers.
+LEGACY_PURCHASE_PAYMENT_ID = """
+    SELECT t.id FROM fund_transactions t
+    WHERE t.reference_code = NULLIF(r.payment_reference_code, '')
+      AND t.source_type IS NULL
+      AND t.direction = 'OUT' AND t.is_void = 0 AND t.transaction_type = 'NORMAL'
+      AND r.batch_payment_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM fund_transactions linked
+          WHERE linked.source_type = 'PURCHASE_RECEIPT'
+            AND linked.source_id = CAST(r.id AS TEXT) AND linked.direction = 'OUT'
+            AND linked.is_void = 0
+            AND COALESCE(linked.source_component, 'GOODS') = 'GOODS')
+    ORDER BY t.id DESC LIMIT 1
+"""
+
+# A settled header already includes shipping. Older headers (including later
+# debt payments) may have only the outgoing money entries or a reference code.
+RECEIPTS = f"""
+WITH receipts AS MATERIALIZED (
+    SELECT r.*,
+        CASE WHEN payment_status = 'PAID' AND actual_paid_amount IS NOT NULL
+             THEN actual_paid_amount
+             ELSE COALESCE((
+                 SELECT SUM(amount) FROM (
+                     SELECT t.id, t.amount FROM fund_transactions t
+                     WHERE t.source_type = 'PURCHASE_RECEIPT'
+                       AND t.source_id = CAST(r.id AS TEXT) AND t.direction = 'OUT' AND t.is_void = 0
+                     UNION
+                     SELECT id, amount FROM fund_transactions
+                     WHERE id = ({LEGACY_PURCHASE_PAYMENT_ID})
+                 )
+             ), CASE WHEN payment_status = 'PAID' THEN total_amount ELSE 0 END)
+        END AS paid
+    FROM purchase_receipts r
+    WHERE is_void = 0
+"""
+PURCHASE_CTE = RECEIPTS + " AND business_day BETWEEN ? AND ?)"
+OUTSTANDING_PURCHASES = RECEIPTS + """ AND payment_status='DEBT')
+    SELECT COUNT(*) AS purchase_count, COALESCE(SUM(total_amount - paid),0) AS supplier_debt
+    FROM receipts
+"""
 
 # One order can have multiple receiving accounts. Do not attribute its full
 # value to the last account or multiply revenue by joining every receipt.
@@ -44,6 +89,16 @@ SELECT s.id sale_id,s.order_code code,s.business_day day,
 FROM sales_orders s JOIN sales_order_items l ON l.sales_order_id=s.id
 LEFT JOIN menu_items m ON m.id=l.menu_item_id LEFT JOIN menu_groups g ON g.id=m.menu_group_id
 WHERE s.status='PAID' AND s.business_day BETWEEN :start AND :end
+"""
+
+DAILY_COST = f"""
+SELECT day,COALESCE(ROUND(SUM(cost)),0) cost, COUNT(*)-COUNT(cost) missing,
+       SUM(revenue) dish_revenue FROM ({LINES}) GROUP BY day
+"""
+ORDERS_WITHOUT_LINES = """
+SELECT business_day day,COUNT(*) no_lines FROM sales_orders s
+WHERE status='PAID' AND business_day BETWEEN :start AND :end
+AND NOT EXISTS (SELECT 1 FROM sales_order_items i WHERE i.sales_order_id=s.id) GROUP BY day
 """
 
 DISHES = f"""
@@ -199,15 +254,31 @@ def category_choices(db):
     )
 
 
+def selected(value):
+    if value is None:
+        return None
+    if value == "":
+        return []
+    try:
+        keys = sorted({int(k) for k in value.split(",")})
+        if len(keys) > 500 or min(keys) < 1:
+            raise ValueError
+        return keys
+    except ValueError:
+        raise HTTPException(422, "Danh sách loại chi không hợp lệ.")
+
+
 def operating_sql(args, categories):
     if categories is None:
         return "eligible=1 AND category_id>0"
+    if not categories:
+        return "0"  # An empty selection excludes every eligible expense.
     names = []
     for i, key in enumerate(categories):
         name = f"cat{i}"
         args[name] = key
         names.append(":" + name)
-    return "eligible=1 AND category_id IN (" + ",".join(names or ["NULL"]) + ")"
+    return "eligible=1 AND category_id IN (" + ",".join(names) + ")"
 
 
 def period(db, report, start, end, categories=None):
@@ -251,13 +322,8 @@ def period(db, report, start, end, categories=None):
             args,
         )
     if report == "profit":
-        add(f"""SELECT day,COALESCE(ROUND(SUM(cost)),0) cost, COUNT(*)-COUNT(cost) missing,
-            SUM(revenue) dish_revenue FROM ({LINES}) GROUP BY day""")
-        add(
-            """SELECT business_day day,COUNT(*) no_lines FROM sales_orders s
-            WHERE status='PAID' AND business_day BETWEEN :start AND :end
-            AND NOT EXISTS (SELECT 1 FROM sales_order_items i WHERE i.sales_order_id=s.id) GROUP BY day"""
-        )
+        add(DAILY_COST)
+        add(ORDERS_WITHOUT_LINES)
     if report == "stock":
         add(f"""WITH tracked AS ({STOCK})
             SELECT date(m.movement_time) day,

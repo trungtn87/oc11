@@ -1,16 +1,15 @@
 import type { PageKey } from "./navigation";
-import { lazy, Suspense, useState } from "react";
-import { Button, Card, Col, Input, Progress, Row, Select, Space, Statistic, Tag, Typography } from "antd";
+import { useState } from "react";
+import { Button, Input, Select, Space, Statistic, Typography } from "antd";
+import { ArrowDownOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, ShopOutlined, ShoppingCartOutlined, WalletOutlined } from "@ant-design/icons";
+import DashboardInsights from "./DashboardInsights";
+import { money, type Range } from "./reports/model";
+import "./Dashboard.css";
 import dayjs from "dayjs";
 import { useDashboard, useToday } from "./dashboardData";
 import type { DashboardSummary } from "./types";
 
 const { Title, Text } = Typography;
-const DashboardInsights = lazy(() => import("./DashboardInsights"));
-
-function formatMoney(value: number) {
-  return new Intl.NumberFormat("vi-VN").format(value) + " đ";
-}
 
 type DashboardPeriod =
   | "TODAY"
@@ -76,33 +75,34 @@ function formatDateTime(value: string) {
   }).format(date);
 }
 
-export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) => void }) {
+export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey, range?: Range) => void }) {
   const [period, setPeriod] = useState<DashboardPeriod>("TODAY");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
-  const [showInsights, setShowInsights] = useState(false);
+
 
   const today = useToday();
   const range = dashboardPeriodRange(period, today, customFrom, customTo);
   const { data, loading, status, valid, refresh } = useDashboard(range.from, range.to, true);
-  const quickActions: { label: string; target: PageKey; disabled: boolean }[] = [
-    { label: "Bán hàng (POS)", target: "sales-pos", disabled: false },
-    { label: "Nhập hàng", target: "purchase-orders", disabled: false },
-    { label: "Sổ tiền", target: "money-ledgers", disabled: false },
-    { label: "Thêm hàng hóa", target: "item-list", disabled: false },
-    { label: "Tồn kho", target: "stock", disabled: false }
-  ];
+  const quickActions = [
+    { label: "Bán hàng (POS)", target: "sales-pos", icon: <ShopOutlined /> },
+    { label: "Nhập hàng", target: "purchase-orders", icon: <ShoppingCartOutlined /> },
+    { label: "Sổ tiền", target: "money-ledgers", icon: <WalletOutlined /> },
+    { label: "Thêm hàng hóa", target: "item-list", icon: <PlusOutlined /> },
+    { label: "Tồn kho", target: "stock", icon: <InboxOutlined /> }
+  ] as const;
 
   return (
-    <>
+    <div className="manager-overview">
       <div className="dashboard-heading">
         <div>
           <Title level={2}>Tổng quan</Title>
           <Text type="secondary" role="status">{status}</Text>
         </div>
         <Space wrap>
-          <Button onClick={refresh} disabled={!valid || loading}>Làm mới</Button>
+          <Button icon={<ReloadOutlined />} onClick={refresh} disabled={!valid || loading}>Làm mới</Button>
           <Select
+            aria-label="Kỳ báo cáo"
             value={period}
             onChange={(value) => setPeriod(value as DashboardPeriod)}
             style={{ minWidth: 130 }}
@@ -137,330 +137,68 @@ export default function Dashboard({ onNavigate }: { onNavigate: (key: PageKey) =
         </Space>
       </div>
 
-      <Card className="dashboard-card dashboard-quick-card" title="Thao tác nhanh">
-        <div className="quick-actions">
-          {quickActions.map((action, index) => (
-            <Button
-              key={action.label}
-              type={index === 0 ? "primary" : "default"}
-              disabled={action.disabled}
-              onClick={() => onNavigate(action.target)}
-              className="quick-action-btn"
-            >
-              {action.label}
-            </Button>
-          ))}
-        </div>
-      </Card>
+      <nav className="overview-actions" aria-label="Thao tác nhanh">
+        {quickActions.map((action, index) => (
+          <Button key={action.target} type={index ? "default" : "primary"} icon={action.icon}
+            onClick={() => onNavigate(action.target)}>{action.label}</Button>
+        ))}
+      </nav>
 
       {data && <>
-        <DashboardMetrics data={data} period={period} onNavigate={onNavigate} />
-        <Card className="dashboard-card" title="Phân tích chi tiết Tổng quan"
-          extra={<Button size="small" aria-expanded={showInsights} aria-controls="dashboard-insights"
-            onClick={() => setShowInsights((open) => !open)}>
-            {showInsights ? "Thu gọn" : "Xem phân tích"}
-          </Button>}>
-          <div id="dashboard-insights" hidden={!showInsights}>
-            {showInsights && <Suspense fallback={<Text role="status">Đang mở phân tích…</Text>}>
-              <DashboardInsights key={data.as_of} summary={data} onNavigate={onNavigate} />
-            </Suspense>}
-          </div>
-        </Card>
+        <Metrics data={data} period={period} />
+        <DashboardInsights key={data.as_of + data.from_date + data.to_date} summary={data}
+          onNavigate={onNavigate} today={today} refresh={refresh} />
+        <Recent data={data} onNavigate={onNavigate} />
       </>}
-    </>
+    </div>
   );
 }
 
-function DashboardMetrics({ data, period, onNavigate }: {
-  data: DashboardSummary; period: DashboardPeriod; onNavigate: (key: PageKey) => void;
-}) {
-  const { sales, purchases, funds, accounts, stock, cash } = data;
-  const stockAvailableCount = stock.positive;
-  const stockEmptyCount = stock.zero + stock.negative;
-  const stockCount = stockAvailableCount + stockEmptyCount;
-  const stockPercent = stockCount ? Math.round(stockAvailableCount / stockCount * 100) : 0;
-  const recentActivities = [
-    ...data.recent_receipts.map(r => ({ id: `purchase-${r.id}`, time: r.receipt_time,
-      title: `Nhập hàng ${r.receipt_code}`, description: r.supplier_name, amount: r.total_amount, direction: "PURCHASE" })),
-    ...data.recent_transactions.map(t => ({ ...t, id: `fund-${t.id}`,
+function Metrics({ data, period }: { data: DashboardSummary; period: DashboardPeriod }) {
+  const { sales, purchases, funds, cash } = data;
+  const label = dashboardPeriodLabel(period);
+  const cards = [
+    { name: "Doanh thu " + label, value: sales.revenue, icon: <ShopOutlined />, tone: "green",
+      note: `${sales.count} đơn đã chốt · ${sales.debt_count} đơn còn nợ` },
+    { name: "Nhập hàng " + label, value: purchases.total, icon: <ShoppingCartOutlined />, tone: "blue",
+      note: `${purchases.count} phiếu · ${purchases.debt_count ?? 0} phiếu còn nợ` },
+    { name: "Chi " + label, value: cash.expense, icon: <ArrowDownOutlined />, tone: "red",
+      note: "Không gồm chuyển quỹ và cân đối" },
+    { name: "Tổng số dư quỹ", value: funds.balance, icon: <WalletOutlined />, tone: "orange",
+      note: `Hiện tại · ${funds.count} quỹ và tài khoản` }
+  ];
+  return <section className="overview-kpis" aria-label="Chỉ số tổng quan">
+    {cards.map(card => <div key={card.tone} className={"overview-kpi metric-" + card.tone}>
+      <Statistic title={<>{card.icon} {card.name}</>} value={card.value} suffix="đ"
+        formatter={value => Number(value).toLocaleString("vi-VN")} />
+      <small>{card.note}</small>
+    </div>)}
+  </section>;
+}
+
+function Recent({ data, onNavigate }: { data: DashboardSummary; onNavigate: (key: PageKey) => void }) {
+  const receipts = data.recent_receipts.map(r => ({
+    id: "p" + r.id, title: r.receipt_code, description: r.supplier_name,
+    time: r.receipt_time, amount: r.total_amount, direction: "PURCHASE"
+  }));
+  const activities = [
+    ...receipts.map(row => ({ ...row, title: "Nhập hàng " + row.title })),
+    ...data.recent_transactions.map(t => ({ ...t, id: "f" + t.id,
       title: `${t.direction === "IN" ? "Phiếu thu" : "Phiếu chi"} ${t.reference_code ?? ""}`.trim() }))
   ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time)).slice(0, 6);
-  const metricCards = [
-    {
-      label: `Doanh thu ${dashboardPeriodLabel(period)}`,
-      value: sales.revenue,
-      suffix: "đ",
-      tone: "green",
-      note: `${sales.count} đơn đã chốt · ${sales.debt_count} đơn còn nợ`
-    },
-    {
-      label: `Nhập hàng ${dashboardPeriodLabel(period)}`,
-      value: purchases.total,
-      suffix: "đ",
-      tone: "blue",
-      note: `${purchases.count} phiếu nhập`
-    },
-    {
-      label: `Chi ${dashboardPeriodLabel(period)}`,
-      value: cash.expense,
-      suffix: "đ",
-      tone: "red",
-      note: "Không tính chuyển quỹ / cân đối"
-    },
-    {
-      label: "Tổng số dư quỹ",
-      value: funds.balance,
-      suffix: "đ",
-      tone: "orange",
-      note: `Số dư hiện tại · ${funds.count} quỹ / tài khoản`
-    }
-  ];
 
-  return (
-    <>
-      <Row gutter={[14, 14]} className="metrics-row">
-        {metricCards.map((metric) => (
-          <Col xs={24} sm={12} xl={6} key={metric.label}>
-            <Card
-              className={`metric-card metric-${metric.tone}`}
-              bordered={false}
-            >
-              <Statistic
-                title={metric.label}
-                value={metric.value}
-                precision={0}
-                suffix={metric.suffix}
-                formatter={(value) =>
-                  metric.suffix === "đ"
-                    ? new Intl.NumberFormat("vi-VN").format(Number(value))
-                    : String(value)
-                }
-              />
-              <Text type="secondary" className="metric-note">
-                {metric.note}
-              </Text>
-            </Card>
-          </Col>
-        ))}
-      </Row>
-
-      <Card
-        className="dashboard-card dashboard-account-balances"
-        title="Số dư quỹ và tài khoản"
-        extra={<Button size="small" onClick={() => onNavigate("fund-accounts")}>Quản lý quỹ và tài khoản</Button>}
-      >
-        {accounts.length === 0 ? (
-          <div className="compact-empty">
-            <Text strong>Chưa có quỹ tiền mặt hoặc tài khoản ngân hàng.</Text>
-          </div>
-        ) : (
-          <>
-            <Text type="secondary" className="dashboard-account-caption">Số dư hiện tại</Text>
-            <Row gutter={[10, 10]}>
-              {accounts.map((account) => (
-                <Col xs={24} sm={12} xl={6} key={account.id}>
-                  <div className="dashboard-account-balance">
-                    <Text strong>{account.name}</Text>
-                    <Text type="secondary">
-                      {account.type === "BANK" ? account.bank_name || "Ngân hàng" : "Tiền mặt"}
-                      {!account.is_active && " · Ngừng sử dụng"}
-                    </Text>
-                    <Text strong type={account.current_balance < 0 ? "danger" : undefined}>
-                      {formatMoney(account.current_balance)}
-                    </Text>
-                  </div>
-                </Col>
-              ))}
-            </Row>
-          </>
-        )}
-      </Card>
-
-      <Row gutter={[14, 14]} className="dashboard-grid">
-        <Col xs={24} xl={16}>
-          <Card
-            className="dashboard-card"
-            title={`Doanh thu ${dashboardPeriodLabel(period)}`}
-          >
-            <Row gutter={[16, 16]}>
-              <Col xs={24} md={8}>
-                <Statistic
-                  title="Tổng tiền đơn"
-                  value={sales.revenue}
-                  suffix="đ"
-                  formatter={(value) =>
-                    new Intl.NumberFormat("vi-VN").format(Number(value))
-                  }
-                />
-              </Col>
-              <Col xs={24} md={8}>
-                <Statistic
-                  title="Số đơn"
-                  value={sales.count}
-                />
-              </Col>
-              <Col xs={24} md={8}>
-                <Statistic
-                  title="Đã thu của đơn trong kỳ"
-                  value={sales.collected}
-                  suffix="đ"
-                  formatter={(value) =>
-                    new Intl.NumberFormat("vi-VN").format(Number(value))
-                  }
-                />
-              </Col>
-            </Row>
-          </Card>
-        </Col>
-
-        <Col xs={24} xl={8}>
-          <Card className="dashboard-card" title="Tình trạng tồn kho hiện tại">
-            {stockCount > 0 ? (
-              <div className="dashboard-stock-summary">
-                <Progress
-                  type="circle"
-                  percent={stockPercent}
-                  size={88}
-                  format={() => `${stockAvailableCount}/${stockCount}`}
-                  strokeWidth={12}
-                />
-                <div className="dashboard-stock-copy">
-                  <Text strong>{stockAvailableCount} mặt hàng đang có tồn</Text>
-                  <Text type={stockEmptyCount > 0 ? "danger" : "secondary"}>
-                    {stock.zero} mặt hàng hết · {stock.negative} mặt hàng âm kho
-                  </Text>
-                  <Button size="small" type={data.reorder_count ? "primary" : "default"}
-                    onClick={() => onNavigate("reorder")}>
-                    {data.reorder_count ?? 0} mặt hàng sắp hết
-                  </Button>
-                  <Button size="small" onClick={() => onNavigate("stock")}>
-                    Xem tồn kho
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="compact-empty">
-                <Text strong>Chưa có dữ liệu tồn kho</Text>
-                <Text type="secondary">
-                  Dữ liệu sẽ xuất hiện sau khi có hàng hóa và nhập kho.
-                </Text>
-              </div>
-            )}
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={8}>
-          <Card
-            className="dashboard-card"
-            title={`Dòng tiền ${dashboardPeriodLabel(period)}`}
-          >
-            <div className="dashboard-money-summary">
-              <div>
-                <Text type="secondary">Thu</Text>
-                <Text strong className="dashboard-money-in">
-                  {formatMoney(cash.income)}
-                </Text>
-              </div>
-              <div>
-                <Text type="secondary">Chi</Text>
-                <Text strong type="danger">
-                  {formatMoney(cash.expense)}
-                </Text>
-              </div>
-              <div>
-                <Text type="secondary">Chênh lệch</Text>
-                <Text strong>
-                  {formatMoney(cash.income - cash.expense)}
-                </Text>
-              </div>
-            </div>
-            <Text type="secondary" className="dashboard-section-note">
-              Chỉ tính phiếu thu/chi thông thường, không tính chuyển quỹ và cân đối.
-            </Text>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={8}>
-          <Card
-            className="dashboard-card"
-            title={`Nhập hàng ${dashboardPeriodLabel(period)}`}
-            extra={<Tag>{purchases.count} phiếu</Tag>}
-          >
-            {purchases.count > 0 ? (
-              <div className="dashboard-mini-list">
-                {data.recent_receipts.slice(0, 4)
-                  .map((receipt) => (
-                    <div className="dashboard-mini-row" key={receipt.id}>
-                      <div>
-                        <Text strong>{receipt.receipt_code}</Text>
-                        <div>
-                          <Text type="secondary">
-                            {receipt.supplier_name} • {formatDateTime(receipt.receipt_time)}
-                          </Text>
-                        </div>
-                      </div>
-                      <Text strong>{formatMoney(receipt.total_amount)}</Text>
-                    </div>
-                  ))}
-              </div>
-            ) : (
-              <div className="compact-empty">
-                <Text strong>Chưa có phiếu nhập</Text>
-              </div>
-            )}
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={8}>
-          <Card
-            className="dashboard-card"
-            title={`Hoạt động ${dashboardPeriodLabel(period)}`}
-          >
-            {recentActivities.length > 0 ? (
-              <div className="dashboard-activity-list">
-                {recentActivities.map((activity) => (
-                  <div className="dashboard-activity-row" key={activity.id}>
-                    <div
-                      className={`activity-dot activity-dot-${activity.direction.toLowerCase()}`}
-                    />
-                    <div className="dashboard-activity-copy">
-                      <Text strong>{activity.title}</Text>
-                      <div>
-                        <Text type="secondary">
-                          {activity.description} • {formatDateTime(activity.time)}
-                        </Text>
-                      </div>
-                    </div>
-                    <Text strong>{formatMoney(activity.amount)}</Text>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="compact-empty">
-                <Text strong>Chưa có hoạt động</Text>
-                <Text type="secondary">
-                  Phiếu nhập và thu/chi mới sẽ hiển thị tại đây.
-                </Text>
-              </div>
-            )}
-          </Card>
-        </Col>
-      </Row>
-
-      <Row gutter={[14, 14]} className="dashboard-bottom">
-        <Col xs={24}>
-          <Card className="dashboard-card" title="Báo cáo nhanh">
-            <div className="report-links">
-              <Button disabled>Xem doanh thu</Button>
-              <Button onClick={() => onNavigate("stock")}>Xem tồn kho</Button>
-              <Button onClick={() => onNavigate("purchase-orders")}>
-                Xem nhập hàng
-              </Button>
-              <Button onClick={() => onNavigate("money-ledgers")}>Xem thu chi</Button>
-            </div>
-          </Card>
-        </Col>
-      </Row>
-    </>
-  );
+  return <div className="overview-pair">
+    {[
+      { label: "Phiếu nhập gần đây", rows: receipts.slice(0, 4), link: "Phiếu nhập", page: "purchase-orders" },
+      { label: "Hoạt động gần đây", rows: activities, link: "Mở sổ tiền", page: "money-ledgers" },
+    ].map(({ label, rows, link, page }) =>
+      <section key={label} className="overview-panel">
+        <header><h3>{label}</h3><Button type="link" onClick={() => onNavigate(page as PageKey)}>{link}</Button></header>
+        {!rows.length && <p>Chưa có {label === "Phiếu nhập gần đây" ? "phiếu nhập" : "hoạt động"} trong kỳ.</p>}
+        {rows.map(row => <div key={row.id} className="overview-line">
+          <span>{row.title}<small>{row.description} · {formatDateTime(row.time)}</small></span>
+          <strong className={row.direction === "OUT" ? "out" : row.direction === "IN" ? "in" : ""}>{money(row.amount)}</strong>
+        </div>)}
+      </section>)}
+  </div>;
 }

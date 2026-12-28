@@ -221,10 +221,119 @@ def test_insights_cover_all_pages_keep_current_debt_and_distinguish_payment_day(
     assert (detail["cash"], detail["bank"]) == (100, 60)
     assert detail["cost"] == 10020
     assert detail["top_items"] == detail["performance"] == [
-        dict(key="Fish", name="Fish", amount=50115, quantity=501, cost=10020)
+        dict(key="1", name="Fish", unit="kg", amount=50115, quantity=501, cost=10020)
     ]
     assert detail["trend"] == [dict(date=DAY, amount=50100, peak=50100)]
     with connect() as db:
         db.execute("UPDATE sales_order_items SET cost_total_snapshot=NULL WHERE id=1")
     detail = insights()
     assert detail["cost"] is None and detail["performance"][0]["cost"] is None
+
+
+def insight(client, day=DAY, **params):
+    response = client.get("/api/dashboard/insights", params={"from_date": day, "to_date": day, **params})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_manager_reconciles_transfers_collections_supplier_debt_and_profit(client):
+    from backend.tests.test_reports import seed, report
+
+    seed(DAY)
+    with connect() as db:
+        # One purchase still marked DEBT has separately prepaid shipping.
+        db.execute("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+            direction,amount,source_type,source_id,source_component)
+            VALUES (1,?,'NORMAL','OUT',30000,'PURCHASE_RECEIPT','2','SHIPPING')""", (DAY,))
+        db.execute("""INSERT INTO fund_transactions(fund_account_id,transaction_time,transaction_type,
+            direction,amount,is_void) VALUES (1,?,'TRANSFER','OUT',9000,1)""", (DAY,))
+        db.execute("""INSERT INTO purchase_receipts(receipt_code,supplier_id,receipt_time,total_amount,payment_status,is_void)
+                      VALUES ('cancelled',1,?,300000,'DEBT',1)""", (DAY,))
+    base = summary(client)
+    detail = insight(client)
+    profit = report(client, "profit", DAY, DAY)
+    assert base["sales"] == dict(count=2, revenue=500000, collected=390000, debt=100000, debt_count=1)
+    assert (detail["revenue"], detail["cash"], detail["bank"], detail["collections"]) == (500000, 390000, 500000, 500000)
+    assert base["cash"] == dict(income=890000, expense=280000)
+    assert detail["transfer"] == 100000
+    assert detail["open_count"] == 1 and detail["customer_debt"] == 100000
+    assert detail["supplier_debt"] == base["purchases"]["debt"] == profit["due"] == 200000
+    assert detail["purchase_count"] == 1
+    assert [detail[k] for k in ("cost", "gross", "operating", "profit")] == [
+        profit["cost"], profit["gross"], profit["operating"], profit["profit"]
+    ] == [200000, 300000, 20000, 280000]
+    custom = insight(client, categories="")
+    assert custom["profit"] == report(client, "profit", DAY, DAY, categories="")["profit"] == 300000
+    assert custom["excluded"] == report(client, "profit", DAY, DAY, categories="")["excluded"] == 20000
+    assert insight(client, "2024-01-01")["supplier_debt"] == 200000
+    assert client.get(f"/api/dashboard/insights?from_date={DAY}&to_date={DAY}&categories=-1").status_code == 422
+
+
+def test_manager_never_guesses_profit_when_cost_or_classification_is_missing(client):
+    from backend.tests.test_reports import seed
+
+    seed(DAY)
+    with connect() as db:
+        db.execute("UPDATE fund_transactions SET category_id=NULL WHERE reference_code='PC03'")
+    detail = insight(client)
+    assert detail["unclassified"] == 20000 and detail["profit"] is None and detail["gross"] == 300000
+    with connect() as db:
+        db.execute("UPDATE sales_order_items SET cost_total_snapshot=NULL WHERE sales_order_id=2")
+    detail = insight(client)
+    assert detail["cost"] is detail["profit"] is detail["gross"] is None and detail["missing"] == 1
+    assert detail["performance"][0]["cost"] is None
+    with connect() as db:
+        db.execute("DELETE FROM sales_order_items WHERE sales_order_id=2")
+    detail = insight(client)
+    assert detail["no_lines"] == 1 and detail["cost"] is detail["profit"] is None
+
+
+def test_manager_valuation_and_negative_stock_share_snapshot_with_pos(client):
+    from backend.tests.test_reports import seed
+
+    seed(DAY)
+
+    def manager():
+        return client.get(f"/api/dashboard/summary?from_date={DAY}&to_date={DAY}&include_all_accounts=true").json()
+
+    with connect() as db:
+        db.execute("""INSERT INTO items(name,item_group_id,default_unit_id,smallest_unit_id)
+                      VALUES ('Sò',1,1,1), ('Hàu',1,1,1)""")
+        db.executemany("""INSERT INTO inventory_movements(item_id,movement_time,source_type,quantity_delta)
+                          VALUES (?,?,'SALE',?)""", [(2, DAY, -4), (3, DAY, 4)])
+    result = manager()
+    assert result["alerts"][0]["quantity"] == -4 and result["stock"]["negative"] == 1
+    assert result["active_stock"] == {"unpriced": 1, "value": None}
+    assert "active_stock" not in summary(client)
+    with connect() as db:
+        db.execute("UPDATE items SET is_active=0 WHERE id=3")
+    assert manager()["active_stock"] == {"unpriced": 0, "value": 300000}
+
+
+def test_insights_keep_whole_year_and_limit_both_dish_rankings(client, monkeypatch):
+    from backend.app import dashboard
+    from datetime import date, timedelta
+
+    with connect() as db:
+        db.executemany("""INSERT INTO sales_orders(order_code,order_time,status,settlement_status,total_amount)
+                          VALUES (?,?,'PAID','PAID',100)""",
+                       [(f"BH{i}", (date(2024, 1, 1) + timedelta(days=i)).isoformat()) for i in range(366)])
+        db.execute("""INSERT INTO sales_order_items(sales_order_id,item_name_snapshot,unit_name_snapshot,
+            quantity,unit_price,line_total,cost_total_snapshot)
+            SELECT id,order_code,'kg',id,100,100,0.55 FROM sales_orders""")
+    reads = []
+
+    def traced():
+        db = connect()
+        db.execute("PRAGMA query_only=ON")
+        db.set_trace_callback(reads.append)
+        return db
+
+    monkeypatch.setattr(dashboard, "connect", traced)
+    result = insight(client, "2024-01-01", to_date="2024-12-31")
+    assert len(reads) <= 10
+    assert len(result["trend"]) == 366 and result["trend"][0]["date"] == "2024-01-01"
+    assert result["cost"] == 366  # round by day, just like the profit report
+    assert len(result["top_items"]) == len(result["performance"]) == 5
+    assert result["top_items"][0]["name"] == "BH365"
+    assert result["performance"][0]["name"] == "BH0"

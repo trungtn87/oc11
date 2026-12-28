@@ -196,6 +196,7 @@ function PlaceholderPage({ title }: { title: string }) {
 function App() {
   const backup = useBackupWarning();
   const [ledgerTab, setLedgerTab] = useState("cash");
+  const [reportRange, setReportRange] = useState<{ start: string; end: string }>();
   const [page, setPage] = useState<PageKey>("dashboard");
   const [voucherPrefill, setVoucherPrefill] = useState<VoucherPrefill | null>(null);
   const [linkedPurchaseReceiptId, setLinkedPurchaseReceiptId] = useState<number | null>(null);
@@ -221,11 +222,14 @@ function App() {
         page === "report-stock" || page === "report-cash" ||
         page === "report-profit" || page === "report-kitchen" || page === "report-closing") {
       const reportDay = page === "report-stock" ? calendarDay : todayKey;
-      return <ReportsPage key={reportDay} page={page} today={reportDay} />;
+      return <ReportsPage key={reportDay} page={page} today={reportDay} initialRange={reportRange} />;
     }
 
     if (page === "dashboard") {
-      return <Dashboard onNavigate={setPage} />;
+      return <Dashboard onNavigate={(key, range) => {
+        setReportRange(range);
+        setPage(key);
+      }} />;
     }
 
     if (page === "sales-orders") {
@@ -478,6 +482,7 @@ function App() {
           items={menuItems}
           onClick={({ key }) => {
             if (!isPageKey(key) || key === page) return;
+            setReportRange(undefined);
             setLinkedPurchaseReceiptId(null);
             setLinkedSaleOrderId(null);
             setVoucherPrefill(null);

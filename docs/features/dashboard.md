@@ -8,7 +8,7 @@ Hai giao diện đọc `GET /api/dashboard/summary?from_date=YYYY-MM-DD&to_date=
 | --- | --- |
 | `sales.revenue`, `count` | Tổng `total_amount` và số đơn có `status='PAID'` theo ngày kinh doanh của đơn. Bao gồm đơn đã chốt còn nợ. Bộ lọc `/sales/orders?status=PAID` vẫn chỉ lấy đơn đã thu tiền. |
 | `sales.debt`, `debt_count` | Tiền và số đơn đã chốt trong kỳ hiện còn ở `settlement_status='DEBT'`. |
-| `sales.collected` | Tiền đã thu của các đơn trong kỳ hiện đã thanh toán. Lấy `actual_received_amount`, dùng tổng đơn cho bản ghi cũ bị null như POS trước đây. Nếu thu nợ hôm sau, chỉ tiêu của ngày bán được cập nhật. Doanh thu của đơn chỉ ghi nhận một lần. |
+| `sales.collected` | Tiền đã thu đến nay của đơn đã chốt trong kỳ, gồm phần đã trả của đơn còn nợ. Lấy `actual_received_amount`. Khi thiếu số này, chỉ dùng tổng đơn cho đơn đã thanh toán hết. Nếu thu nợ hôm sau, chỉ tiêu của ngày bán được cập nhật. Doanh thu của đơn chỉ ghi nhận một lần. |
 | `purchases.total`, `count` | Tổng và số phiếu nhập theo ngày kinh doanh của phiếu nhập, bỏ phiếu đã hủy. Phiếu thay thế còn hiệu lực được tính theo ngày của chính phiếu đó. |
 | `purchases.paid` | Đã trả cho các phiếu trong kỳ. Ưu tiên `actual_paid_amount` của phiếu PAID, đã gồm phí vận chuyển. Khi trường này trống, lấy dòng chi còn hiệu lực có nguồn phiếu, gồm vận chuyển trả riêng. Hỗ trợ mã thanh toán cũ khi thiếu liên kết tiền hàng. Phiếu PAID cũ thiếu cả số thực trả và dòng chi dùng tổng phiếu. |
 | `purchases.debt`, `debt_count` | Giá trị còn nợ của các phiếu DEBT sau khi trừ phần đã chi và số phiếu tương ứng. |
@@ -19,7 +19,7 @@ Hai giao diện đọc `GET /api/dashboard/summary?from_date=YYYY-MM-DD&to_date=
 
 Bộ lọc dùng `business_day` đã lưu trên chứng từ. Đơn bán và lần thu tiền có thể thuộc hai ngày kinh doanh khác nhau. Khi nâng cấp dữ liệu cũ, OC11 giữ cách tính ngày lịch bằng `date()` của SQLite cho những chứng từ chưa có ngày kinh doanh.
 
-Tám truy vấn đọc chạy trong một giao dịch SQLite. `as_of` trả giờ máy chủ kèm offset. Số dư và tồn luôn là số hiện tại, kể cả khi xem doanh thu kỳ trước. Response có tối đa 6 phiếu nhập, 6 giao dịch gần đây, 20 quỹ và 20 cảnh báo. Tổng vẫn bao gồm mọi bản ghi đủ điều kiện. Manager ghép tối đa 12 hoạt động để hiển thị 6 dòng, bảng phiếu gần đây hiển thị 4 dòng. POS hiển thị số dòng cảnh báo trên tổng số cảnh báo.
+Tám truy vấn đọc chạy trong một giao dịch SQLite. `as_of` trả giờ máy chủ kèm offset. Số dư và tồn luôn là số hiện tại, kể cả khi xem doanh thu kỳ trước. Response có tối đa 6 phiếu nhập, 6 giao dịch gần đây và 20 cảnh báo. POS nhận tối đa 20 quỹ. Manager dùng `include_all_accounts=true` để lấy mọi quỹ và `active_stock`. Giá trị tồn ước tính của Manager chỉ gồm hàng đang dùng, có theo dõi và còn tồn dương. Nếu có hàng thiếu giá hoặc hệ số quy đổi, API trả số hàng thiếu và giá trị null. Tổng vẫn bao gồm mọi bản ghi đủ điều kiện. Manager ghép tối đa 12 hoạt động để hiển thị 6 dòng, bảng phiếu gần đây hiển thị 4 dòng. POS hiển thị số dòng cảnh báo trên tổng số cảnh báo.
 
 ## Cấu trúc giao diện và tra cứu
 
@@ -28,7 +28,8 @@ Tám truy vấn đọc chạy trong một giao dịch SQLite. `as_of` trả gi�
 - Hai đường vào tải module riêng. Manager còn tải theo nhu cầu các trang hàng hóa, món thực đơn, cost, nhập hàng và sao lưu. Lỗi tải module có thao tác tải lại. Bản sửa đơn đang mở được giữ khi đi qua sidebar, chọn sửa đơn khác dùng form mới. Hoàn tất hoặc thoát qua nút Đơn bán hàng kết thúc phiên sửa.
 - Web quản lý tải 30 đơn mỗi lần. **Tải thêm đơn hàng** giữ bộ lọc đã áp dụng. Số đơn, tổng tiền và thực thu tính trên toàn bộ kết quả còn hiệu lực, kể cả phần chưa tải.
 - `GET /api/sales/orders` trả mảng theo `order_time DESC, id DESC`. Khi có `X-Has-More: 1`, truyền ID cuối vào `before_id` cùng bộ lọc để lấy tiếp. `limit` nhận 1–500. Khi không lọc, mỗi lần lấy tối đa 200 đơn. Truy vấn có bộ lọc và không chỉ định giới hạn vẫn lấy đủ kết quả, kể cả `status=OPEN` của POS. Thêm `include_totals=true` ở trang đầu để nhận `X-Order-Totals` gồm `count`, `total` và `received`.
-- **Xem phân tích** gọi `/api/dashboard/insights` theo kỳ và tải tồn kho hiện tại. Máy chủ tổng hợp doanh thu, giá vốn, số đơn đang mở, công nợ và thực thu. Dữ liệu gửi về gồm tối đa 14 ngày có doanh thu gần nhất và 5 món mỗi bảng xếp hạng.
+- Manager tự đọc `/api/dashboard/insights` sau khi có summary. Công nợ hiện tại tính mọi kỳ. Thực thu bán hàng gồm tiền mặt và chuyển khoản nguồn SALE theo ngày nhận, kể cả thu nợ. Chuyển nội bộ chỉ đếm chiều đi, tách riêng khỏi thu chi. **Xem phân tích** mở bảng 5 món bán nhiều nhất và 5 món có doanh thu cao nhất, không tải lại danh sách kho hay lịch sử đơn. Biểu đồ trả tối đa 366 ngày có đơn gần nhất. Tổng doanh thu tính cả kỳ.
+- Lãi hoạt động ước tính bằng doanh thu trừ giá vốn lưu khi bán, làm tròn theo ngày, trừ chi vận hành theo lựa chọn loại chi trong báo cáo. Chỉ hiện khi có đơn đã chốt, đủ dòng món và giá vốn, không còn chi chưa phân loại. Các liên kết báo cáo dùng cùng kỳ hợp lệ, tối đa 366 ngày. Xem [đối chiếu sáu khu vực và ảnh trước, sau](dashboard-38/README.md).
 - Sổ tiền lấy theo khoảng ngày (mặc định tháng), vẫn có tổng cả kỳ và số dư chạy của từng dòng. Các khoảng tra cứu rất rộng có thể trả response lớn.
 - Phiếu nhập dùng `/api/purchase-receipts/page` với `page`, `page_size` (mặc định 30, tối đa 100), cùng bộ lọc tìm kiếm, nhà cung cấp và trạng thái. Trả `items`, `page`, `total_count`. API mảng cũ và endpoint mở chứng từ theo ID vẫn hoạt động. Trang tồn kho đầy đủ dùng truy vấn tập hợp riêng.
 - HĐĐT dùng [cấu hình riêng](einvoice.md). Thay đổi schema của Dashboard chỉ thêm index. Tạo/chốt/hủy đơn, thu nợ, sửa/đảo phiếu, cập nhật kho/quỹ, định giá, in và đồng bộ sử dụng nghiệp vụ hiện hành.
@@ -43,7 +44,8 @@ cd manager-web
 npm install
 npm run build
 node scripts/verify-pos-styles.mjs
-node --test scripts/test-item-conversions.mjs
+node --test scripts/test-api.mjs scripts/test-item-conversions.mjs
+npx playwright test
 cd ..
 python scripts/benchmark_dashboard.py
 python scripts/benchmark_dashboard.py --legacy --sizes 100 --plans
