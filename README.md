@@ -18,21 +18,23 @@ Bảng dưới đây phản ánh các thành phần đã có trong mã nguồn n
 | Thu chi | Quỹ tiền mặt, tài khoản ngân hàng, sổ tiền mặt/sổ tiền gửi, loại thu chi. |
 | Hóa đơn điện tử | [Bật/tắt nhận yêu cầu, lưu nháp khi chốt đơn, tra cứu lịch sử và quản lý kết nối riêng](docs/features/einvoice.md). Mặc định tắt. |
 | Android | Nhập hàng đi chợ, kiểm kho offline, lưu phiếu cục bộ và đồng bộ thủ công với máy chủ OC11. |
-| Cài đặt | Khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
+| Cài đặt | Tài khoản, phân quyền, mã PIN, khu vực/bàn, Android, sao lưu, định lượng, hóa đơn điện tử và kết nối HĐĐT. Cấu hình in trong quản lý/POS. |
 | [Báo cáo](docs/features/reports.md) | Chốt ngày theo quỹ, doanh thu, tồn kho, nhập hàng, thu chi và lợi nhuận ước tính. Xem chứng từ, so sánh kỳ, in và xuất CSV trong Manager. |
 
 ### Đăng nhập bằng PIN và phân quyền
 
 1. Lần đầu sau khi cài đặt hoặc nâng cấp, chủ quán mở **Web quản lý trên máy thu ngân**, nhập tên và đặt PIN quản lý gồm đúng 6 chữ số. Xác nhận lại mã rồi bấm **Tạo và đăng nhập**. Hãy hoàn tất bước này trước khi giao máy cho nhân viên. OC11 không có mã mặc định.
 2. Mở **Cài đặt → Tài khoản & PIN → Thêm tài khoản**. Nhập tên, chọn quyền rồi nhập PIN hoặc bấm **Tạo ngẫu nhiên**. Ghi lại mã để giao riêng cho từng người trước khi lưu. Mã có thể bắt đầu bằng số 0. Mỗi mã chỉ dùng cho một tài khoản, kể cả khi tài khoản đó đang khóa.
-3. Lần sau chỉ cần nhập 6 số bằng bàn phím hoặc bấm trên màn hình. Mã xác định luôn tài khoản. Trước khi bàn giao ca, lưu đơn rồi chọn **Đăng xuất** ở góc trên bên phải Web quản lý hoặc trong **Menu** của POS.
+3. Lần sau, nhập PIN bằng bàn phím của thiết bị. Khi nhập đủ 6 số, OC11 tự đăng nhập vào tài khoản tương ứng. Trước khi bàn giao ca, lưu đơn rồi chọn **Đăng xuất** ở góc trên bên phải Web quản lý hoặc trong **Menu** của POS.
 
 | Quyền | Thao tác |
 | --- | --- |
 | Quản lý | Dùng Web quản lý và toàn bộ POS, bao gồm hủy và mở lại đơn, xem quỹ, giá vốn, báo cáo và quản lý nhân viên. Cấp tài khoản, đổi quyền, sao lưu và các thao tác giới hạn tại máy thu ngân vẫn cần thực hiện trên máy đó. |
 | Thu ngân | Vào thẳng sơ đồ bàn POS. Xem và sửa đơn đang phục vụ, chuyển bàn, thêm khách, gửi bếp, in tạm tính, thu tiền, ghi nợ, nhận yêu cầu hóa đơn và in hóa đơn trong ngày. Việc hủy đơn, thu nợ cũ, chấm công, điều chuyển quỹ, nhập hàng và cài đặt cần quản lý. |
 
-**Quên PIN hoặc đổi quyền.** Trên máy thu ngân, quản lý mở **Cài đặt → Tài khoản & PIN → Chỉnh sửa** để cấp lại mã, đổi quyền hoặc tắt **Cho phép đăng nhập**. Các phiên của tài khoản đó bị thu hồi khi lưu. Mỗi quản lý có thể đổi PIN của mình nhưng không thể tự khóa hoặc hạ quyền. Hãy giữ an toàn mã quản lý hoặc cấp thêm một tài khoản quản lý tin cậy để có thể đặt lại mã khi cần. Hồ sơ chấm công và tài khoản đăng nhập được quản lý riêng.
+**Đổi quyền.** Trên Web quản lý ở máy thu ngân, mở **Cài đặt → Tài khoản & PIN → Chỉnh sửa**, chọn **Thu ngân** hoặc **Quản lý** rồi bấm **Lưu thay đổi**. Để trống **Mã PIN mới** để giữ mã cũ. OC11 thu hồi mọi phiên của tài khoản vừa sửa. Người dùng nhập lại PIN để dùng quyền mới.
+
+**Quên PIN hoặc khóa tài khoản.** Trong cùng cửa sổ, quản lý có thể cấp lại mã hoặc tắt **Cho phép đăng nhập**. Mỗi quản lý có thể đổi PIN của mình nhưng không thể tự khóa hoặc hạ quyền. Hãy giữ an toàn mã quản lý hoặc cấp thêm một tài khoản quản lý tin cậy để có thể đặt lại mã khi cần. Hồ sơ chấm công và tài khoản đăng nhập được quản lý riêng.
 
 **Phiên sử dụng.** Các tab dùng chung phiên trên cùng trình duyệt và địa chỉ máy chủ. Phiên kéo dài tối đa 12 giờ và kết thúc khi đăng xuất hoặc khởi động lại máy chủ. Sau 5 lần nhập sai liên tiếp trong khoảng thời gian ngắn, địa chỉ máy đó phải đợi 60 giây. OC11 lưu bản băm scrypt của PIN trong SQLite. Khôi phục bản sao lưu cũng khôi phục tài khoản và PIN tại thời điểm sao lưu. Với bản sao lưu trước khi có tính năng này, hãy tạo lại quản lý đầu tiên.
 

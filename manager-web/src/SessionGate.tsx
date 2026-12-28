@@ -169,23 +169,14 @@ function PinForm({ setup, onSuccess }: { setup: boolean; onSuccess: (session: Se
       <button className="pin-primary" disabled={busy || !name.trim() || pin.length !== 6 || repeat.length !== 6}>
         {busy ? "Đang tạo…" : "Tạo và đăng nhập"}
       </button>
-    </div> : <>
+    </div> : (
       <div className="pin-digits">
-        <input type="password" aria-label="Mã PIN" inputMode="none" autoComplete="off" autoFocus
+        <input type="password" aria-label="Mã PIN" inputMode="numeric" autoComplete="off" autoFocus
           ref={input} readOnly={busy} maxLength={6} value={pin} onChange={e => type(e.target.value)} />
         {Array.from({ length: 6 }, (_, index) =>
           <span key={index} aria-hidden className={index === pin.length ? "current" : ""}>{index < pin.length ? "●" : ""}</span>)}
       </div>
-      <div className="pin-keypad">
-        {["1","2","3","4","5","6","7","8","9","Xóa","0","⌫"].map(key =>
-          <button type="button" key={key} disabled={busy} aria-label={key === "⌫" ? "Xóa một số" : key}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => {
-              type(key === "Xóa" ? "" : key === "⌫" ? pin.slice(0, -1) : pin + key);
-              input.current?.focus();
-            }}>{key}</button>)}
-      </div>
-    </>}
+    )}
     <div className="pin-feedback" aria-live="polite">
       {error ? <span role="alert">{error}</span> : !setup && busy ? "Đang đăng nhập…" : null}
     </div>

@@ -64,7 +64,9 @@ function AccountEditor({ account, onCancel, onSaved }: {
         <Input id="login-name" autoComplete="off" maxLength={60} value={name} disabled={!!account || busy}
           placeholder="Ví dụ: Lan" onChange={e => setName(e.target.value)} />
       </Form.Item>
-      {!self && <Form.Item label="Quyền truy cập">
+      {!self && <Form.Item label="Quyền truy cập" extra={role === "CASHIER"
+        ? "Chỉ dùng POS để lên đơn, chuyển bàn, gửi bếp, in và thanh toán."
+        : "Toàn quyền trên POS và Web quản lý, gồm cả cấp PIN và phân quyền."}>
         <Radio.Group value={role} onChange={e => setRole(e.target.value)}>
           <Radio value="CASHIER">Thu ngân</Radio>
           <Radio value="MANAGER">Quản lý</Radio>
@@ -74,7 +76,7 @@ function AccountEditor({ account, onCancel, onSaved }: {
         <Switch id="login-active" checked={active} onChange={setActive} />
       </Form.Item>}
       <Form.Item label={account ? "Mã PIN mới" : "Mã PIN"} htmlFor="login-pin" required={!account || self}
-        extra={self ? undefined : "Ghi lại để giao riêng cho người dùng. Sau khi lưu, bạn chỉ có thể cấp mã mới."}>
+        extra={self || (account && !pin) ? undefined : "Ghi lại PIN để giao riêng cho người dùng. Bạn chỉ xem được mã trước khi lưu."}>
         <Space.Compact block>
           <Input.Password id="login-pin" value={pin} autoComplete="new-password" inputMode="numeric" maxLength={6}
             visibilityToggle={{ visible, onVisibleChange: setVisible }}
@@ -112,13 +114,13 @@ export default function AccountsPage() {
 
   return <>
     <div className="toolbar">
-      <Typography.Title level={4} style={{ margin: 0, flex: "1 1 auto" }}>Tài khoản đăng nhập</Typography.Title>
+      <Typography.Title level={4} style={{ margin: 0, flex: "1 1 auto" }}>Tài khoản và phân quyền</Typography.Title>
       <Button icon={<ReloadOutlined aria-hidden />} onClick={load} loading={loading}>Làm mới</Button>
       <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setEditing(null)}>Thêm tài khoản</Button>
     </div>
     <Typography.Paragraph>
-      <strong>Thu ngân</strong> dùng POS để phục vụ bàn, gửi bếp và thanh toán.
-      {" "}<strong>Quản lý</strong> có toàn quyền, gồm hủy đơn và cấp PIN.
+      <strong>Thu ngân</strong> chỉ bán hàng trên POS.
+      {" "}<strong>Quản lý</strong> có toàn quyền trên POS và Web quản lý.
     </Typography.Paragraph>
     {error && <Alert type="error" message={error} showIcon />}
     <Table<Account> rowKey="id" dataSource={rows} loading={loading} pagination={false}
