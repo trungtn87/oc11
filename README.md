@@ -86,6 +86,12 @@ Trong **Sổ quỹ** và **Sổ thu chi**, nhập số đồng nguyên lớn hơ
 
 Trong **Thu chi → Sổ quỹ**, chọn **Phiếu chi** nếu thiếu tiền hoặc **Phiếu thu** nếu thừa tiền, rồi chọn **Cân đối kiểm kê**. Nhập số tiền thực tế và kiểm tra chênh lệch trước khi lưu. Nếu quỹ có số dư mới trong lúc đếm, Web quản lý dừng ghi phiếu, cập nhật số dư và xóa số đếm cũ. Hãy kiểm đếm lại, nhập số thực tế mới và xác nhận chênh lệch. Nếu quỹ thực sự hết tiền, nhập `0`.
 
+### Đối chiếu quỹ khi chốt ngày
+
+Trong **Báo cáo → Chốt ngày**, nhập số đếm thực tế của từng quỹ tiền mặt đang dùng. Có thể nhập `250000`, `250.000` hoặc `250 000 đ`. Nhập `0` khi đã đếm và quỹ hết tiền. Với tài khoản ngân hàng chưa đối chiếu, hãy để trống. Sửa các ô báo lỗi trước khi xuất CSV hoặc lưu biên bản.
+
+Nếu cuối ngày sổ ghi 300.000 đ nhưng chỉ đếm được 250.000 đ, cột **Lệch** hiển thị −50.000 đ. Ghi lý do trước khi lưu. Chốt ngày khóa giao dịch của ngày đó và giữ nguyên số dư sổ quỹ.
+
 ### Mất kết nối khi lưu phiếu thu chi
 
 Trên Web quản lý, nếu chưa nhận được kết quả, giữ nguyên nội dung và bấm lại **Lưu phiếu** hoặc **Xác nhận thanh toán** trong cùng cửa sổ lập phiếu. Nếu máy chủ đã ghi, bạn sẽ thấy lại mã phiếu cũ. Số dư quỹ và công nợ chỉ thay đổi một lần, kể cả khi chuyển quỹ hoặc trả nợ nhiều phiếu nhập.
