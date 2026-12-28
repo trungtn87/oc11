@@ -384,13 +384,100 @@ def test_opening_and_adjustment_retries_do_not_reset_later_balance(expense):
     account_id = client.post("/api/fund-accounts", json={"name": "Quỹ phụ", "type": "CASH"}).json()["id"]
     opening = {**payload, "fund_account_id": account_id, "transaction_type": "OPENING_BALANCE",
                "direction": "IN", "client_sync_id": str(uuid4())}
-    adjustment = {**opening, "transaction_type": "BALANCE_ADJUSTMENT", "actual_balance": 90_000,
+    adjustment = {**opening, "transaction_type": "BALANCE_ADJUSTMENT", "expected_balance": 80_000,
+                  "actual_balance": 90_000,
                   "amount": None, "client_sync_id": str(uuid4())}
     saved = [client.post(VOUCHERS, json=row).json() for row in (opening, adjustment)]
     assert client.post(VOUCHERS, json={**payload, "fund_account_id": account_id}).status_code == 201
     for row, original in zip((opening, adjustment), saved):
         assert client.post(VOUCHERS, json=row).json() == {**original, "replayed": True}
     assert balance(client, "CASH", account_id) == 10_000
+
+
+def adjustment_for(account, expected, actual):
+    return {
+        "client_sync_id": str(uuid4()), "account_type": account["type"], "fund_account_id": account["id"],
+        "transaction_type": "BALANCE_ADJUSTMENT", "transaction_time": "2026-10-12T09:00",
+        "direction": "OUT" if expected > actual else "IN",
+        "expected_balance": expected, "actual_balance": actual,
+    }
+
+
+@pytest.mark.parametrize("account_type, change, actual", [
+    ("CASH", "IN", 90_000),   # Expense would silently jump from 10,000 to 40,000.
+    ("BANK", "OUT", 110_000),  # Income would silently jump from 10,000 to 40,000.
+    ("CASH", "IN", 130_000),   # The new balance matches the old count.
+    ("BANK", "OUT", 90_000),   # The direction has flipped.
+])
+def test_adjustment_requires_recount_after_intervening_payment(expense, account_type, change, actual, monkeypatch):
+    client, data = expense
+    account, _ = add_account(client, "Quỹ kiểm kê", account_type, 100_000)
+    payload = adjustment_for(account, 100_000, actual)
+    category_id = add_category(client, "IN") if change == "IN" else data["category_id"]
+    add_voucher(client, account, change, category_id, 30_000)
+    current = 130_000 if change == "IN" else 70_000
+    backups = []
+    monkeypatch.setattr(fund_transactions, "request_backup", lambda reason: backups.append(reason))
+    conflict = client.post(VOUCHERS, json=payload)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "FUND_BALANCE_CHANGED"
+    assert conflict.json()["detail"]["current_balance"] == current
+    assert balance(client, account_type, account["id"]) == current
+    assert backups == []
+    with connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM fund_transaction_requests").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions").fetchone()[0] == 3
+        assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action='VOUCHER_CREATE'").fetchone()[0] == 3
+    recount = current + (actual - 100_000)
+    revised = {**payload, "expected_balance": current, "actual_balance": recount}
+    saved = client.post(VOUCHERS, json=revised)
+    assert saved.status_code == 201
+    assert client.post(VOUCHERS, json=revised).json() == {**saved.json(), "replayed": True}
+    assert balance(client, account_type, account["id"]) == recount
+    assert backups == ["fund-transaction-created"]
+
+
+def test_two_counts_of_one_fund_cannot_overwrite_each_other(expense):
+    client, data = expense
+    cash = {"id": data["fund_account_id"], "type": "CASH"}
+    start = Barrier(2, timeout=10)
+
+    def submit(actual):
+        payload = adjustment_for(cash, 100_000, actual)
+        start.wait()
+        return client.post(VOUCHERS, json=payload).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(submit, (80_000, 90_000)))
+    assert sorted(statuses) == [201, 409]
+    assert balance(client, "CASH", cash["id"]) == (80_000 if statuses[0] == 201 else 90_000)
+
+
+def test_zero_balance_is_checked_and_stale_override_rolls_back(expense):
+    client, data = expense
+    bank = client.post("/api/fund-accounts", json={"name": "BIDV", "type": "BANK"}).json()
+    count = adjustment_for(bank, 0, 10_000)
+    assert client.post(VOUCHERS, json=data).status_code == 201  # Another fund is independent.
+    assert client.post(VOUCHERS, json=count).status_code == 201
+    with connect() as db:
+        db.execute("""INSERT INTO daily_reconciliations(business_day, recorded_at, snapshot, counts, note)
+                      VALUES ('2026-10-12', CURRENT_TIMESTAMP, '{}', '{}', '')""")
+    stale = {**adjustment_for(bank, 0, 50_000), "allow_closed_day": True, "closed_day_reason": "Kiểm lại"}
+    response = client.post(VOUCHERS, json=stale)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "FUND_BALANCE_CHANGED"
+    with connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM closed_day_overrides").fetchone()[0] == 0
+    assert balance(client, "BANK", bank["id"]) == 10_000
+
+
+@pytest.mark.parametrize("expected", [-1, 2**63, True, 12.5])
+def test_reject_invalid_count_baseline(expense, expected):
+    client, data = expense
+    cash = {"id": data["fund_account_id"], "type": "CASH"}
+    payload = adjustment_for(cash, 100_000, 90_000)
+    assert client.post(VOUCHERS, json={**payload, "expected_balance": expected}).status_code == 422
+    assert balance(client, "CASH", cash["id"]) == 100_000
 
 
 def test_v12_upgrade_preserves_vouchers_and_retries_after_restart(tmp_path):
@@ -409,6 +496,10 @@ def test_v12_upgrade_preserves_vouchers_and_retries_after_restart(tmp_path):
     with TestClient(app) as client:
         first = client.post(VOUCHERS, json=payload).json()
         assert first["created_ids"] == [2]
+        with connect() as db:
+            # A retry sent by the previous Web build must still match its stored hash from #116.
+            stored = db.execute("SELECT payload_hash FROM fund_transaction_requests").fetchone()
+            assert stored["payload_hash"] == "bb8a30d6073a9fe47734c30324a6ceca93e9662c0af2696c3777071abed202c1"
     with TestClient(app) as client:
         assert client.post(VOUCHERS, json=payload).json() == {**first, "replayed": True}
         assert balance(client, "CASH", 1) == 90_000
