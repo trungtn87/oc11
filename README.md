@@ -136,6 +136,12 @@ Trong **Nhân viên → Danh sách nhân viên**, nhập lương theo số đồ
 
 Khi nhân viên đang có lương, thay đổi sẽ áp dụng từ đầu tháng sau. Kiểm tra mức hiện tại và mức đã lên lịch trong danh sách. Với lương tháng 9 triệu đồng, một công đủ 8 giờ tương ứng 300.000 đ trên **Bảng lương**.
 
+### Ngưỡng doanh thu năm trên sổ S1a-HKD
+
+Trên máy thu ngân, mở **Web quản lý → Báo cáo → Sổ S1a-HKD → Cài đặt & Lịch sử chốt**. Nhập từ 1 đến 100.000.000.000 đồng rồi bấm **Lưu thông tin đầu sổ**. Ví dụ, `800000000`, `800.000.000` và `800 000 000 đ` đều là 800 triệu đồng. Nếu sao chép từ bảng tính, hãy bỏ phần thập phân như `.00` hoặc `,00` trước khi lưu.
+
+Kiểm tra lại ngưỡng ở ô **POS lũy kế năm**, nhất là khi đã từng dán số từ bảng tính. Bản cập nhật giữ nguyên mức đã lưu. Với mức mặc định 1 tỷ đồng, hệ thống cảnh báo từ 800 triệu và báo đạt hoặc vượt ngưỡng từ 1 tỷ. Tổng này tính cả các đơn đã loại khỏi sổ.
+
 ### Nhật ký thao tác
 
 Trên máy thu ngân, mở **Web quản lý → Nhật ký thao tác**. Chọn khoảng ngày, loại thao tác hoặc nhập mã chứng từ rồi bấm **Lọc**. Nhật ký dùng giờ Việt Nam theo thời điểm thao tác, kể cả khi sửa chứng từ của ngày kinh doanh khác. Mỗi trang có 25 dòng, mới nhất trước. Mở dấu **+** để xem mã yêu cầu và danh sách đơn nếu thao tác gộp.

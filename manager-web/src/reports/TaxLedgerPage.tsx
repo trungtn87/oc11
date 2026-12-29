@@ -6,7 +6,6 @@ import {
   Dropdown,
   Form,
   Input,
-  InputNumber,
   Modal,
   Pagination,
   Progress,
@@ -31,6 +30,7 @@ import {
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { apiFetch, clientHeaders, request } from "../api";
+import { DongInput, positiveDong } from "../DongInput";
 import { dateText, money, n } from "./model";
 import "./taxLedger.css";
 
@@ -47,6 +47,13 @@ type LedgerHeader = {
   default_grouping: GroupingMode;
   show_order_selection: boolean;
 };
+
+type HeaderForm = Omit<LedgerHeader, "annual_threshold"> & { annual_threshold: string };
+
+function parseThreshold(text?: string) {
+  const amount = positiveDong(text);
+  return amount !== null && amount <= 100_000_000_000 ? amount : null;
+}
 
 type LedgerRow = {
   key: string;
@@ -359,7 +366,8 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [viewingSnapshot, setViewingSnapshot] = useState<SnapshotDetail | null>(null);
 
-  const [settingsForm] = Form.useForm<LedgerHeader>();
+  const [settingsForm] = Form.useForm<HeaderForm>();
+  const threshold = parseThreshold(Form.useWatch("annual_threshold", { form: settingsForm, preserve: true }));
   const [savingSettings, setSavingSettings] = useState(false);
   const [msg, contextHolder] = message.useMessage();
 
@@ -404,7 +412,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             setMode(data.header.default_grouping);
           }
         }
-        settingsForm.setFieldsValue(data.header);
+        settingsForm.setFieldsValue({ ...data.header, annual_threshold: String(data.header.annual_threshold) });
       })
       .catch((e: Error) => {
         if (!controller.signal.aborted) setSummaryError(e.message);
@@ -557,13 +565,15 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
     }
   }
 
-  async function saveHeaderSettings(values: LedgerHeader) {
+  async function saveHeaderSettings(values: HeaderForm) {
+    const annualThreshold = parseThreshold(values.annual_threshold);
+    if (annualThreshold === null || savingSettings) return;
     setSavingSettings(true);
     try {
       await request<LedgerHeader>(`${API}/settings`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, annual_threshold: annualThreshold }),
       });
       msg.success("Đã lưu thông tin đầu sổ S1a-HKD.");
       reload();
@@ -1034,15 +1044,12 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         label="Ngưỡng doanh thu năm theo dõi (đ)"
                         name="annual_threshold"
                         extra="Theo tổng doanh thu POS từ đầu năm, gồm cả các đơn đã loại. Cảnh báo từ 80% ngưỡng."
-                        rules={[{ required: true, message: "Nhập ngưỡng theo dõi" }]}
+                        rules={[{
+                          required: true, type: "number", transform: parseThreshold,
+                          message: "Nhập số đồng nguyên từ 1 đến 100.000.000.000, ví dụ 800.000.000.",
+                        }]}
                       >
-                        <InputNumber<number>
-                          style={{ width: "100%" }}
-                          min={1}
-                          step={100_000_000}
-                          formatter={(val) => `${val ?? ""}`.replace(/\B(?=(\d{3})+(?!\d))/g, ".")}
-                          parser={(val) => Number((val || "0").replace(/\./g, ""))}
-                        />
+                        <DongInput style={{ width: "100%" }} step={100_000_000} />
                       </Form.Item>
                       <Form.Item label="Chế độ ghi sổ mặc định" name="default_grouping">
                         <Segmented
@@ -1060,7 +1067,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                       >
                         <Switch checkedChildren="Hiện" unCheckedChildren="Ẩn" />
                       </Form.Item>
-                      <Button type="primary" htmlType="submit" loading={savingSettings}>
+                      <Button type="primary" htmlType="submit" loading={savingSettings} disabled={threshold === null}>
                         Lưu thông tin đầu sổ
                       </Button>
                     </Form>
