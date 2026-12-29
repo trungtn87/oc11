@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def get_db_path() -> Path:
@@ -1273,6 +1273,10 @@ def init_db() -> None:
             )
         """)
         for table, additions in {
+            "matbao_demo_runs": {
+                "sales_order_id": "INTEGER", "order_version": "INTEGER", "order_code": "TEXT",
+                "received": "INTEGER", "payload": "TEXT",
+            },
             "einvoice_integration_settings": {
                 "enabled": "INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))",
                 "seller_name": "TEXT NOT NULL DEFAULT ''",
@@ -1289,6 +1293,10 @@ def init_db() -> None:
             for column, definition in additions.items():
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_matbao_demo_sale
+            ON matbao_demo_runs(sales_order_id) WHERE sales_order_id IS NOT NULL
+        """)
         connection.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_request
             ON electronic_invoices(request_id) WHERE request_id IS NOT NULL

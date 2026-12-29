@@ -63,8 +63,8 @@ class Provider:
         return httpx.Response(200, json=ok(data))
 
 
-def login(c, **overrides):
-    response = c.post(ROOT + "/login", json={**LOGIN, **overrides})
+def login(c, orders=False, **overrides):
+    response = c.post(ROOT + "/login", params={"orders": orders}, json={**LOGIN, **overrides})
     assert response.is_success and "private-token" not in response.text
     c.headers["X-OC11-MatBao"] = response.json()["key"]
     return response.json()
@@ -163,3 +163,146 @@ def test_auth_and_origin(shop):
     assert response.status_code == 422 and "demo-secret" not in response.text
     p.fail = "redirect"
     assert c.post(ROOT + "/login", json=LOGIN).status_code == 502
+
+
+def make_order(c, bank=True):
+    from backend.tests.test_einvoice import enable, seed_sale_data
+
+    ids = seed_sale_data(database.get_db_path())
+    enable(c)
+    if bank:
+        with database.connect() as db:
+            db.execute("UPDATE fund_accounts SET type='BANK' WHERE id=?", (ids["fund_account_id"],))
+    response = c.post("/api/sales/orders", json={
+        "items": [{"menu_item_id": ids["menu_item_id"], "quantity": 1.5, "note": "PRIVATE-KITCHEN",
+                   "surcharges": [{"name": "Sốt", "amount": 3000}]}],
+        "surcharges": [{"name": "Dịch vụ", "amount": 7000}], "note": "PRIVATE-NOTE",
+    })
+    assert response.status_code == 201
+    oid = response.json()["id"]
+    paid = c.post(f"/api/sales/orders/{oid}/pay", json={
+        "fund_account_id": ids["fund_account_id"], "actual_received_amount": 234000,
+        "request_einvoice": True, "invoice_buyer": {"name": "PRIVATE-NAME", "phone": "PRIVATE-PHONE"},
+    })
+    assert paid.status_code == 200
+    return {"order_id": oid, "order_version": paid.json()["version"]}
+
+
+def order_run(c, choice):
+    r = c.post(ROOT + "/order-runs", json=choice)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_sale_snapshot_is_local_until_explicit_confirmation(shop):
+    c, p = shop
+    sample_path = preview(c)
+    choice = make_order(c)
+    before = snapshot()
+    assert c.post(ROOT + "/order-runs", json=choice).status_code == 403
+    assert c.get(ROOT + "/orders").status_code == 403
+    session = login(c, orders=True)
+    assert session["history"] == []
+    assert session["orders"] == c.get(ROOT + "/orders").json()
+    assert session["orders"][0]["id"] == choice["order_id"]
+    assert "PRIVATE" not in json.dumps(session)
+    assert c.post(ROOT + "/runs").status_code == 403
+    assert c.get(sample_path).status_code == 404
+    for extra in ({"amount": 1}, {"payload": {}}, {"buyer": "custom"}, {"order_id": True}):
+        assert c.post(ROOT + "/order-runs", json={**choice, **extra}).status_code == 422
+    old = order_run(c, choice)
+    run = order_run(c, choice)
+    assert run["ref"] != old["ref"] and run["received"] == 234000
+    path = ROOT + "/runs/" + run["ref"]
+    confirm = {**CONFIRM, "confirm_order_id": choice["order_id"]}
+    assert c.post(ROOT + "/runs/" + old["ref"] + "/issue", json=confirm).status_code == 404
+    assert c.post(path + "/issue", json=CONFIRM).status_code == 409
+    assert c.post(path + "/issue", json={**CONFIRM, "confirm_order_id": 999}).status_code == 409
+    assert not p.writes
+    assert "PRIVATE" not in json.dumps(run)
+    with ThreadPoolExecutor(2) as workers:
+        replies = workers.map(lambda _: c.post(path + "/issue", json=confirm).status_code, range(2))
+        assert sorted(replies) == [200, 409]
+    invoice, = p.writes
+    assert invoice == run["payload"]
+    assert run["order_code"] not in json.dumps(invoice)
+    assert invoice["NMua_Ten"] == "Khách lẻ mẫu OC11 DEMO" and invoice["HTTToan"] == "CK"
+    assert [i["TgTien"] for i in invoice["DSHHDVu"]] == [225000, 3000, 7000]
+    assert invoice["DSHHDVu"][0]["SLuong"] == 1.5
+    assert invoice["TgTTTBSo"] == 235000
+    assert invoice["TgTTTBChu"] == "Hai trăm ba mươi lăm nghìn đồng"
+    assert order_run(c, choice)["number"] == 88
+    p.row["tgTTTBSo"] = 310000
+    assert c.post(path + "/refresh").status_code == 502
+    p.row["tgTTTBSo"] = 235000
+    assert c.post(path + "/refresh").json()["tax_status"] == 4
+    assert c.get(path + "/files/xml").status_code == 502
+    lines = "".join("<HHDVu>" + "".join(f"<{key}>{item[key]}</{key}>"
+                    for key in ("THHDVu", "DVTinh", "SLuong", "DGia", "ThTien")) + "</HHDVu>"
+                    for item in invoice["DSHHDVu"])
+    p.xml = p.xml.replace(b"310000", b"235000").replace(
+        b"</TTChung>", b"<NLap>2026-12-29</NLap><HTTToan>CK</HTTToan></TTChung>").replace(
+        b"<NDHDon>", f"<NDHDon><DSHHDVu>{lines}</DSHHDVu>".encode())
+    assert c.get(path + "/files/xml").content == p.xml
+    p.xml = p.xml.replace(b"1.5", b"1.4")
+    assert c.get(path + "/files/pdf").status_code == 502
+    assert c.get(ROOT + "/orders").json()[0]["phase"] == "NUMBERED"
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE sales_orders SET status='VOID'",
+    "UPDATE sales_orders SET settlement_status='DEBT'",
+    "UPDATE sales_orders SET version=version+1",
+    "UPDATE sales_orders SET total_amount=1",
+    "UPDATE sales_orders SET actual_received_amount=1",
+    "UPDATE sales_order_items SET item_name_snapshot='Changed'",
+    "UPDATE sales_order_surcharges SET amount=1",
+    "UPDATE fund_accounts SET type='CASH'",
+])
+def test_order_changed_before_issue(shop, sql):
+    c, p = shop
+    choice = make_order(c)
+    login(c, orders=True)
+    run = order_run(c, choice)
+    with database.connect() as db:
+        db.execute(sql)
+    r = c.post(ROOT + "/runs/" + run["ref"] + "/issue",
+               json={**CONFIRM, "confirm_order_id": choice["order_id"]})
+    assert r.status_code == 409
+    assert not p.writes
+
+
+def test_order_timeout_recovery_never_sends_again(shop):
+    c, p = shop
+    choice = make_order(c, bank=False)
+    login(c, orders=True)
+    run = order_run(c, choice)
+    assert run["payload"]["HTTToan"] == "TM"
+    path = ROOT + "/runs/" + run["ref"]
+    confirm = {**CONFIRM, "confirm_order_id": choice["order_id"]}
+    p.fail = "timeout"
+    assert c.post(path + "/issue", json=confirm).status_code == 502
+    c.post(ROOT + "/logout")
+    assert login(c)["history"] == []
+    assert c.get(path).status_code == 404
+    assert not login(c, orders=True, MST="different")["history"]
+    assert c.post(ROOT + "/order-runs", json=choice).status_code == 409
+    assert login(c, orders=True)["history"][0]["phase"] == "UNKNOWN"
+    assert order_run(c, choice)["ref"] == run["ref"]
+    assert c.post(path + "/issue", json=confirm).status_code == 409
+    with database.connect() as db:
+        db.execute("UPDATE sales_orders SET status='VOID'")
+    assert not c.get(ROOT + "/orders").json()
+    assert c.post(path + "/refresh").json()["number"] == 88
+    assert len(p.writes) == 1
+
+
+@pytest.mark.parametrize("amount,words", [
+    (310000, "Ba trăm mười nghìn đồng"),
+    (105, "Một trăm lẻ năm đồng"),
+    (1000021, "Một triệu không trăm hai mươi mốt đồng"),
+    (1015000000, "Một tỷ không trăm mười lăm triệu đồng"),
+])
+def test_vnd_words(amount, words):
+    assert mb.vnd_words(amount) == words

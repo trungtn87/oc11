@@ -1,5 +1,6 @@
-"""Manager-only sandbox exercise. No sales input, credentials or tokens stored on disk."""
+"""Manager-only sandbox exercise. Only the reviewed lines and test metadata are persisted."""
 import hashlib
+import json
 import re
 import secrets
 import threading
@@ -8,10 +9,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictInt
 
 from . import matbao_client as mb
 from .database import connect
+from .sandbox_orders import OrderSelection, paid_sale
 
 router = APIRouter(prefix="/matbao-test")
 
@@ -21,6 +23,7 @@ class Session:
     account: str
     token: str
     expires: float
+    orders: bool
 
 
 _sessions: dict[str, Session] = {}
@@ -48,7 +51,7 @@ async def login_input(request: Request):
 
 
 @router.post("/login")
-def login(creds=Depends(login_input)):
+def login(orders: bool = False, creds=Depends(login_input)):
     account = hashlib.sha256((creds["MST"] + "\n" + creds["TDNhap"]).encode()).hexdigest()
     token = mb.login(creds)
     remaining = mb.remaining(token)
@@ -60,12 +63,14 @@ def login(creds=Depends(login_input)):
                 del _sessions[old]
         if len(_sessions) >= 32:
             del _sessions[next(iter(_sessions))]
-        _sessions[key] = Session(account, token, now + 1800)
+        _sessions[key] = Session(account, token, now + 1800, orders)
     with connect() as db:
-        history = db.execute("""SELECT ref, day, phase, number FROM matbao_demo_runs
-                                WHERE account=? ORDER BY id DESC LIMIT 30""", (account,)).fetchall()
-    return {"key": key, "remaining": remaining, "history": [dict(row) for row in history],
-            "valid_year": mb.today().startswith("2026-")}
+        history = db.execute("""SELECT ref, day, phase, number, sales_order_id, order_code
+                                FROM matbao_demo_runs WHERE account=? AND (sales_order_id IS NOT NULL)=?
+                                ORDER BY id DESC LIMIT 30""", (account, orders)).fetchall()
+        return {"key": key, "remaining": remaining, "history": [dict(row) for row in history],
+                "valid_year": mb.today().startswith("2026-"),
+                "orders": sale_choices(db, account) if orders else []}
 
 
 @router.post("/logout")
@@ -78,14 +83,18 @@ def logout(request: Request):
 def load(db, session, ref):
     row = db.execute("SELECT * FROM matbao_demo_runs WHERE ref=? AND account=?",
                      (ref, session.account)).fetchone()
-    if not row:
+    if not row or (row["sales_order_id"] is not None) != session.orders:
         raise HTTPException(404, "Không tìm thấy lượt thử trong tài khoản này.")
     return row
 
 
 def view(row):
     result = {k: row[k] for k in ("ref", "day", "phase", "number", "tax_status", "tax_code")}
-    result["payload"] = mb.sample(row["ref"], row["day"])
+    if row["sales_order_id"] is not None:
+        result.update(sales_order_id=row["sales_order_id"], order_code=row["order_code"],
+                      received=row["received"], payload=json.loads(row["payload"]))
+    else:
+        result["payload"] = mb.sample(row["ref"], row["day"])
     return result
 
 
@@ -96,8 +105,61 @@ def check_template(session, day):
         raise HTTPException(409, "DEMO chưa cấp mẫu 2 / C26MTT hoặc đã hết số.")
 
 
+def sale_choices(db, account):
+    rows = db.execute("""
+        SELECT so.id,so.order_code,so.version,so.paid_at,so.total_amount,so.actual_received_amount,
+               f.type AS payment_method,r.ref,r.phase
+          FROM sales_orders so JOIN fund_accounts f ON so.fund_account_id=f.id
+          LEFT JOIN matbao_demo_runs r ON r.sales_order_id=so.id AND r.account=?
+         WHERE so.status='PAID' AND so.settlement_status='PAID' AND so.total_amount>0
+           AND so.paid_at IS NOT NULL AND f.type IN ('CASH','BANK')
+         ORDER BY so.paid_at DESC,so.id DESC LIMIT 500
+    """, (account,))
+    return [dict(r) for r in rows]
+
+
+@router.get("/orders")
+def orders(session=Depends(current)):
+    if not session.orders:
+        raise HTTPException(403, "Mở thử từ đơn bán trong mục Hóa đơn điện tử.")
+    with connect() as db:
+        return sale_choices(db, session.account)
+
+
+@router.post("/order-runs")
+def preview_sale(body: OrderSelection, session=Depends(current)):
+    if not session.orders:
+        raise HTTPException(403, "Cần phiên thử từ đơn bán.")
+    day = mb.today()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT * FROM matbao_demo_runs WHERE sales_order_id=?", (body.order_id,)).fetchone()
+        if previous and previous["phase"] != "READY":
+            if previous["account"] != session.account:
+                raise HTTPException(409, "Đơn đã gửi thử trên tài khoản khác. Hãy tra lại tại đó.")
+            return view(previous)
+        if not day.startswith("2026-"):
+            raise HTTPException(409, "Mẫu 2C26MTT chỉ dùng trong năm 2026.")
+        sale = paid_sale(db, body)
+        ref = "OC11" + secrets.token_hex(8).upper()
+        payload = mb.payload(ref, day, sale.payment, sale.lines)
+        # Rotate the reference on a new local preview. Other tabs cannot send an old confirmation.
+        db.execute("""INSERT INTO matbao_demo_runs(account,ref,day,phase,sales_order_id,order_version,
+                        order_code,received,payload) VALUES(?,?,?,'READY',?,?,?,?,?)
+                      ON CONFLICT(sales_order_id) WHERE sales_order_id IS NOT NULL DO UPDATE SET
+                        account=excluded.account, ref=excluded.ref, day=excluded.day,
+                        order_version=excluded.order_version, order_code=excluded.order_code,
+                        received=excluded.received, payload=excluded.payload
+                      WHERE matbao_demo_runs.phase='READY'""",
+                   (session.account, ref, day, body.order_id, body.order_version, sale.code, sale.received,
+                    json.dumps(payload, ensure_ascii=False)))
+        return view(load(db, session, ref))
+
+
 @router.post("/runs")
 def preview(session=Depends(current)):
+    if session.orders:
+        raise HTTPException(403, "Hãy chọn đơn bán để xem trước.")
     day = mb.today()
     check_template(session, day)
     ref = "OC11" + secrets.token_hex(8).upper()
@@ -135,20 +197,35 @@ def record(session, ref, result):
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirm: Literal["2C26MTT"]
+    confirm_order_id: StrictInt | None = None
 
 
 @router.post("/runs/{ref}/issue")
 def issue(ref: str, body: Confirmation, session=Depends(current)):
     with connect() as db:
         row = load(db, session, ref)
-    check_template(session, row["day"])
-    # Commit before external I/O. After a timeout or crash only lookup is allowed.
-    with connect() as db:
-        claimed = db.execute("""UPDATE matbao_demo_runs SET phase='UNKNOWN'
-                                WHERE ref=? AND account=? AND phase='READY'""", (ref, session.account))
-        if claimed.rowcount != 1:
+        if row["sales_order_id"] != body.confirm_order_id:
+            raise HTTPException(409, "Xác nhận không khớp đơn đã xem trước.")
+        if row["phase"] != "READY":
             raise HTTPException(409, "Đã gửi lượt này. Hãy tra trạng thái, không phát hành lại.")
-    return record(session, ref, mb.issue(session.token, mb.sample(ref, row["day"])))
+    check_template(session, row["day"])
+    # Re-read after the network check and commit the claim before sending anything.
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = load(db, session, ref)
+        if row["phase"] != "READY" or row["day"] != mb.today():
+            raise HTTPException(409, "Lượt thử đã gửi hoặc qua ngày. Kiểm tra lại lịch sử.")
+        if session.orders:
+            selection = OrderSelection(order_id=row["sales_order_id"], order_version=row["order_version"])
+            sale = paid_sale(db, selection)
+            payload = mb.payload(ref, row["day"], sale.payment, sale.lines)
+            if (sale.code != row["order_code"] or sale.received != row["received"]
+                    or payload != json.loads(row["payload"])):
+                raise HTTPException(409, "Đơn đã thay đổi. Xem trước lại trước khi gửi.")
+        else:
+            payload = mb.sample(ref, row["day"])
+        db.execute("UPDATE matbao_demo_runs SET phase='UNKNOWN' WHERE id=?", (row["id"],))
+    return record(session, ref, mb.issue(session.token, payload))
 
 
 @router.post("/runs/{ref}/refresh")
@@ -157,7 +234,7 @@ def refresh(ref: str, session=Depends(current)):
         row = load(db, session, ref)
     if row["phase"] == "READY":
         raise HTTPException(409, "Lượt này chưa gửi.")
-    return record(session, ref, mb.detail(session.token, ref))
+    return record(session, ref, mb.detail(session.token, ref, view(row)["payload"]["TgTTTBSo"]))
 
 
 @router.get("/runs/{ref}/files/{kind}")
@@ -166,7 +243,8 @@ def download(ref: str, kind: Literal["xml", "pdf"], session=Depends(current)):
         row = load(db, session, ref)
     if not row["number"]:
         raise HTTPException(409, "Chưa có số hóa đơn thử.")
-    files = mb.download(session.token, ref, row["invoice_id"], row["number"])
+    files = mb.download(session.token, ref, row["invoice_id"], row["number"],
+                        view(row)["payload"], from_order=session.orders)
     return Response(files[kind], media_type=f"application/{kind}", headers={
         "Content-Disposition": f'attachment; filename="OC11-DEMO-2C26MTT-{row["number"]}.{kind}"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
