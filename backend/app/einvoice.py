@@ -1,9 +1,9 @@
-"""Manual invoice requests and non-secret connection profiles. SePay test runs use a separate local router."""
+"""Manual invoice requests and non-secret connection profiles. Sandbox runs are local only."""
 import json
 import sqlite3
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .audit import record
@@ -11,6 +11,7 @@ from .backup import request_backup
 from .database import connect
 from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
+from .matbao_test import router as matbao_router
 from .sepay_test import router as sepay_router
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
@@ -249,5 +250,15 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
 
 
-admin.include_router(sepay_router)
+def sandbox_local(request: Request, response: Response):
+    # The parent router already checks the TCP peer and X-OC11-Local.
+    if request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise HTTPException(403, "Chỉ thử trên máy thu ngân.")
+    if request.headers.getlist("origin") not in ([], [str(request.base_url).rstrip("/")]):
+        raise HTTPException(403, "Hãy mở từ Web quản lý trên máy thu ngân.")
+    response.headers["Cache-Control"] = "no-store"
+
+
+admin.include_router(sepay_router, dependencies=[Depends(sandbox_local)])
+admin.include_router(matbao_router, dependencies=[Depends(sandbox_local)])
 router.include_router(admin)
