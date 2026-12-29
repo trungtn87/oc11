@@ -16,16 +16,7 @@ from .sepay_demo import Demo
 from .sepay_orders import OrderChoice, available_orders, order_payload
 
 
-def local(request: Request, response: Response):
-    # The parent router already checks the TCP peer and X-OC11-Local.
-    if request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
-        raise HTTPException(403, "Chỉ thử trên máy thu ngân.")
-    if request.headers.getlist("origin") not in ([], [str(request.base_url).rstrip("/")]):
-        raise HTTPException(403, "Hãy mở từ Web quản lý trên máy thu ngân.")
-    response.headers["Cache-Control"] = "no-store"
-
-
-router = APIRouter(prefix="/sepay-test", dependencies=[Depends(local)])
+router = APIRouter(prefix="/sepay-test")
 
 
 @dataclass

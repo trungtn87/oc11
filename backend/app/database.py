@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 
 def get_db_path() -> Path:
@@ -1257,6 +1257,19 @@ def init_db() -> None:
                 invoice_series TEXT NOT NULL,
                 revision INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS matbao_demo_runs (
+                id INTEGER PRIMARY KEY,
+                account TEXT NOT NULL,
+                ref TEXT NOT NULL UNIQUE,
+                day TEXT NOT NULL,
+                phase TEXT NOT NULL CHECK (phase IN ('READY','UNKNOWN','DRAFT','NUMBERED')),
+                invoice_id TEXT,
+                number INTEGER,
+                tax_status INTEGER,
+                tax_code TEXT
             )
         """)
         # Synthetic invoices only. No foreign keys to orders, sellers or live drafts.

@@ -1,6 +1,23 @@
-# Hóa đơn điện tử V2 và thử SePay sandbox
+# Hóa đơn điện tử V2 và thử nghiệm Mắt Bão, SePay
 
 OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Khi thử 2B, quản lý có thể chủ động gửi chi tiết hàng bán sang SePay sandbox sau khi xem trước. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+
+## Giai đoạn 2C · Thử trực tiếp Mắt Bão DEMO
+
+Trên máy thu ngân, đăng nhập **Quản lý → Cài đặt → Kết nối HĐĐT → Thử Mắt Bão 2C26MTT**. Chỉ dùng dữ liệu giả. Không cần bật yêu cầu hóa đơn cho đơn bán hoặc thêm hồ sơ người bán.
+
+1. Lấy bộ thông tin đăng nhập API DEMO (`MST`, `TDNhap`, `MKhau`) ở mục IV, trang 39, tài liệu REST v1.0.1 trong [bộ tài liệu Mắt Bão](https://matbao.in/thong-tin-api). Tài khoản cổng quản lý và tài khoản API khác nhau. Không nhập thông tin thật.
+2. Kết nối, chọn **Xem trước dữ liệu giả**. OC11 chỉ tạo lượt thử trên máy. Kiểm tra mẫu 2, ký hiệu C26MTT, khách giả, 2 kg Mực hấp × 150.000 đ, Sốt 3.000 đ, Dịch vụ 7.000 đ. Tổng 310.000 đ, tiền mặt.
+3. **Phát hành thử 2C26MTT → Xác nhận phát hành thử** sử dụng một số DEMO. OC11 gọi trực tiếp `create-invoice` với `LoaiHDon=1`. Không cần ký thêm. Hệ thống kiểm tra đúng cặp mẫu, còn số và ngày lập theo giờ Việt Nam. Sau năm 2026 cần triển khai ký hiệu mới để thử tiếp.
+4. **Tra trạng thái** sau khi có số hoặc khi không rõ kết quả. Có thể thấy trạng thái 3 (chưa gửi) trước khi DEMO trả trạng thái 4 (đã cấp mã/tiếp nhận). Đây chỉ là phản hồi thử nghiệm. Tải XML/PDF, đối chiếu ký hiệu, số, ngày, người mua, từng dòng và tổng thanh toán. Việc tạo tệp có thể mất hơn một phút.
+5. Mất kết nối hoặc đóng cửa sổ thì đăng nhập lại cùng tài khoản, chọn lượt gần đây theo mã và tra lại. Không tạo lượt mới thay cho lệnh đang chờ. Nếu vẫn không tìm thấy, kiểm tra trên [cổng DEMO](https://demo.matbao.in/). Khi hết số hoặc qua năm vẫn tra được lịch sử.
+
+### Giới hạn kỹ thuật
+
+- Chỉ dùng HTTPS `demo-api-hddt.matbao.in:11443`, không theo chuyển hướng. Phiên thử trên backend kéo dài tối đa 30 phút. Đóng cửa sổ để ngắt phiên. Không lưu mật khẩu, token, tệp trả về hay thông tin đơn bán vào SQLite.
+- Router `/api/einvoice/matbao-test` dành cho quản lý trên máy thu ngân. Đăng nhập `POST /login`, sau đó gửi khóa phiên nội bộ trong `X-OC11-MatBao`. Xem trước bằng `POST /runs`, mở lại bằng `GET /runs/{ref}`, phát hành bằng `POST /runs/{ref}/issue` với `{"confirm":"2C26MTT"}`, tra bằng `POST /runs/{ref}/refresh` và tải bằng `GET /runs/{ref}/files/{xml|pdf}`.
+- Bảng riêng `matbao_demo_runs` lưu mã, ngày, trạng thái và định danh phục vụ đối soát. Mỗi mã 20 ký tự chỉ được gửi phát hành một lần. Trước khi gửi, ghi nhận trạng thái chưa rõ kết quả và bật kiểm tra trùng. Dùng `invoice-detail-batch` theo mã tham chiếu để tìm lại. Hàm này có thể không trả tổng tiền. OC11 kiểm tra XML nhận cùng PDF trước khi cho tải.
+- Kiểm thử tự động dùng phản hồi mô phỏng, không tiêu hao hạn mức DEMO. Lệnh kiểm tra gồm `python -m pytest backend/tests/test_matbao.py` và tại `manager-web`, `npm run build` rồi `npx playwright test matbao-test`.
 
 ## Giai đoạn 2B · Thử trên đơn bán đã thu tiền
 

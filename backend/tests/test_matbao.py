@@ -1,0 +1,165 @@
+import base64
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+import pytest
+
+from backend.app import database, matbao_client as mb, matbao_test
+from backend.tests.test_einvoice import local_client
+
+ROOT = "/api/einvoice/matbao-test"
+LOGIN = {"MST": "demo-tax", "TDNhap": "demo-user", "MKhau": "demo-secret"}
+CONFIRM = {"confirm": "2C26MTT"}
+
+
+def ok(data):
+    return {"errorCode": 200, "success": True, "data": data}
+
+
+class Provider:
+    def __init__(self):
+        self.templates = [{"khmshDon": "2", "khhDon": "C26MTT", "cLai": 3}]
+        self.writes = []
+        self.fail = None
+        self.row = {}
+        self.xml = b"""<HDon><DLHDon><TTChung><KHMSHDon>2</KHMSHDon>
+            <KHHDon>C26MTT</KHHDon><SHDon>88</SHDon></TTChung>
+            <NDHDon><TToan><TgTTTBSo>310000</TgTTTBSo></TToan></NDHDon></DLHDon></HDon>"""
+
+    def respond(self, req):
+        assert str(req.url).startswith("https://demo-api-hddt.matbao.in:11443/api/")
+        path = req.url.path.split("/")[-1]
+        if path == "login":
+            if self.fail == "redirect":
+                return httpx.Response(307, headers={"Location": "https://example.org"})
+            assert req.method == "POST" and json.loads(req.content)["MKhau"] == "demo-secret"
+            return httpx.Response(200, json=ok({"accessToken": "private-token"}))
+        assert req.headers["authorization"] == "Bearer private-token"
+        if path == "templates":
+            assert req.method == "GET" and req.url.params["year"] == "2026"
+            return httpx.Response(200, json=ok(self.templates))
+        assert req.method == "POST"
+        body = json.loads(req.content)
+        if path == "create-invoice":
+            item, = body
+            self.writes.append(item)
+            ref = item["MTChieu"]
+            self.row = dict(mtChieu=ref, maTraCuu=ref, shDon=88, maSoHDon="private-id",
+                            khmshDon="2", khhDon="C26MTT")
+            if self.fail == "timeout":
+                raise httpx.ReadTimeout("private-token")
+            if self.fail == "nested":
+                return httpx.Response(200, json=ok([{"errorCode": 305, "message": "private-token"}]))
+            data = [ok(self.row)]
+        elif path == "invoice-detail-batch":
+            assert body == {"loai": 1, "mauSo": "2", "kiHieu": "C26MTT", "danhSach": [self.writes[0]["MTChieu"]]}
+            data = {"invoices": [dict(self.row, maTThaiHDon=4, mccqt="M2-26-TEST")], "notFound": []}
+        else:
+            assert path == "download-invoice"
+            assert body == {"MaSoHDon": "private-id", "MaTraCuu": self.row["mtChieu"]}
+            data = {"data_XML_Base64": base64.b64encode(self.xml).decode(),
+                    "data_PDF_Base64": base64.b64encode(b"%PDF-demo").decode()}
+        return httpx.Response(200, json=ok(data))
+
+
+def login(c, **overrides):
+    response = c.post(ROOT + "/login", json={**LOGIN, **overrides})
+    assert response.is_success and "private-token" not in response.text
+    c.headers["X-OC11-MatBao"] = response.json()["key"]
+    return response.json()
+
+
+@pytest.fixture
+def shop(monkeypatch):
+    p = Provider()
+    monkeypatch.setattr(mb, "today", lambda: "2026-12-29")
+    monkeypatch.setattr(matbao_test, "_sessions", {})
+    monkeypatch.setattr(mb, "client_for_request", lambda: httpx.Client(transport=httpx.MockTransport(p.respond)))
+    with local_client() as c:
+        login(c)
+        yield c, p
+
+
+def preview(c):
+    r = c.post(ROOT + "/runs")
+    assert r.status_code == 200 and r.json()["phase"] == "READY"
+    return ROOT + "/runs/" + r.json()["ref"]
+
+
+def snapshot():
+    with database.connect() as db:
+        return [s for s in db.iterdump() if not s.startswith('INSERT INTO "matbao_demo_runs"')]
+
+
+def test_demo_only_once_and_no_business_changes(shop):
+    c, p = shop
+    before = snapshot()
+    path = preview(c)
+    assert not p.writes
+    assert c.get(path + "/files/pdf").status_code == 409
+    assert c.post(path + "/issue", json={**CONFIRM, "order_id": 1}).status_code == 422
+    assert c.post(path + "/issue", json={"confirm": "2C26TSE"}).status_code == 422
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: c.post(path + "/issue", json=CONFIRM), range(2)))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    item, = p.writes
+    assert item["KHMSHDon"] == "2" and item["KHHDon"] == "C26MTT"
+    assert item["MTChieu"] == item["MaTraCuu"] == path.split("/")[-1]
+    assert len(item["MTChieu"]) == 20 and item["KTraMTChieuTrung"] == 1
+    assert item["LoaiHDon"] == 1 and item["TgTTTBSo"] == 310000
+    assert [v["TgTien"] for v in item["DSHHDVu"]] == [300000, 3000, 7000]
+    assert c.get(path).json()["tax_status"] is None
+    r = c.post(path + "/refresh")
+    assert r.json()["number"] == 88 and r.json()["tax_status"] == 4
+    assert r.json()["tax_code"] == "M2-26-TEST" and "private-id" not in r.text
+    assert c.get(path + "/files/xml").content == p.xml
+    assert c.get(path + "/files/pdf").content.startswith(b"%PDF-")
+    p.xml = p.xml.replace(b"C26MTT", b"C26TSE")
+    assert c.get(path + "/files/pdf").status_code == 502
+    assert snapshot() == before
+    with database.connect() as db:
+        dump = str(list(db.iterdump()))
+        assert all(value not in dump for value in [*LOGIN.values(), "private-token"])
+
+
+@pytest.mark.parametrize("fail", ["timeout", "nested"])
+def test_unknown_can_only_reconcile(shop, fail):
+    c, p = shop
+    path = preview(c)
+    p.fail = fail
+    r = c.post(path + "/issue", json=CONFIRM)
+    assert r.status_code == 502 and "private-token" not in r.text
+    c.post(ROOT + "/logout")
+    assert c.get(path).status_code == 401
+    assert not login(c, MST="other")["history"]
+    assert c.get(path).status_code == 404
+    assert login(c)["history"][0]["phase"] == "UNKNOWN"
+    assert c.post(path + "/issue", json=CONFIRM).status_code == 409
+    assert len(p.writes) == 1
+    p.row["khhDon"] = "C26TSE"
+    assert c.post(path + "/refresh").status_code == 502
+    p.row["khhDon"] = "C26MTT"
+    assert c.post(path + "/refresh").json()["phase"] == "NUMBERED"
+
+
+@pytest.mark.parametrize("change", [{"khmshDon": "1"}, {"khhDon": "C26TSE"}, {"khhDon": "C26MKI"}, {"cLai": 0}])
+def test_recheck_exact_template_and_date(shop, change, monkeypatch):
+    c, p = shop
+    path = preview(c)
+    p.templates[0].update(change)
+    assert c.post(path + "/issue", json=CONFIRM).status_code == 409
+    assert c.post(ROOT + "/runs").status_code == 409
+    monkeypatch.setattr(mb, "today", lambda: "2027-01-01")
+    p.templates = [{"khmshDon": "2", "khhDon": "C26MTT", "cLai": 1}]
+    assert c.post(path + "/issue", json=CONFIRM).status_code == 409
+    assert not p.writes
+
+
+def test_auth_and_origin(shop):
+    c, p = shop
+    assert c.post(ROOT + "/login", json=LOGIN, headers={"Origin": "https://example.org"}).status_code == 403
+    response = c.post(ROOT + "/login", json={**LOGIN, "base": "https://example.org"})
+    assert response.status_code == 422 and "demo-secret" not in response.text
+    p.fail = "redirect"
+    assert c.post(ROOT + "/login", json=LOGIN).status_code == 502
