@@ -515,6 +515,91 @@ def _apply_android_stocktake_event(event: dict[str, Any]) -> None:
         suppress_outbox.reset(token)
 
 
+def _apply_manager_menu_update_event(event: dict[str, Any]) -> None:
+    """Apply a remote MANAGER_MENU_UPDATE event into local SQLite without echo loop."""
+    body = event.get("payload") or {}
+    if not isinstance(body, dict):
+        return
+    sync_uid = str(body.get("sync_uid") or event.get("entity_uid") or "").strip()
+    menu_item_id = body.get("menu_item_id")
+    incoming_version = int(body.get("row_version") or 1)
+
+    token = suppress_outbox.set(True)
+    try:
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = None
+            if sync_uid:
+                row = db.execute(
+                    "SELECT id, name, base_price, is_active, note, row_version FROM menu_items WHERE sync_uid = ? LIMIT 1",
+                    (sync_uid,),
+                ).fetchone()
+            if row is None and menu_item_id is not None:
+                row = db.execute(
+                    "SELECT id, name, base_price, is_active, note, row_version FROM menu_items WHERE id = ? LIMIT 1",
+                    (int(menu_item_id),),
+                ).fetchone()
+            if row is None:
+                return
+
+            local_id = int(row["id"])
+            local_version = int(row["row_version"] or 1)
+            next_name = str(body["name"]).strip() if body.get("name") is not None else row["name"]
+            next_price = int(body["base_price"]) if body.get("base_price") is not None else int(row["base_price"])
+            next_active = int(bool(body["is_active"])) if body.get("is_active") is not None else int(row["is_active"])
+            next_note = body["note"] if "note" in body else row["note"]
+            if isinstance(next_note, str):
+                next_note = next_note.strip() or None
+
+            db.execute(
+                """
+                UPDATE menu_items
+                SET name = ?, base_price = ?, is_active = ?, note = ?,
+                    sync_uid = COALESCE(sync_uid, ?),
+                    row_version = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    next_name,
+                    next_price,
+                    next_active,
+                    next_note,
+                    sync_uid or f"legacy-menu_items-{local_id}",
+                    max(local_version, incoming_version),
+                    local_id,
+                ),
+            )
+
+            options = body.get("options")
+            if isinstance(options, list):
+                for opt in options:
+                    if not isinstance(opt, dict):
+                        continue
+                    extra_price = int(opt.get("extra_price", 0))
+                    is_active = int(bool(opt.get("is_active", True)))
+                    if opt.get("service_option_id") is not None:
+                        db.execute(
+                            """
+                            UPDATE menu_item_options
+                            SET extra_price = ?, is_active = ?
+                            WHERE menu_item_id = ? AND service_option_id = ?
+                            """,
+                            (extra_price, is_active, local_id, int(opt["service_option_id"])),
+                        )
+                    elif opt.get("id") is not None:
+                        db.execute(
+                            """
+                            UPDATE menu_item_options
+                            SET extra_price = ?, is_active = ?
+                            WHERE menu_item_id = ? AND id = ?
+                            """,
+                            (extra_price, is_active, local_id, int(opt["id"])),
+                        )
+    finally:
+        suppress_outbox.reset(token)
+
+
 class CloudSyncWorker:
     def __init__(self, transport: TransportFn | None = None) -> None:
         self._transport = transport or _default_transport
@@ -690,6 +775,8 @@ class CloudSyncWorker:
                         affected_items.extend(_apply_android_purchase_event(event))
                     elif op_type == "ANDROID_STOCKTAKE_CREATE":
                         _apply_android_stocktake_event(event)
+                    elif op_type == "MANAGER_MENU_UPDATE":
+                        _apply_manager_menu_update_event(event)
                 except Exception as ev_exc:
                     logger.exception("Failed applying cloud event seq=%s op=%s: %s", ev_seq, op_type, ev_exc)
                     raise

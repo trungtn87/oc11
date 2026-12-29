@@ -3,6 +3,27 @@ import { handleAndroidPair, handleAndroidPurchase, handleAndroidStocktake } from
 import { authenticateDevice, recordSyncHistory } from "./auth";
 import { errorResponse, getStoreId, jsonResponse } from "./http";
 import {
+  handleManagerAndroidAction,
+  handleManagerDashboard,
+  handleManagerInventory,
+  handleManagerMenuItemPatch,
+  handleManagerMenuList,
+  handleManagerOrderDetail,
+  handleManagerOrders,
+  handleManagerPurchaseDetail,
+  handleManagerPurchases,
+  handleManagerSyncOverview,
+} from "./manager_api";
+import {
+  authenticateManagerSession,
+  handleManagerBootstrap,
+  handleManagerChangePassword,
+  handleManagerLogin,
+  handleManagerLogout,
+  handleManagerMe,
+  requireManagerCsrf,
+} from "./manager_auth";
+import {
   handleCloudSyncStatus,
   handleListConflicts,
   handlePosPull,
@@ -21,6 +42,14 @@ export default {
     const runId = request.headers.get("x-oc11-run") ?? crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
     try {
+      // Static assets fallback for non-API routes (SPA hosted via Workers Static Assets)
+      if (!path.startsWith("/api/")) {
+        if (env.ASSETS) {
+          return await env.ASSETS.fetch(request);
+        }
+        return jsonResponse({ detail: "Không tìm thấy đường dẫn." }, 404);
+      }
+
       // Health probe (public, no secrets)
       if (method === "GET" && path === "/api/health") {
         const meta = await env.DB.prepare(
@@ -33,6 +62,75 @@ export default {
           schema_version: Number(map.get("cloud_schema_version") ?? "0"),
           store_id: map.get("store_id") ?? (map.get("database_id") ?? "").replace(/-/g, "").slice(0, 24),
         });
+      }
+
+      // Remote Manager Web auth routes
+      if (method === "POST" && path === "/api/manager/auth/bootstrap") {
+        return await handleManagerBootstrap(request, env, ctx);
+      }
+      if (method === "POST" && path === "/api/manager/auth/login") {
+        return await handleManagerLogin(request, env);
+      }
+      if (method === "POST" && path === "/api/manager/auth/logout") {
+        requireManagerCsrf(request);
+        return await handleManagerLogout(request, env);
+      }
+      if (method === "GET" && path === "/api/manager/auth/me") {
+        return await handleManagerMe(request, env, ctx);
+      }
+      if (method === "POST" && path === "/api/manager/auth/password") {
+        requireManagerCsrf(request);
+        const user = await authenticateManagerSession(request, env, ctx);
+        return await handleManagerChangePassword(request, env, user);
+      }
+
+      // Remote Manager Web authenticated APIs
+      if (path.startsWith("/api/manager/")) {
+        requireManagerCsrf(request);
+        const user = await authenticateManagerSession(request, env, ctx);
+
+        if (method === "GET" && path === "/api/manager/dashboard") {
+          return await handleManagerDashboard(request, env);
+        }
+        if (method === "GET" && path === "/api/manager/orders") {
+          return await handleManagerOrders(request, env);
+        }
+        const orderMatch = path.match(/^\/api\/manager\/orders\/(\d+)$/);
+        if (method === "GET" && orderMatch) {
+          return await handleManagerOrderDetail(Number(orderMatch[1]), env);
+        }
+        if (method === "GET" && path === "/api/manager/purchases") {
+          return await handleManagerPurchases(request, env);
+        }
+        const purchaseMatch = path.match(/^\/api\/manager\/purchases\/(\d+)$/);
+        if (method === "GET" && purchaseMatch) {
+          return await handleManagerPurchaseDetail(Number(purchaseMatch[1]), env);
+        }
+        if (method === "GET" && path === "/api/manager/inventory") {
+          return await handleManagerInventory(request, env);
+        }
+        if (method === "GET" && path === "/api/manager/menu") {
+          return await handleManagerMenuList(env);
+        }
+        const menuItemMatch = path.match(/^\/api\/manager\/menu\/items\/(\d+)$/);
+        if (method === "PATCH" && menuItemMatch) {
+          return await handleManagerMenuItemPatch(Number(menuItemMatch[1]), request, env, user);
+        }
+        if (method === "GET" && path === "/api/manager/sync/overview") {
+          return await handleManagerSyncOverview(request, env);
+        }
+        if (method === "GET" && path === "/api/manager/conflicts") {
+          return await handleListConflicts(env, url.searchParams.get("status") ?? "OPEN");
+        }
+        const mgrResolveMatch = path.match(/^\/api\/manager\/conflicts\/(\d+)\/resolve$/);
+        if (method === "POST" && mgrResolveMatch) {
+          return await handleResolveConflict(Number(mgrResolveMatch[1]), request, env);
+        }
+        const mgrAndroidMatch = path.match(/^\/api\/manager\/sync\/android\/(status|new|approve|cancel|revoke)$/);
+        if (method === "POST" && mgrAndroidMatch) {
+          return await handleManagerAndroidAction(mgrAndroidMatch[1], request, env);
+        }
+        return jsonResponse({ detail: "Không tìm thấy đường dẫn API Manager." }, 404);
       }
 
       // Android pairing (uses one-time ticket, no bearer token yet)

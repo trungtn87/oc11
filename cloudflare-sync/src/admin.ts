@@ -41,7 +41,7 @@ export async function handleRegisterPos(request: Request, env: Env, ctx: Executi
   );
 }
 
-async function buildDeviceStatus(env: Env, origin: string) {
+export async function buildDeviceStatus(env: Env, origin: string) {
   const storeId = await getStoreId(env.DB);
   const now = unixSeconds();
 
@@ -116,16 +116,12 @@ async function buildDeviceStatus(env: Env, origin: string) {
   };
 }
 
-export async function handleAdminDevices(
+export async function runAdminDeviceAction(
   action: string,
-  request: Request,
+  identifier: string,
   env: Env,
-  ctx: ExecutionContext,
-): Promise<Response> {
-  await authenticateBootstrapOrPos(request, env, ctx);
-  const url = new URL(request.url);
-  const identifier = (url.searchParams.get("identifier") ?? "").trim();
-  const origin = `${url.protocol}//${url.host}`;
+  origin: string,
+): Promise<Record<string, unknown>> {
   const now = unixSeconds();
 
   if (action === "new") {
@@ -187,5 +183,18 @@ export async function handleAdminDevices(
     throw new ApiError(404, "Không tìm thấy thao tác quản trị.");
   }
 
-  return jsonResponse(await buildDeviceStatus(env, origin));
+  return await buildDeviceStatus(env, origin);
+}
+
+export async function handleAdminDevices(
+  action: string,
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  await authenticateBootstrapOrPos(request, env, ctx);
+  const url = new URL(request.url);
+  const identifier = (url.searchParams.get("identifier") ?? "").trim();
+  const origin = `${url.protocol}//${url.host}`;
+  return jsonResponse(await runAdminDeviceAction(action, identifier, env, origin));
 }

@@ -211,3 +211,84 @@ def test_offline_failure_keeps_outbox_pending_and_lan_printing_unaffected(tmp_pa
         [{"items": [{"menu_item_id": 1, "menu_item_option_id": None, "name": "Ốc hương", "quantity": 1}]}],
     )
     assert len(pending) == 1 and pending[0]["quantity"] == 1.0
+
+
+def test_pull_manager_menu_update_applies_without_echo(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_mgr_menu.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        db.execute("INSERT INTO menu_groups(id, name, display_order, is_active) VALUES (1, 'Ốc xào', 1, 1)")
+        db.execute("INSERT INTO units(id, name, is_active) VALUES (3, 'Phần', 1)")
+        db.execute("INSERT INTO service_options(id, name, display_order, is_active) VALUES (1, 'Sốt bơ tỏi', 1, 1)")
+        db.execute(
+            """
+            INSERT INTO menu_items(
+                id, name, menu_group_id, sale_unit_id, base_price, is_active, sync_uid, row_version
+            ) VALUES (1, 'Ốc hương', 1, 3, 75000, 1, 'legacy-menu_items-1', 1)
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO menu_item_options(
+                id, menu_item_id, service_option_id, extra_price, is_active
+            ) VALUES (1, 1, 1, 10000, 1)
+            """
+        )
+
+    pull_events = [
+        {
+            "server_seq": 25,
+            "client_sync_id": "mgr-menu-abc123",
+            "device_id": "manager-web",
+            "entity_type": "MENU_ITEM",
+            "op_type": "MANAGER_MENU_UPDATE",
+            "entity_uid": "legacy-menu_items-1",
+            "payload": {
+                "menu_item_id": 1,
+                "sync_uid": "legacy-menu_items-1",
+                "name": "Ốc hương lớn",
+                "base_price": 85000,
+                "is_active": True,
+                "note": "Cập nhật giá từ xa",
+                "row_version": 2,
+                "options": [
+                    {"id": 1, "service_option_id": 1, "extra_price": 15000, "is_active": True}
+                ],
+            },
+        }
+    ]
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return (
+                200,
+                {},
+                json.dumps({"latest_seq": 25, "open_conflicts": 0, "events": pull_events}).encode("utf-8"),
+            )
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    status = worker.sync_once()
+    assert status["online"] is True
+    assert status["last_seq"] == 25
+
+    with connect() as db:
+        mi = db.execute(
+            "SELECT name, base_price, is_active, note, row_version FROM menu_items WHERE id = 1"
+        ).fetchone()
+        assert mi["name"] == "Ốc hương lớn"
+        assert mi["base_price"] == 85000
+        assert mi["is_active"] == 1
+        assert mi["note"] == "Cập nhật giá từ xa"
+        assert mi["row_version"] == 2
+
+        mio = db.execute("SELECT extra_price, is_active FROM menu_item_options WHERE id = 1").fetchone()
+        assert mio["extra_price"] == 15000
+        assert mio["is_active"] == 1
+
+        # No echo row pushed into sync_outbox
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0

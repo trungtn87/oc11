@@ -2,8 +2,16 @@ export type DeviceRole = "POS_NODE" | "ANDROID_PURCHASE" | "MANAGER_WEB";
 
 export interface Env {
   DB: D1Database;
+  ASSETS?: Fetcher;
   STORE_NAME?: string;
   BOOTSTRAP_ADMIN_SECRET?: string;
+}
+
+export interface CloudManagerUser {
+  id: number;
+  username: string;
+  display_name: string;
+  role: "OWNER" | "MANAGER";
 }
 
 export interface SyncDevice {
