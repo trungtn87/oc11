@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_fund_tx, enqueue_outbox, notify_cloud_sync
 from .business_time import business_day, edited_day, vietnam_time
 from .daily_close import ensure_business_day_open
 from .database import connect
@@ -803,8 +804,11 @@ def create_fund_transaction(
                 "INSERT INTO fund_transaction_requests (client_sync_id, payload_hash, result_json) VALUES (?, ?, ?)",
                 (sync_id, payload_hash, result.model_dump_json(exclude_defaults=True)),
             )
+        for _tx_id in created_ids:
+            enqueue_fund_tx(connection, int(_tx_id), "CREATE")
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="fund-transaction-created")
     return result
 
@@ -918,8 +922,10 @@ def update_fund_voucher(
         )
         record(connection, "VOUCHER_EDIT", "VOUCHER", transaction_id, code=voucher["reference_code"],
                previous=voucher["amount"], amount=payload.amount, direction=voucher["direction"])
+        enqueue_fund_tx(connection, transaction_id, "UPDATE")
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="fund-voucher-updated")
     return {"updated": True}
 
@@ -1091,8 +1097,16 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
         codes = ", ".join(row["reference_code"] for row in vouchers)
         record(connection, "VOUCHER_VOID", "VOUCHER", primary_id, code=codes,
                amount=batch.amount, direction="OUT", count=len(batch.receipts))
+        enqueue_outbox(
+            connection,
+            op_type="FUND_TX_SYNC",
+            entity_type="PURCHASE_BATCH_VOID",
+            entity_uid=f"batch-void-{primary_id}",
+            payload={"action": "VOID_BATCH", "primary_id": primary_id, "codes": codes},
+        )
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="purchase-batch-voided")
     return batch
 
@@ -1128,8 +1142,10 @@ def void_fund_voucher(
         )
         record(connection, "VOUCHER_VOID", "VOUCHER", transaction_id, code=voucher["reference_code"],
                amount=voucher["amount"], direction=voucher["direction"])
+        enqueue_fund_tx(connection, transaction_id, "VOID")
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="fund-voucher-voided")
     return {"deleted": True}
 

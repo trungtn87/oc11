@@ -15,6 +15,7 @@ from . import receipt_image
 from .api_access import is_cashier
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_sale_order, notify_cloud_sync
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import MissingRecipe, record_sale_consumption
@@ -1541,8 +1542,10 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         output = order_to_output(connection, _insert_order(connection, payload))
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="sale-order-created")
     return output
 
@@ -1594,8 +1597,10 @@ def checkout_sale(payload: SaleCheckoutInput) -> SaleOrderOutput:
                VALUES (?, ?, ?, ?)""",
             (sync_id, digest, output.id, output.version),
         )
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason=reason)
@@ -1857,6 +1862,7 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
                previous=existing["total_amount"], amount=total, version=row["version"],
                reference=row["payment_reference_code"],
                collected=actual_received if action == "DEBT_COLLECT" else None)
+        enqueue_sale_order(connection, order_id)
         connection.commit()
 
         # A check-only slip has no kitchen_sent_at. A previous print failure
@@ -1868,6 +1874,7 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
 
             background_tasks.add_task(print_order_reductions, order_id)
 
+    notify_cloud_sync()
     if receipt_image.paid(output) or old_fund_account_id is not None:
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-updated")
@@ -2026,8 +2033,10 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         if payload.request_einvoice:
             ensure_einvoice_enabled(connection)
         output = _settle_order(connection, order, payload, paid_at, request_hash)
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-debt" if payload.payment_method == "DEBT" else "sale-order-paid")
@@ -2111,12 +2120,14 @@ def void_order(
         )
         record(connection, "ORDER_VOID", "ORDER", order_id, code=order["order_code"],
                amount=order["total_amount"], reason=reason_clean)
+        enqueue_sale_order(connection, order_id)
         connection.commit()
 
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
 
+    notify_cloud_sync()
     if order["status"] == "PAID" and order["settlement_status"] == "PAID":
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-voided")

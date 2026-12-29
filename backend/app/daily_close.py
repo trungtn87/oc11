@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_outbox, notify_cloud_sync
 from .business_time import VIETNAM, business_day, vietnam_now
 from .database import connect
 from .report_queries import FLOWS, bounds, period, rows
@@ -184,6 +185,14 @@ def reopen_day(form: Reopening):
             (day, saved, reason, vietnam_now()),
         ).lastrowid
         record(db, "DAY_REOPEN", "DAY", day, code=day, reason=reason)
+        enqueue_outbox(
+            db,
+            op_type="DAILY_CLOSE_SYNC",
+            entity_type="DAILY_REOPENING",
+            entity_uid=f"reopen-{day}-{reopening}",
+            payload={"business_day": day, "reconciliation_id": saved, "reason": reason},
+        )
+    notify_cloud_sync()
     request_backup(reason="daily-reopening")
     return {"id": reopening}
 
@@ -234,5 +243,13 @@ def save_close(form: Reconciliation):
                 form.note.strip(),
             ),
         ).lastrowid
+        enqueue_outbox(
+            db,
+            op_type="DAILY_CLOSE_SYNC",
+            entity_type="DAILY_RECONCILIATION",
+            entity_uid=f"close-{form.day.isoformat()}-{saved}",
+            payload={"business_day": form.day.isoformat(), "reconciliation_id": saved, "note": form.note.strip()},
+        )
+    notify_cloud_sync()
     request_backup(reason="daily-reconciliation")
     return {"id": saved}

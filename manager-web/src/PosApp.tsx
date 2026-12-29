@@ -74,6 +74,7 @@ import type { PosQuickAction } from "./PosQuickActions";
 import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
 import ReceiptImageButton from "./ReceiptImageButton";
 import PaymentQrPanel from "./PaymentQrPanel";
+import CloudSyncBadge from "./CloudSyncBadge";
 
 type PosAccount = Pick<FundAccount, "id" | "name" | "type" | "account_number" | "is_active" | "is_default">;
 type PosOption = Pick<MenuItemOption, "id" | "service_option_name" | "is_active" | "sale_price">;
@@ -1206,6 +1207,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
           </button>
         </nav>
         <div className="pos-topbar-spacer" />
+        <CloudSyncBadge />
         <ReceiptImageButton order={lastReceipt} latest pos />
         <PosUtilityMenu
           dark={posTheme === "dark"}

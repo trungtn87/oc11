@@ -22,6 +22,7 @@ import { useAccess } from "./SessionGate";
 import { request } from "./api";
 import { pageTitles, type PageKey } from "./navigation";
 import { useBackupWarning } from "./useBackupWarning";
+import CloudSyncBadge from "./CloudSyncBadge";
 import Dashboard from "./Dashboard";
 import ItemGroupsPage from "./ItemGroupsPage";
 import UnitsPage from "./UnitsPage";
@@ -392,6 +393,7 @@ function App() {
           </div>
 
           <div className="topbar-right">
+            <CloudSyncBadge />
             <div className="today-chip">
               <CalendarOutlined />
               <span>Hôm nay: {today}</span>

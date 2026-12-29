@@ -1,0 +1,213 @@
+"""Tests for Hybrid Local-First Cloudflare Sync (outbox, push, pull, conflicts, LAN printers intact)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.app import cloud_sync
+from backend.app.database import connect, init_db
+from backend.app.pos_printing import unsent_items
+from backend.app.purchase_receipts import PurchaseReceiptInput, purchase_hash
+from backend.app.stocktake import StocktakeBatchInput, fingerprint
+
+
+def _seed_basic(db: sqlite3.Connection) -> None:
+    db.execute("INSERT INTO item_groups(id, name, is_active) VALUES (1, 'Hải sản', 1)")
+    db.execute("INSERT INTO units(id, name, is_active) VALUES (1, 'kg', 1), (2, 'g', 1)")
+    db.execute(
+        "INSERT INTO items(id, name, item_group_id, default_unit_id, smallest_unit_id, is_active, is_stock_tracked) "
+        "VALUES (1, 'Ốc hương', 1, 1, 2, 1, 1)"
+    )
+    db.execute(
+        "INSERT INTO item_unit_conversions(item_id, unit_id, quantity_in_smallest_unit, is_active) "
+        "VALUES (1, 1, 1000, 1), (1, 2, 1, 1)"
+    )
+    db.execute("INSERT INTO suppliers(id, name) VALUES (1, 'Chợ hải sản')")
+    db.execute(
+        "INSERT INTO fund_accounts(id, name, type, current_balance, is_active, is_default) "
+        "VALUES (1, 'Tiền mặt', 'CASH', 5000000, 1, 1)"
+    )
+    db.execute(
+        "INSERT INTO app_meta(key, value) VALUES ('cloud_sync_enabled', '1'), "
+        "('cloud_sync_url', 'https://oc11-sync-api.test.workers.dev'), "
+        "('cloud_sync_token', '" + ("a" * 64) + "')"
+    )
+
+
+def test_offline_outbox_push_and_pull_android_events(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_cloud.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        # 1. Simulate offline sale order queued inside local transaction
+        db.execute(
+            """
+            INSERT INTO sales_orders (
+                order_code, order_time, business_day, status, total_amount, version,
+                order_type, settlement_status
+            ) VALUES ('BH000001', '2026-12-29T18:00:00', '2026-12-29', 'OPEN', 120000, 1, 'DINE_IN', 'DEBT')
+            """
+        )
+        order_id = db.execute("SELECT id FROM sales_orders WHERE order_code = 'BH000001'").fetchone()[0]
+        sync_id = cloud_sync.enqueue_sale_order(db, order_id)
+        assert sync_id is not None
+
+    # Mock remote Worker transport
+    pushed_batches: list[dict] = []
+    purchase_doc = {
+        "client_sync_id": "mb-cloud-pr-001",
+        "supplier_id": 1,
+        "receipt_time": "2026-12-29T09:00",
+        "description": "Nhập chợ sáng",
+        "shipping_fee": 30000,
+        "goods_payable_amount": 450000,
+        "payment_status": "DEBT",
+        "items": [{"item_id": 1, "unit_id": 1, "quantity": 2.0, "unit_price": 225500}],
+    }
+    pr_hash = purchase_hash(PurchaseReceiptInput.model_validate(purchase_doc))
+
+    stk_doc = {
+        "client_sync_id": "mb-cloud-stk-001",
+        "reason": "Kiểm kho trưa",
+        "items": [{"item_id": 1, "expected_quantity": 2000.0, "expected_revision": 1, "actual_quantity": 1900.0}],
+    }
+    stk_hash = fingerprint(StocktakeBatchInput.model_validate(stk_doc))
+
+    remote_events = [
+        {
+            "server_seq": 10,
+            "client_sync_id": "mb-cloud-pr-001",
+            "device_id": "and-1",
+            "entity_type": "PURCHASE_RECEIPT",
+            "op_type": "ANDROID_PURCHASE_CREATE",
+            "payload": {
+                "receipt_code": "NK-MB-20261229-001",
+                "payload": purchase_doc,
+                "payload_hash": pr_hash,
+            },
+        },
+        {
+            "server_seq": 11,
+            "client_sync_id": "mb-cloud-stk-001",
+            "device_id": "and-1",
+            "entity_type": "STOCKTAKE",
+            "op_type": "ANDROID_STOCKTAKE_CREATE",
+            "payload": {
+                "adjustment_code": "KK-MB-20261229-001",
+                "adjustment_time": "2026-12-29T12:00:00",
+                "payload": stk_doc,
+                "payload_hash": stk_hash,
+                "items_resolved": [
+                    {"item_id": 1, "currentQty": 2000.0, "actualQty": 1900.0, "delta": -100.0}
+                ],
+            },
+        },
+    ]
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        assert headers.get("User-Agent") == "OC11-POS/1.0"
+        if method == "POST" and url.endswith("/api/cloud-sync/push"):
+            data = json.loads(body.decode("utf-8"))
+            pushed_batches.append(data)
+            return (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "results": [
+                            {
+                                "client_sync_id": op["client_sync_id"],
+                                "status": "APPLIED",
+                                "server_seq": 9,
+                            }
+                            for op in data["operations"]
+                        ]
+                    }
+                ).encode("utf-8"),
+            )
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return (
+                200,
+                {},
+                json.dumps({"latest_seq": 11, "open_conflicts": 0, "events": remote_events}).encode("utf-8"),
+            )
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    status = worker.sync_once()
+    assert status["online"] is True
+    assert status["pending_outbox"] == 0
+    assert status["last_seq"] == 11
+    assert len(pushed_batches) == 1
+
+    # Verify pulled purchase (with DEBT rounding -1000) & stocktake landed accurately
+    with connect() as db:
+        pr = db.execute(
+            "SELECT receipt_code, goods_total, goods_rounding_amount, total_amount, actual_paid_amount "
+            "FROM purchase_receipts WHERE client_sync_id = 'mb-cloud-pr-001'"
+        ).fetchone()
+        assert pr is not None
+        assert pr["receipt_code"] == "NK-MB-20261229-001"
+        assert pr["goods_total"] == 451000
+        assert pr["goods_rounding_amount"] == -1000
+        assert pr["total_amount"] == 481000
+        assert pr["actual_paid_amount"] is None
+
+        sa = db.execute(
+            "SELECT adjustment_code FROM stock_adjustments WHERE client_sync_id = 'mb-cloud-stk-001'"
+        ).fetchone()
+        assert sa["adjustment_code"] == "KK-MB-20261229-001"
+
+        qty = db.execute("SELECT SUM(quantity_delta) FROM inventory_movements WHERE item_id = 1").fetchone()[0]
+        assert qty == 1900.0
+
+        # Pulled Android events MUST NOT echo back into sync_outbox
+        outbox_rows = db.execute("SELECT client_sync_id, status FROM sync_outbox").fetchall()
+        assert len(outbox_rows) == 1
+        assert outbox_rows[0]["status"] == "SYNCED"
+
+    # Second pull of same events must be idempotent (no duplicate stock movement)
+    worker.sync_once()
+    with connect() as db:
+        qty2 = db.execute("SELECT SUM(quantity_delta) FROM inventory_movements WHERE item_id = 1").fetchone()[0]
+        assert qty2 == 1900.0
+
+
+def test_offline_failure_keeps_outbox_pending_and_lan_printing_unaffected(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_offline.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-offline-1",
+            payload={"order_code": "BH000099"},
+        )
+
+    def offline_transport(*args, **kwargs):
+        raise OSError("Network unreachable")
+
+    worker = cloud_sync.CloudSyncWorker(transport=offline_transport)
+    status = worker.sync_once()
+    assert status["online"] is False
+    assert status["pending_outbox"] == 1
+    assert "Network unreachable" in (status["last_error"] or "")
+
+    # LAN kitchen printing helper still works identically with zero cloud dependency
+    pending = unsent_items(
+        [{"menu_item_id": 1, "menu_item_option_id": None, "name": "Ốc hương", "quantity": 2}],
+        [{"items": [{"menu_item_id": 1, "menu_item_option_id": None, "name": "Ốc hương", "quantity": 1}]}],
+    )
+    assert len(pending) == 1 and pending[0]["quantity"] == 1.0

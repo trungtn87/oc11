@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 
 def get_db_path() -> Path:
@@ -1846,6 +1846,95 @@ def init_db() -> None:
                 host TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
             )
         """)
+        init_cloud_sync_schema(connection)
         # Commit the version with the final schema changes, never downgrade it.
         if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+CLOUD_SYNC_ENTITY_TABLES = (
+    "sales_orders",
+    "purchase_receipts",
+    "stock_adjustments",
+    "fund_transactions",
+    "items",
+    "menu_items",
+    "suppliers",
+    "customers",
+    "employees",
+    "item_groups",
+    "menu_groups",
+    "units",
+    "recipes",
+    "restaurant_areas",
+    "restaurant_tables",
+    "fund_accounts",
+    "fund_transaction_categories",
+    "sale_surcharge_presets",
+    "service_options",
+)
+
+
+def init_cloud_sync_schema(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS sync_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_sync_id TEXT NOT NULL UNIQUE,
+            op_type TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_uid TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            expected_version INTEGER,
+            occurred_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+                CHECK(status IN ('PENDING', 'SYNCED', 'CONFLICT', 'FAILED')),
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            server_seq INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            synced_at TEXT
+        )
+    """)
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sync_outbox_status_id "
+        "ON sync_outbox(status, id)"
+    )
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS sync_conflicts_local (
+            id INTEGER PRIMARY KEY,
+            conflict_type TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_ref TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            client_sync_id TEXT,
+            local_payload_json TEXT NOT NULL,
+            server_state_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            resolution_note TEXT,
+            created_at TEXT,
+            resolved_at TEXT
+        )
+    """)
+    for table in CLOUD_SYNC_ENTITY_TABLES:
+        cols = {
+            row["name"]
+            for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+        }
+        if not cols:
+            continue
+        if "sync_uid" not in cols:
+            connection.execute(f'ALTER TABLE "{table}" ADD COLUMN sync_uid TEXT')
+        if "row_version" not in cols:
+            connection.execute(
+                f'ALTER TABLE "{table}" ADD COLUMN row_version INTEGER NOT NULL DEFAULT 1'
+            )
+        if "updated_at" not in cols:
+            connection.execute(f'ALTER TABLE "{table}" ADD COLUMN updated_at TEXT')
+        connection.execute(
+            f'CREATE UNIQUE INDEX IF NOT EXISTS "ux_{table}_sync_uid" '
+            f'ON "{table}"(sync_uid) WHERE sync_uid IS NOT NULL'
+        )
+        connection.execute(
+            f"UPDATE \"{table}\" SET sync_uid = 'legacy-{table}-' || id WHERE sync_uid IS NULL"
+        )
