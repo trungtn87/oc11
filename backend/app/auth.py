@@ -46,6 +46,8 @@ _CASHIER = {
     ("POST", "/api/pos/orders/{order_id}/print-estimate"),
     ("POST", "/api/pos/orders/{order_id}/print-receipt"),
     ("POST", "/api/backup/pos-reports"),
+    ("GET", "/api/cloud-sync/status"),
+    ("POST", "/api/cloud-sync/sync-now"),
 }
 
 Role = Literal["MANAGER", "CASHIER"]

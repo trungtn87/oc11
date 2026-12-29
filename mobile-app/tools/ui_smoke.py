@@ -130,7 +130,7 @@ def tap_node(node):
 
 
 def tap(text=None, contains=None, cls=None, scroll=False, last=False):
-    assert text != "Đồng bộ với máy tính", "The smoke flow must stay offline"
+    assert text not in ("Đồng bộ với máy tính", "Đồng bộ Cloud"), "The smoke flow must stay offline"
     tap_node(find(text, contains, cls, scroll, last))
 
 
@@ -318,12 +318,12 @@ def scanner_flow():
     # compilation alone does not guarantee its permission helpers exist in DEX.
     before = payloads("receipts")
     shell(f"pm grant {PACKAGE} android.permission.CAMERA")
-    tap("Quét mã PC", cls="Button", scroll=True)
+    tap("Quét mã kết nối", cls="Button", scroll=True)
     find("Quét mã trên máy thu ngân")
     snapshot("01c-qr-camera")
     assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-b", "crash"), "Camera crashed"
     shell("input keyevent 4")
-    find("Quét mã PC", cls="Button", scroll=True)
+    find("Quét mã kết nối", cls="Button", scroll=True)
     assert before == payloads("receipts"), "Opening the scanner changed the queue"
 
 

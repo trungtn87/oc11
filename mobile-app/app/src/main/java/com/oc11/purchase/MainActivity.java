@@ -279,9 +279,14 @@ public class MainActivity extends Activity {
         syncButton.removeCallbacks(watchSync);
         retryScan.setVisibility(!busy && pc.getBoolean("failed", false) && pc.contains("pin") ? View.VISIBLE : View.GONE);
         syncButton.setEnabled(!busy);
-        syncButton.setText(!pc.contains("pin") ? "Quét mã PC" : pc.getBoolean("reload", false)
-                ? "Tải lại dữ liệu" : pc.getBoolean("failed", false) ? "Thử lại" : "Đồng bộ với máy tính");
-        connectionText.setText(pc.getString("name", "Chưa ghép máy tính") + "\n"
+        boolean isCloud = "cloud".equals(pc.getString("mode", ""));
+        syncButton.setText(!pc.contains("pin") ? "Quét mã kết nối" : pc.getBoolean("reload", false)
+                ? "Tải lại dữ liệu" : pc.getBoolean("failed", false) ? "Thử lại"
+                : isCloud ? "Đồng bộ Cloud" : "Đồng bộ với máy tính");
+        String label = pc.contains("pin")
+                ? (isCloud ? "Cloud · " : "") + pc.getString("name", "Quán Ốc 11")
+                : "Chưa ghép thiết bị";
+        connectionText.setText(label + "\n"
                 + pc.getString("summary", "Mở Cài đặt → Kết nối Android trên PC."));
         if (busy) watchSync.run();
         pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập · " +
@@ -860,13 +865,19 @@ public class MainActivity extends Activity {
         if (raw == null) return;
         try {
             JSONObject qr = new JSONObject(raw);
-            String pin = qr.getString("pin");
-            if (!pin.matches("[a-f0-9]{64}") || !pin.substring(0, 24).equals(qr.getString("pc"))
-                    || qr.getJSONArray("ips").length() == 0 || !qr.has("ticket")) throw new Exception();
+            String targetKey;
+            if (SyncRun.isCloudQr(qr)) {
+                targetKey = qr.getString("pc");
+            } else {
+                String pin = qr.getString("pin");
+                if (!pin.matches("[a-f0-9]{64}") || !pin.substring(0, 24).equals(qr.getString("pc"))
+                        || qr.getJSONArray("ips").length() == 0 || !qr.has("ticket")) throw new Exception();
+                targetKey = pin;
+            }
             String previous = SyncRun.prefs(this).getString("pin", "");
-            if (!previous.isEmpty() && !previous.equals(pin)) {
-                ui.show(ui.dialog("Khóa PC đã thay đổi")
-                        .setMessage("Đã dừng kết nối. Kiểm tra PC gốc và dữ liệu trước khi ghép lại.")
+            if (!previous.isEmpty() && !previous.equals(targetKey)) {
+                ui.show(ui.dialog("Nguồn kết nối đã thay đổi")
+                        .setMessage("Đã dừng kết nối. Kiểm tra đúng quán/máy gốc và dữ liệu trước khi ghép lại.")
                         .setNegativeButton("Đóng", null)
                         .setPositiveButton("Ghép lại", (d,w) -> {
                             if (store.pendingCount() + store.pendingStocktakeCount() > 0) {
@@ -877,15 +888,17 @@ public class MainActivity extends Activity {
                         }));
             } else confirmPc(qr, false);
         } catch (Exception err) {
-            Toast.makeText(this, "Hãy quét mã do OC11 trên PC tạo.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Hãy quét mã do OC11 trên màn hình quản lý tạo.", Toast.LENGTH_LONG).show();
         }
     }
 
     private void confirmPc(JSONObject qr, boolean changed) {
-        ui.show(ui.dialog("Xác nhận máy thu ngân")
+        boolean cloud = SyncRun.isCloudQr(qr);
+        ui.show(ui.dialog(cloud ? "Xác nhận kết nối Cloud" : "Xác nhận máy thu ngân")
                 .setMessage(qr.optString("name") + " · " + qr.optString("pc").substring(0, 8)
-                        + "\nChỉ tải danh mục sau khi PC duyệt. Phiếu sẽ được gửi khi bấm Đồng bộ."
-                        + (changed ? "\nXác nhận đây là đúng máy thu ngân đã thay khóa." : ""))
+                        + (cloud ? "\nĐồng bộ trực tiếp qua HTTPS Cloudflare (dùng được cả 4G/Wi-Fi ngoài quán)." : "")
+                        + "\nChỉ tải danh mục sau khi quản lý duyệt. Phiếu sẽ được gửi khi bấm Đồng bộ."
+                        + (changed ? "\nXác nhận đây là đúng nguồn dữ liệu mới." : ""))
                 .setNegativeButton("Hủy", null)
                 .setPositiveButton("Ghép máy", (d,w) -> {
                     SyncRun.start(this, qr, true);

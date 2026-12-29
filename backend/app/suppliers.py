@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, enqueue_outbox, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
@@ -194,7 +195,9 @@ def create_supplier(payload: SupplierInput) -> SupplierOutput:
             """,
             (cursor.lastrowid,),
         ).fetchone()
+        enqueue_catalog_row(connection, "suppliers", int(cursor.lastrowid))
 
+    notify_cloud_sync()
     request_backup(reason="supplier-created")
     return row_to_output(row, can_delete=True)
 
@@ -260,8 +263,10 @@ def update_supplier(
             (supplier_id,),
         ).fetchone()
 
+        enqueue_catalog_row(connection, "suppliers", supplier_id)
         can_delete = not linked_supplier_ids(connection, supplier_id)
 
+    notify_cloud_sync()
     request_backup(reason="supplier-updated")
     return row_to_output(row, can_delete=can_delete)
 
@@ -293,7 +298,15 @@ def delete_supplier(supplier_id: int) -> dict[str, bool]:
             "DELETE FROM suppliers WHERE id = ?",
             (supplier_id,),
         )
+        enqueue_outbox(
+            connection,
+            op_type="CATALOG_SYNC",
+            entity_type="SUPPLIERS",
+            entity_uid=f"legacy-suppliers-{supplier_id}",
+            payload={"table": "suppliers", "deleted": True, "id": supplier_id},
+        )
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="supplier-deleted")
     return {"deleted": True}

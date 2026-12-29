@@ -48,4 +48,13 @@ public class SyncRunTest {
         assertEquals(SyncRun.ACTION_SEND,
                 SyncRun.planStocktakeAction(LocalStore.READY, ids(4), ids(1), ids(2), ids(3)));
     }
+
+    @Test public void cloudUrlValidationAllowsOnlyCleanHttpsUrls() {
+        assertTrue(ApiClient.isValidCloudUrl("https://oc11-sync-api.trungtn87.workers.dev"));
+        assertTrue(ApiClient.isValidCloudUrl("https://pos-api.example.com/"));
+        assertFalse(ApiClient.isValidCloudUrl("http://oc11-sync-api.trungtn87.workers.dev"));
+        assertFalse(ApiClient.isValidCloudUrl("https://oc11-sync-api.trungtn87.workers.dev?x=1"));
+        assertFalse(ApiClient.isValidCloudUrl(""));
+        assertFalse(ApiClient.isValidCloudUrl(null));
+    }
 }

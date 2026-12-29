@@ -16,6 +16,9 @@ manager-web/dist/
 manager-web/*.tsbuildinfo
 manager-web/test-results/
 manager-web/playwright-report/
+cloudflare-sync/node_modules/
+cloudflare-sync/dist/
+cloudflare-sync/web/dist/
 
 # Packaging
 /build/

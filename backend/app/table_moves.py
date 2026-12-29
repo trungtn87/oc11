@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_sale_order, notify_cloud_sync
 from .database import connect
 from .pos import kitchen_lock_for, pending_kitchen_ticket
 from .sales import (
@@ -125,7 +126,9 @@ def move_table(order_id: int, payload: MoveInput) -> MoveResult:
         ).fetchone()
         record(db, "ORDER_MOVE", "ORDER", order_id, code=order["order_code"],
                from_table=order["table_name"], to_table=updated["table_name"])
+        enqueue_sale_order(db, order_id)
         result = MoveResult(move=dict(move), order=order_to_output(db, updated))
 
+    notify_cloud_sync()
     request_backup(reason="sale-order-moved")
     return result

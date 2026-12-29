@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_stock_adjustment, notify_cloud_sync
 from .business_time import vietnam_now, vietnam_time
 from .database import connect
 from .numeric_inputs import NonNegativeQuantity
@@ -662,6 +663,7 @@ def create_stock_adjustment(
             (adjustment_id,),
         ).fetchone()
 
+        enqueue_stock_adjustment(connection, adjustment_id)
         output = StockAdjustmentOutput(
             id=adjustment_id,
             adjustment_code=adjustment_code,
@@ -677,5 +679,6 @@ def create_stock_adjustment(
             created_at=created["created_at"],
         )
 
+    notify_cloud_sync()
     request_backup(reason="stock-adjustment-created")
     return output

@@ -54,14 +54,48 @@ final class ApiClient {
         }
     }
 
-    final String pin, pc, token, run;
+    final String pin, pc, token, run, cloudUrl;
     final SSLContext tls;
     String ip;
     int status;
     String tag;
 
+    static boolean isValidCloudUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (!trimmed.startsWith("https://")) return false;
+        try {
+            URL parsed = new URL(trimmed);
+            String host = parsed.getHost();
+            return "https".equalsIgnoreCase(parsed.getProtocol())
+                    && host != null && !host.isEmpty()
+                    && parsed.getQuery() == null && parsed.getRef() == null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static ApiClient forCloud(String cloudUrl, String storeId, String token, String run) throws Exception {
+        if (!isValidCloudUrl(cloudUrl)) throw new Exception("Địa chỉ Cloud phải dùng HTTPS.");
+        if (storeId == null || !storeId.matches("[a-zA-Z0-9]{8,64}"))
+            throw new Exception("Mã cửa hàng không hợp lệ.");
+        String normalized = cloudUrl.trim();
+        while (normalized.endsWith("/")) normalized = normalized.substring(0, normalized.length() - 1);
+        return new ApiClient(normalized, storeId, token, run, true);
+    }
+
+    private ApiClient(String cloudUrl, String storeId, String token, String run, boolean cloudMode) {
+        this.cloudUrl = cloudMode ? cloudUrl : null;
+        this.pin = storeId;
+        this.pc = storeId.length() >= 24 ? storeId.substring(0, 24) : storeId;
+        this.token = token;
+        this.run = run;
+        this.tls = null;
+    }
+
     ApiClient(String pin, String token, String run) throws Exception {
         if (!pin.matches("[a-f0-9]{64}")) throw new Exception("Cần quét lại mã PC.");
+        this.cloudUrl = null;
         this.pin = pin;
         this.pc = pin.substring(0, 24);
         this.token = token;
@@ -82,23 +116,36 @@ final class ApiClient {
         }}, null);
     }
 
+    boolean isCloud() {
+        return cloudUrl != null;
+    }
+
     JSONObject call(String path, JSONObject body, String etag) throws Exception {
         status = 0;
-        if (!local(ip)) throw new IOException("IPv4");
         boolean probe = path.equals("identity") || path.equals("pair");
-        HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + ip + ":8443/api/sync/" + path)
-                .openConnection(Proxy.NO_PROXY);
-        c.setSSLSocketFactory(tls.getSocketFactory());
-        // SPKI is enforced in the TLS handshake, before any headers or body are transmitted.
-        c.setHostnameVerifier((host, session) -> host.equals(ip));
+        HttpsURLConnection c;
+        if (isCloud()) {
+            c = (HttpsURLConnection) new URL(cloudUrl + "/api/sync/" + path)
+                    .openConnection();
+            c.setConnectTimeout(probe ? 6000 : 10000);
+            c.setReadTimeout(probe ? 8000 : 25000);
+        } else {
+            if (!local(ip)) throw new IOException("IPv4");
+            c = (HttpsURLConnection) new URL("https://" + ip + ":8443/api/sync/" + path)
+                    .openConnection(Proxy.NO_PROXY);
+            c.setSSLSocketFactory(tls.getSocketFactory());
+            // SPKI is enforced in the TLS handshake, before any headers or body are transmitted.
+            c.setHostnameVerifier((host, session) -> host.equals(ip));
+            c.setConnectTimeout(probe ? 1800 : 4000);
+            c.setReadTimeout(probe ? 2400 : 15000);
+        }
         c.setInstanceFollowRedirects(false);
         c.setUseCaches(false);
+        c.setRequestProperty("User-Agent", "OC11-Android/1.0");
         c.setRequestProperty("X-OC11-Run", run);
         c.setRequestProperty("Accept-Encoding", "identity");
         if (!path.equals("pair")) c.setRequestProperty("Authorization", "Bearer " + token);
         if (etag != null) c.setRequestProperty("If-None-Match", etag);
-        c.setConnectTimeout(probe ? 1800 : 4000);
-        c.setReadTimeout(probe ? 2400 : 15000);
         try {
             if (body != null) {
                 byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
