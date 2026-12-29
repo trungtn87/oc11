@@ -1,11 +1,19 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
 import type { TableProps } from "antd";
 import { createEmployee, getEmployees, stopEmployee, updateEmployee } from "./api";
+import { DongInput, parseDong } from "./DongInput";
 import { displayDate, formatCurrency, shopToday } from "./employeeFormat";
 import type { Employee, EmployeeInput } from "./employeeTypes";
 
-type ProfileForm = EmployeeInput & { code: string; start_date: string };
+type ProfileForm = { code: string; name: string; start_date: string; monthly_salary: string };
+
+const MAX_MONTHLY_SALARY = 1_000_000_000_000;
+
+function parseSalary(text?: string) {
+  const salary = parseDong(text);
+  return salary !== null && salary <= MAX_MONTHLY_SALARY ? salary : null;
+}
 
 export default function EmployeesPage() {
   const [rows, setRows] = useState<Employee[]>([]);
@@ -16,6 +24,7 @@ export default function EmployeesPage() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [form] = Form.useForm<ProfileForm>();
+  const salary = parseSalary(Form.useWatch("monthly_salary", form));
   const [messageApi, messageHolder] = message.useMessage();
   const [modalApi, modalHolder] = Modal.useModal();
 
@@ -40,7 +49,7 @@ export default function EmployeesPage() {
         code: employee.id,
         name: employee.name,
         start_date: employee.start_date ?? "",
-        monthly_salary: employee.upcoming_salary ?? employee.monthly_salary ?? undefined
+        monthly_salary: String(employee.upcoming_salary ?? employee.monthly_salary ?? "")
       });
     } else {
       form.setFieldValue("start_date", shopToday());
@@ -49,9 +58,11 @@ export default function EmployeesPage() {
   }
 
   async function save(values: ProfileForm) {
+    const monthlySalary = parseSalary(values.monthly_salary);
+    if (monthlySalary === null || saving) return;
     setSaving(true);
     try {
-      const profile = { name: values.name, monthly_salary: values.monthly_salary };
+      const profile: EmployeeInput = { name: values.name, monthly_salary: monthlySalary };
       if (editing) {
         await updateEmployee(editing.id, profile);
       } else {
@@ -145,12 +156,15 @@ export default function EmployeesPage() {
         </Form.Item>
         <Form.Item name="monthly_salary" label={editing?.upcoming_salary != null ? "Lương tháng đã lên lịch" : "Lương tháng (₫)"}
           extra={editing?.monthly_salary != null && editing.is_active ? "Thay đổi lương áp dụng từ đầu tháng sau." : undefined}
-          rules={[{ required: true, message: "Nhập lương tháng." }]}>
-          <InputNumber min={0} max={1_000_000_000_000} precision={0} disabled={editing?.is_active === false && editing.monthly_salary !== null}
+          rules={[{
+            required: true, type: "number", transform: parseSalary,
+            message: `Nhập số đồng nguyên từ 0 đến ${formatCurrency(MAX_MONTHLY_SALARY)}, ví dụ 9.000.000.`
+          }]}>
+          <DongInput controls={false} disabled={editing?.is_active === false && editing.monthly_salary !== null}
             style={{ width: "100%" }} />
         </Form.Item>
         <Space wrap>
-          <Button type="primary" htmlType="submit" loading={saving}>Lưu</Button>
+          <Button type="primary" htmlType="submit" loading={saving} disabled={salary === null}>Lưu</Button>
           <Button disabled={saving} onClick={() => setEditing(undefined)}>Hủy</Button>
           {editing?.is_active && <Button danger disabled={saving} onClick={() => confirmStop(editing)}>Ngừng làm</Button>}
         </Space>
