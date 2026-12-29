@@ -11,20 +11,29 @@ async function openLedger(page: Page, selection = true) {
   };
   const snapshot = {
     id: 9, period_start: period.start, period_end: period.end, grouping_mode: "DAILY",
-    book_code: "S1a-HKD", recorded_at: "2026-03-31T23:00:00", header_info: header,
+    book_code: "S1a-HKD", recorded_at: "2026-03-31T23:00:00", header_info: { ...header },
     excluded_orders: 2, excluded_revenue: 300_000_000, ledger_revenue: 800_000_000,
     rows_snapshot: { rows: [] },
   };
+  const writes: unknown[] = [];
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === base + "/settings" && route.request().method() === "PUT") {
+      const data = route.request().postDataJSON();
+      writes.push(data);
+      Object.assign(header, data);
+      return route.fulfill({ json: header });
+    }
+    const ratio = 1_100_000_000 / header.annual_threshold;
     if (url.pathname === base + "/summary") return route.fulfill({ json: {
-      header, period, book_code: "S1a-HKD", rows: [], warnings: ["Doanh thu POS đã vượt ngưỡng."],
+      header, period, book_code: "S1a-HKD", rows: [],
+      warnings: ratio >= 1 ? ["Doanh thu POS đã đạt hoặc vượt ngưỡng."] : [],
       totals: {
         pos_revenue: 1_100_000_000, ledger_revenue: 900_000_000, excluded_revenue: 200_000_000,
         total_orders: 2, included_orders: 1, excluded_orders: 1,
       },
       ytd: {
-        year: 2026, status: "EXCEEDED", ratio: 1.1, annual_threshold: header.annual_threshold,
+        year: 2026, status: ratio >= 1 ? "EXCEEDED" : "SAFE", ratio, annual_threshold: header.annual_threshold,
         pos_revenue: 1_100_000_000, ledger_revenue: 900_000_000, excluded_revenue: 200_000_000,
       },
     } });
@@ -49,7 +58,59 @@ async function openLedger(page: Page, selection = true) {
   await menu.getByText("Báo cáo", { exact: true }).click();
   await menu.getByText("Sổ S1a-HKD", { exact: true }).click();
   await expect(page.locator(".tl-metrics")).toBeVisible();
+  return writes;
 }
+
+test("annual threshold rejects malformed amounts without submitting the previous value", async ({ page }) => {
+  const writes = await openLedger(page, false);
+  await page.getByRole("tab", { name: /Cài đặt & Lịch sử chốt/ }).click();
+  const threshold = page.getByLabel(/Ngưỡng doanh thu năm/);
+  const save = page.getByRole("button", { name: "Lưu thông tin đầu sổ" });
+  await expect(threshold).toHaveValue("1.000.000.000");
+  await expect(save).toBeEnabled();
+  for (const text of ["800000000.00", "8.00.000.000", "800.000.000,00", "8e8", "-500", "0", " ", ""]) {
+    await threshold.fill(text);
+    await threshold.blur();
+    await expect(threshold).toHaveValue(text);
+    await expect(threshold).toHaveAttribute("aria-invalid", "true");
+    await expect(save).toBeDisabled();
+  }
+  await threshold.fill("100.000.000.001");
+  await threshold.press("Enter");
+  await expect(save).toBeDisabled();
+  await expect(threshold).toHaveValue("100.000.000.001");
+  expect(writes).toEqual([]);
+  await threshold.fill("1 100 000 000 đ");
+  await threshold.blur();
+  await expect(threshold).toHaveValue("1.100.000.000");
+  await save.click();
+  const ytd = page.locator(".tl-metric").filter({ hasText: "POS lũy kế" });
+  await expect(ytd).toContainText("Ngưỡng 1.100.000.000 đ");
+  await expect(ytd).toContainText("100.0%");
+  expect(writes).toEqual([{
+    business_name: "Ốc 11", tax_code: "", address: "", owner_name: "",
+    annual_threshold: 1_100_000_000, default_grouping: "DAILY", show_order_selection: false,
+  }]);
+});
+
+test("annual threshold accepts the minimum and saves the exact grouped upper limit", async ({ page }) => {
+  await openLedger(page);
+  await page.getByRole("tab", { name: /Cài đặt & Lịch sử chốt/ }).click();
+  const threshold = page.getByLabel(/Ngưỡng doanh thu năm/);
+  const save = page.getByRole("button", { name: "Lưu thông tin đầu sổ" });
+  await threshold.fill("1");
+  await threshold.blur();
+  await expect(save).toBeEnabled();
+  await threshold.fill("99900000000");
+  await threshold.press("ArrowUp");
+  await expect(threshold).toHaveValue("100.000.000.000");
+  await threshold.fill("100.000.000.000");
+  const sent = page.waitForRequest("**" + base + "/settings");
+  await save.click();
+  expect((await sent).postDataJSON().annual_threshold).toBe(100_000_000_000);
+  await expect(page.locator(".tl-metrics")).toContainText("Ngưỡng 100.000.000.000 đ");
+  await expect(page.getByText("Doanh thu POS đã đạt hoặc vượt ngưỡng.")).toBeHidden();
+});
 
 test("single and bulk exclusions require five trimmed characters before submission", async ({ page }) => {
   await openLedger(page);
