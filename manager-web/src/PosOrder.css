@@ -470,6 +470,14 @@
 .pos-sale-view .pos-cart-line.expanded {
   background: var(--selected);
 }
+.pos-sale-view .pos-cart-line.just-added {
+  animation: pos-cart-line-flash 1s ease-out;
+}
+@keyframes pos-cart-line-flash {
+  0%, 35% {
+    background: var(--tile-hover);
+  }
+}
 .pos-sale-view .pos-line-name .pos-line-toggle {
   position: relative;
   justify-content: center;
