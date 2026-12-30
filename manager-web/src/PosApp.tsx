@@ -1411,7 +1411,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                     <div className="pos-line-qty">
                       <button type="button" aria-label="Giảm số lượng"
                         onClick={() => updateQuantity(line.key, line.quantity - 1)}>−</button>
-                      <InputNumber<number> min={0.01} step={1} value={line.quantity}
+                      <InputNumber<number> min={0.01} step={1} controls={false} value={line.quantity}
                         onChange={(value) => {
                           if (value !== null) updateQuantity(line.key, value);
                         }}
