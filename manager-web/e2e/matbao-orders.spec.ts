@@ -121,7 +121,7 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
-  await expect(page.getByText("Khách lẻ")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Khách lẻ" })).toBeVisible();
   await button("Xử lý").click();
   await button("Sửa người mua").click();
   await page.getByRole("radio", { name: "Doanh nghiệp" }).check();

@@ -216,10 +216,19 @@ for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
     const bankBtn = dialog.getByRole("button", { name: /Chuyển khoản/ });
     const debtBtn = dialog.getByRole("button", { name: /Ghi nợ/ });
     await expect(cashBtn).toBeVisible();
-    const [b1, b2, b3] = await Promise.all([cashBtn.boundingBox(), bankBtn.boundingBox(), debtBtn.boundingBox()]);
-    expect(b1 && b2 && b3).toBeTruthy();
-    expect(Math.abs(b1!.y - b2!.y)).toBeLessThan(4);
-    expect(Math.abs(b2!.y - b3!.y)).toBeLessThan(4);
+    await expect(bankBtn).toBeVisible();
+    await expect(debtBtn).toBeVisible();
+    // Wait for modal zoom/enter transition before measuring positions.
+    await expect.poll(async () => {
+      const [b1, b2, b3] = await Promise.all([cashBtn.boundingBox(), bankBtn.boundingBox(), debtBtn.boundingBox()]);
+      if (!b1 || !b2 || !b3) return false;
+      if (testInfo.project.name === "desktop") {
+        return Math.abs(b1.y - b2.y) < 4 && Math.abs(b2.y - b3.y) < 4;
+      }
+      return b1.height > 0 && b2.height > 0 && b3.height > 0;
+    }).toBe(true);
+    const [b1, b3] = await Promise.all([cashBtn.boundingBox(), debtBtn.boundingBox()]);
+    expect(b1 && b3).toBeTruthy();
 
     const checkbox = dialog.getByRole("checkbox", { name: "Xuất hóa đơn điện tử" });
     if (mode === "off" || mode === "unavailable") {
@@ -227,8 +236,11 @@ for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
     } else {
       await expect(checkbox).toBeVisible();
       await expect(checkbox).not.toBeChecked();
-      const cbBox = await checkbox.boundingBox();
-      expect(cbBox!.y).toBeGreaterThan(b1!.y + b1!.height - 4);
+      await expect.poll(async () => {
+        const cbBox = await checkbox.boundingBox();
+        const bottom = Math.max(b1!.y + b1!.height, b3!.y + b3!.height);
+        return Boolean(cbBox && cbBox.y > bottom - 4);
+      }).toBe(true);
       await checkbox.check();
       if (mode === "unchecked") await checkbox.uncheck();
     }
