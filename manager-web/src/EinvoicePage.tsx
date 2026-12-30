@@ -78,6 +78,33 @@ const vnDate = (offsetDays = 0) => {
   return shifted.toISOString().slice(0, 10);
 };
 const vnMonthStart = () => vnDate(0).slice(0, 8) + "01";
+const vnPrevMonthRange = () => {
+  const todayIso = vnDate(0);
+  const year = Number(todayIso.slice(0, 4));
+  const month = Number(todayIso.slice(5, 7)); // 1..12
+  const firstPrev = new Date(Date.UTC(year, month - 2, 1));
+  const lastPrev = new Date(Date.UTC(year, month - 1, 0));
+  return {
+    from: firstPrev.toISOString().slice(0, 10),
+    to: lastPrev.toISOString().slice(0, 10),
+  };
+};
+const shortDate = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+};
+
+type DatePreset = "all" | "today" | "yesterday" | "last7" | "last30" | "this_month" | "last_month" | "custom";
+const datePresetOptions: { value: DatePreset; label: string }[] = [
+  { value: "all", label: "Tất cả thời gian" },
+  { value: "today", label: "Hôm nay" },
+  { value: "yesterday", label: "Hôm qua" },
+  { value: "last7", label: "7 ngày qua" },
+  { value: "last30", label: "30 ngày qua" },
+  { value: "this_month", label: "Tháng này" },
+  { value: "last_month", label: "Tháng trước" },
+  { value: "custom", label: "Tùy chọn khoảng ngày" },
+];
 
 function buyerFromSnapshot(customer: CustomerSnapshot): PosCustomerInput {
   return {
@@ -100,6 +127,7 @@ function hasBuyerFields(value: PosCustomerInput) {
 
 export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
   const [filters, setFilters] = useState({ page: 1, q: "", status: "", day_from: "", day_to: "" });
+  const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [result, setResult] = useState<Result>({ rows: [], providers: [], total: 0 });
   const [matBaoOrderId, setMatBaoOrderId] = useState<number | "open">();
   const [matBaoBatchIds, setMatBaoBatchIds] = useState<number[]>();
@@ -184,10 +212,41 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       });
       api.success("Đã lưu yêu cầu HĐĐT. Chưa phát hành.");
       setOrders(undefined);
+      setDatePreset("all");
       setFilters({ page: 1, q: "", status: "", day_from: "", day_to: "" });
     } catch (err) { api.error(errorText(err)); }
     finally { setSaving(false); }
   }
+  function applyDatePreset(preset: DatePreset) {
+    setDatePreset(preset);
+    if (preset === "all") {
+      setFilters(f => ({ ...f, day_from: "", day_to: "", page: 1 }));
+    } else if (preset === "today") {
+      const today = vnDate(0);
+      setFilters(f => ({ ...f, day_from: today, day_to: today, page: 1 }));
+    } else if (preset === "yesterday") {
+      const y = vnDate(-1);
+      setFilters(f => ({ ...f, day_from: y, day_to: y, page: 1 }));
+    } else if (preset === "last7") {
+      setFilters(f => ({ ...f, day_from: vnDate(-6), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "last30") {
+      setFilters(f => ({ ...f, day_from: vnDate(-29), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "this_month") {
+      setFilters(f => ({ ...f, day_from: vnMonthStart(), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "last_month") {
+      const prev = vnPrevMonthRange();
+      setFilters(f => ({ ...f, day_from: prev.from, day_to: prev.to, page: 1 }));
+    } else {
+      const today = vnDate(0);
+      setFilters(f => ({
+        ...f,
+        day_from: f.day_from || today,
+        day_to: f.day_to || today,
+        page: 1,
+      }));
+    }
+  }
+
   function openMatBao(salesOrderId: number) {
     setPreview(undefined);
     setEditingBuyer(false);
@@ -258,7 +317,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             <Button icon={<ReloadOutlined />} onClick={() => setFilters({ ...filters })}>Tải lại</Button>
             <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
             {enabled && !error && (
-              <Button type="primary" onClick={start}>Tạo yêu cầu từ đơn đã chốt</Button>
+              <Button type="primary" onClick={start}>Thêm từ đơn đã bán</Button>
             )}
           </div>
         </header>
@@ -286,63 +345,50 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             defaultValue={filters.q}
             allowClear
             placeholder="Mã đơn, khách, MST, số HĐ"
-            style={{ width: 225 }}
+            style={{ width: 250 }}
             maxLength={120}
             onSearch={q => setFilters({ ...filters, page: 1, q })}
           />
           <Select
-            style={{ width: 155 }}
+            style={{ width: 170 }}
             value={filters.status}
             options={[{ value: "", label: "Tất cả trạng thái" }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]}
             onChange={status => setFilters({ ...filters, page: 1, status })}
           />
-          <div className="einv-date-range">
-            <span>Từ</span>
-            <Input
-              type="date"
-              aria-label="Từ ngày"
-              style={{ width: 136 }}
-              value={filters.day_from}
-              onChange={e => setFilters({ ...filters, day_from: e.target.value, page: 1 })}
-            />
-            <span>–</span>
-            <Input
-              type="date"
-              aria-label="Đến ngày"
-              style={{ width: 136 }}
-              value={filters.day_to}
-              onChange={e => setFilters({ ...filters, day_to: e.target.value, page: 1 })}
-            />
-          </div>
-          <div className="einv-date-presets">
-            {([
-              ["Hôm nay", vnDate(0), vnDate(0)],
-              ["7 ngày", vnDate(-6), vnDate(0)],
-              ["Tháng này", vnMonthStart(), vnDate(0)],
-            ] as const).map(([label, from, to]) => {
-              const active = filters.day_from === from && filters.day_to === to;
-              return (
-                <Button
-                  key={label}
-                  size="small"
-                  type={active ? "primary" : "default"}
-                  ghost={active}
-                  onClick={() => setFilters({ ...filters, day_from: from, day_to: to, page: 1 })}
-                >
-                  {label}
-                </Button>
-              );
-            })}
-            {(filters.day_from || filters.day_to) && (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => setFilters({ ...filters, day_from: "", day_to: "", page: 1 })}
-              >
-                Xóa
-              </Button>
-            )}
-          </div>
+          <Select<DatePreset>
+            aria-label="Khung thời gian"
+            style={{ width: 185 }}
+            value={datePreset}
+            options={datePresetOptions}
+            onChange={applyDatePreset}
+          />
+          {datePreset === "custom" && (
+            <div className="einv-date-range">
+              <span>Từ</span>
+              <Input
+                type="date"
+                aria-label="Từ ngày"
+                style={{ width: 136 }}
+                value={filters.day_from}
+                onChange={e => setFilters({ ...filters, day_from: e.target.value, page: 1 })}
+              />
+              <span>–</span>
+              <Input
+                type="date"
+                aria-label="Đến ngày"
+                style={{ width: 136 }}
+                value={filters.day_to}
+                onChange={e => setFilters({ ...filters, day_to: e.target.value, page: 1 })}
+              />
+            </div>
+          )}
+          {datePreset !== "all" && datePreset !== "custom" && filters.day_from && (
+            <span className="einv-range-hint">
+              {filters.day_from === filters.day_to
+                ? shortDate(filters.day_from)
+                : `${shortDate(filters.day_from)} – ${shortDate(filters.day_to)}`}
+            </span>
+          )}
         </div>
 
         {selectedRows.length > 0 && (
@@ -494,7 +540,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
 
       <Modal
         open={!!orders}
-        title="Tạo yêu cầu từ đơn đã chốt"
+        title="Thêm từ đơn đã bán"
         okText="Lưu yêu cầu"
         cancelText="Đóng"
         okButtonProps={{ disabled: !orderId }}

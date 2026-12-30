@@ -129,16 +129,11 @@
   font-weight: 500;
 }
 
-.einv-date-presets {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.einv-date-presets .ant-btn {
-  padding-inline: 8px;
-  font-size: 12px;
+.einv-range-hint {
+  font-size: 12.5px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Batch Action Bar */
