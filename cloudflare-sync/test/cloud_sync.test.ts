@@ -825,3 +825,64 @@ test("SALE_ORDER_SYNC batches inventory_movements under D1 100-bind limit and su
   ).map((r) => ({ name: r.name, amount: r.amount }));
   assert.deepEqual(surcharges, [{ name: "Thêm sốt", amount: 60000 }]);
 });
+
+test("SALE_ORDER_SYNC persists discount_amount and discount_reason when columns exist", async () => {
+  const { d1, sqlite } = createMockD1();
+  sqlite.exec("ALTER TABLE sales_orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0;");
+  sqlite.exec("ALTER TABLE sales_orders ADD COLUMN discount_reason TEXT;");
+  const env: Env = {
+    DB: d1,
+    STORE_NAME: "Quán Ốc 11",
+    BOOTSTRAP_ADMIN_SECRET: "test-bootstrap-secret-1234567890",
+  };
+  const ctx = makeCtx();
+  const call = (path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`https://oc11-sync-api.trungtn87.workers.dev${path}`, init), env, ctx);
+
+  const posReg = (await (
+    await call("/api/admin/devices/register-pos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OC11-Bootstrap-Secret": env.BOOTSTRAP_ADMIN_SECRET! },
+      body: JSON.stringify({ name: "POS Chính", device_id: "pos-main" }),
+    })
+  ).json()) as { token: string };
+  const posHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${posReg.token}` };
+
+  const pushRes = await call("/api/cloud-sync/push", {
+    method: "POST",
+    headers: posHeaders,
+    body: JSON.stringify({
+      operations: [
+        {
+          client_sync_id: "op-sale-discount-1",
+          op_type: "SALE_ORDER_SYNC",
+          entity_type: "SALES_ORDER",
+          entity_uid: "sale-uid-discount-1",
+          payload: {
+            order_code: "BH000244",
+            order_time: "2026-12-30T22:00:00",
+            business_day: "2026-12-30",
+            status: "PAID",
+            total_amount: 146000,
+            discount_amount: 4000,
+            discount_reason: "Làm tròn",
+            actual_received_amount: 146000,
+            settlement_status: "PAID",
+            version: 1,
+            items: [],
+            inventory_deltas: [],
+            fund_transactions: [],
+          },
+        },
+      ],
+    }),
+  });
+  assert.equal(pushRes.status, 200);
+  const row = sqlite
+    .prepare("SELECT total_amount, discount_amount, discount_reason FROM sales_orders WHERE order_code = 'BH000244'")
+    .get() as { total_amount: number; discount_amount: number; discount_reason: string };
+  assert.deepEqual(
+    { total_amount: row.total_amount, discount_amount: row.discount_amount, discount_reason: row.discount_reason },
+    { total_amount: 146000, discount_amount: 4000, discount_reason: "Làm tròn" },
+  );
+});

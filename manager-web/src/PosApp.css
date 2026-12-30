@@ -1019,6 +1019,65 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
   font-size: 20px;
 }
 .pos-checkout-total strong { font-size: 30px; color: var(--total); }
+.pos-checkout-discount-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 15px;
+  color: var(--secondary);
+}
+.pos-checkout-discount-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.pos-checkout-discount-amount { color: #cf1322; font-weight: 600; }
+.pos-discount-form { display: flex; flex-direction: column; gap: 14px; }
+.pos-discount-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.pos-discount-radio-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.pos-discount-input-stack { display: flex; flex-direction: column; gap: 8px; }
+.pos-discount-input-line {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.pos-discount-input-line .ant-input-number { width: 100%; }
+.pos-discount-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 130px; }
+.pos-discount-summary {
+  background: #f5f7fa;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+}
+.pos-discount-summary > div { display: flex; justify-content: space-between; align-items: center; }
+.pos-discount-summary-total { border-top: 1px dashed var(--line); padding-top: 6px; font-size: 17px; }
+.pos-discount-summary-total strong { color: var(--total); }
+.pos-payment-discount-link {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -6px;
+  margin-bottom: 4px;
+}
+@media (max-width: 520px) {
+  .pos-discount-row,
+  .pos-discount-radio-row,
+  .pos-discount-input-line { grid-template-columns: 1fr; gap: 6px; }
+  .pos-discount-chips { padding-left: 0; }
+}
 .pos-checkout-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
 .pos-checkout-actions .ant-btn { height: 54px; font-size: 18px; }
 /* Occupied table actions */

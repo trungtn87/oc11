@@ -246,6 +246,11 @@ def render_money_template(order: dict, items: list[dict],
         if hidden_surcharges:
             lines.append("Phụ thu: " + plain_money(hidden_surcharges))
     lines.append("Tiền hàng: " + plain_money(goods_total))
+    discount = int(order.get("discount_amount") or 0)
+    if discount > 0:
+        reason = str(order.get("discount_reason") or "").strip()
+        label = f"Giảm giá ({thermal_text(reason)}): -" if reason else "Giảm giá: -"
+        lines.extend(_rows(label + plain_money(discount)))
     lines.append("TỔNG THANH TOÁN: " + plain_money(order["total_amount"]))
     if kind == "ESTIMATE":
         lines.append("Còn phải thu: " + plain_money(order["total_amount"]))

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 def get_db_path() -> Path:
@@ -893,6 +893,9 @@ def init_db() -> None:
                     CHECK (settlement_status IN ('DEBT', 'PAID')),
                 total_amount INTEGER NOT NULL DEFAULT 0
                     CHECK (total_amount >= 0),
+                discount_amount INTEGER NOT NULL DEFAULT 0
+                    CHECK (discount_amount >= 0),
+                discount_reason TEXT,
                 actual_received_amount INTEGER
                     CHECK (
                         actual_received_amount IS NULL
@@ -922,6 +925,13 @@ def init_db() -> None:
             connection.execute("ALTER TABLE sales_orders ADD COLUMN stock_processed_at TEXT")
         if "received_difference" not in sales_order_columns:
             connection.execute("ALTER TABLE sales_orders ADD COLUMN received_difference INTEGER")
+        if "discount_amount" not in sales_order_columns:
+            connection.execute(
+                "ALTER TABLE sales_orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0 "
+                "CHECK (discount_amount >= 0)"
+            )
+        if "discount_reason" not in sales_order_columns:
+            connection.execute("ALTER TABLE sales_orders ADD COLUMN discount_reason TEXT")
         if "settlement_status" not in sales_order_columns:
             connection.execute(
                 "ALTER TABLE sales_orders ADD COLUMN settlement_status TEXT NOT NULL DEFAULT 'DEBT' "

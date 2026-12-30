@@ -32,6 +32,8 @@ class Sale:
     payment: str
     lines: list[Line]
     total: int
+    discount: int = 0
+    discount_reason: str | None = None
 
 
 def rounded(number):
@@ -62,7 +64,9 @@ def paid_sale(db, choice: OrderSelection) -> Sale:
         if (not qty.is_finite() or qty <= 0 or not line.name.strip() or not line.unit.strip() or line.gross <= 0
                 or rounded(qty * line.price) != line.gross):
             raise HTTPException(422, "Kiểm tra tên, đơn vị, số lượng, giá và thành tiền từng dòng. Chưa hỗ trợ món 0 đ.")
-    if not order["items"] or sum(line.gross for line in lines) != order["total_amount"]:
-        raise HTTPException(409, "Tổng món và phụ thu không khớp tổng đơn. Dừng gửi thử.")
+    gross_total = sum(line.gross for line in lines)
+    discount = int(order.get("discount_amount") or 0)
+    if not order["items"] or discount < 0 or gross_total - discount != order["total_amount"]:
+        raise HTTPException(409, "Tổng món, phụ thu và giảm giá không khớp tổng đơn. Dừng gửi thử.")
     return Sale(order["order_code"], order["actual_received_amount"], PAYMENTS[order["payment_method"]],
-                lines, order["total_amount"])
+                lines, order["total_amount"], discount, order.get("discount_reason"))
