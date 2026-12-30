@@ -25,7 +25,9 @@ type Run = Summary & {
 const price = (n: number) => n.toLocaleString("vi-VN") + " đ";
 const auth = (session: Session) => ({ "X-OC11-MatBao": session.key });
 
-export function MatBaoTest({ onClose, fromOrders = false }: { onClose: () => void; fromOrders?: boolean }) {
+export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
+  onClose: () => void; fromOrders?: boolean; initialOrderId?: number;
+}) {
   const [orderId, setOrderId] = useState<number>();
   const [mst, setMst] = useState("");
   const [user, setUser] = useState("");
@@ -54,7 +56,11 @@ export function MatBaoTest({ onClose, fromOrders = false }: { onClose: () => voi
   async function login() {
     const body = JSON.stringify({ MST: mst.trim(), TDNhap: user.trim(), MKhau: password });
     setPassword("");
-    setSession(await request<Session>(root + (fromOrders ? "/login?orders=true" : "/login"), { method: "POST", body, timeoutMs: 80000 }));
+    const data = await request<Session>(root + (fromOrders ? "/login?orders=true" : "/login"), { method: "POST", body, timeoutMs: 80000 });
+    setSession(data);
+    if (fromOrders && initialOrderId && data.orders?.some(o => o.id === initialOrderId)) {
+      setOrderId(initialOrderId);
+    }
     setMst("");
     setUser("");
   }

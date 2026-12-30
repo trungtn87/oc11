@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 
 def get_db_path() -> Path:
@@ -1287,6 +1287,11 @@ def init_db() -> None:
                 "snapshot": "TEXT", "request_id": "TEXT", "request_hash": "TEXT",
                 "connection_id": "INTEGER REFERENCES einvoice_connections(id)",
                 "needs_review": "INTEGER NOT NULL DEFAULT 0",
+                "environment": "TEXT",
+                "tax_authority_code": "TEXT",
+                "tax_status": "INTEGER",
+                "lookup_code": "TEXT",
+                "template_code": "TEXT",
             },
         }.items():
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}

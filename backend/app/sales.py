@@ -627,6 +627,7 @@ SELECT
         FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id
           AND ei.issued_at IS NOT NULL
+          AND COALESCE(ei.environment, '') != 'DEMO'
     ) AS has_einvoice,
     EXISTS (
         SELECT 1 FROM electronic_invoices AS ei
@@ -637,6 +638,7 @@ SELECT
         FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id
           AND ei.issued_at IS NOT NULL
+          AND COALESCE(ei.environment, '') != 'DEMO'
     ) AS einvoice_issued_at
 """ + ORDER_JOINS
 
@@ -1927,8 +1929,6 @@ def _settle_order(
         ensure_customer(connection, customer_id)
     if method == "DEBT" and customer_id is None:
         raise HTTPException(status_code=422, detail="Ghi nợ cần chọn khách hàng.")
-    if payload.request_einvoice and customer_id is None and not payload.invoice_buyer:
-        raise HTTPException(status_code=422, detail="Xuất HĐĐT cần chọn khách hàng.")
 
     if method != "DEBT":
         if payload.fund_account_id is None:
