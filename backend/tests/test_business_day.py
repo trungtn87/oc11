@@ -199,8 +199,6 @@ def test_upgrade_keeps_calendar_days_and_closed_record_after_restart(tmp_path, v
             db.execute(f"DROP INDEX idx_dashboard_{name}_day")
             db.execute(f"ALTER TABLE {table} DROP COLUMN business_day")
             db.execute(f"CREATE INDEX idx_dashboard_{name}_day ON {table}(date({stamp}))")
-        if version == 2:
-            db.execute("DROP TABLE sepay_test_runs")
         db.execute(f"PRAGMA user_version={version}")
         db.execute("INSERT INTO fund_accounts(name,type) VALUES ('Quỹ','CASH')")
         db.execute("INSERT INTO suppliers(name) VALUES ('Vựa')")

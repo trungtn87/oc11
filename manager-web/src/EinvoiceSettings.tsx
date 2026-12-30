@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message } from "antd";
 import { MatBaoTest } from "./MatBaoTest";
-import { SePayTest } from "./SePayTest";
 import { request } from "./api";
 
 type Settings = {
@@ -72,7 +71,6 @@ export function EinvoiceSettingsPanel() {
 
 export function EinvoiceConnections() {
   const [matBao, setMatBao] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [rows, setRows] = useState<Connection[]>([]);
   const [settings, setSettings] = useState<Settings>();
   const [edit, setEdit] = useState<Connection | "new" | null>(null);
@@ -130,13 +128,11 @@ export function EinvoiceConnections() {
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" message={error} />}
       <Alert type="info" showIcon message="Đơn bán thật chỉ lưu bản nháp"
-        description="Thử API Mắt Bão hoặc SePay bằng dữ liệu giả. Không nhập khóa vào hồ sơ kết nối bên dưới." />
+        description="Thử API Mắt Bão bằng dữ liệu giả. Không nhập khóa vào hồ sơ kết nối bên dưới." />
       <Space wrap>
         <Button type="primary" disabled={!settings} onClick={() => setMatBao(true)}>Thử Mắt Bão 2C26MTT</Button>
-        <Button disabled={!settings} onClick={() => setTesting(true)}>Thử SePay eInvoice</Button>
       </Space>
       {matBao && <MatBaoTest onClose={() => setMatBao(false)} />}
-      {testing && <SePayTest onClose={() => setTesting(false)} />}
       <Typography.Text strong>Hồ sơ mới dùng {current ? current.name : "thông tin người bán, chưa chọn nhà cung cấp"}</Typography.Text>
       <Table<Connection> rowKey="id" dataSource={rows} scroll={{ x: 950 }} size="middle"
         locale={{ emptyText: "Chưa có cấu hình kết nối" }} columns={[

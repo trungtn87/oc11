@@ -12,7 +12,6 @@ from .database import connect
 from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
 from .matbao_test import router as matbao_router
-from .sepay_test import router as sepay_router
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
 admin = APIRouter(dependencies=[Depends(local_only)])
@@ -259,6 +258,5 @@ def sandbox_local(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
 
 
-admin.include_router(sepay_router, dependencies=[Depends(sandbox_local)])
 admin.include_router(matbao_router, dependencies=[Depends(sandbox_local)])
 router.include_router(admin)

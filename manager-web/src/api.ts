@@ -116,7 +116,7 @@ export const clientHeaders = {
     ? "POS" : "MANAGER",
 };
 
-// The separate SePay test session can also expire, without ending the OC11 session.
+// Separate e-invoice test sessions (e.g. Mắt Bão DEMO) can also expire without ending the OC11 session.
 export async function apiFetch(url: string, init: RequestInit) {
   const response = await fetch(url, init);
   if (response.status === 401 && response.headers.get("WWW-Authenticate") === "OC11") {
