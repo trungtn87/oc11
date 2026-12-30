@@ -410,23 +410,36 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
 
   const checkoutItems = useMemo(() => {
     if (!checkoutOrder) return [];
+    const normalizeText = (value: string | null | undefined) =>
+      (value ?? "").trim().replace(/\s+/g, " ");
+    const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     const grouped = new Map<string, SaleOrder["items"][number]>();
     for (const item of checkoutOrder.items) {
-      // Preserve annotated or surcharged rows; group plain matching dishes.
-      if (item.note || item.surcharges.length) {
-        grouped.set(`line-${item.id}`, item);
-        continue;
-      }
+      // Match backend group_cashier_items: merge rows with identical dish, option,
+      // unit price, note, and surcharges (ignoring surcharge order).
+      const sortedExtras = [...item.surcharges].sort((a, b) =>
+        compareText(normalizeText(a.name), normalizeText(b.name)) || a.amount - b.amount
+      );
       const key = JSON.stringify([
-        item.menu_item_id, item.menu_item_option_id,
-        item.item_name_snapshot, item.option_name_snapshot, item.unit_price
+        item.menu_item_id,
+        item.menu_item_option_id,
+        normalizeText(item.item_name_snapshot),
+        normalizeText(item.option_name_snapshot),
+        item.unit_price,
+        normalizeText(item.note),
+        sortedExtras.map((extra) => [normalizeText(extra.name), extra.amount])
       ]);
       const previous = grouped.get(key);
       grouped.set(key, previous
-        ? { ...previous, quantity: previous.quantity + item.quantity,
+        ? { ...previous,
+            quantity: previous.quantity + item.quantity,
             line_total: previous.line_total + item.line_total,
-            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges }
-        : item);
+            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges,
+            surcharges: previous.surcharges.map((extra, index) => ({
+              ...extra,
+              amount: extra.amount + sortedExtras[index].amount
+            })) }
+        : { ...item, surcharges: sortedExtras });
     }
     return [...grouped.values()];
   }, [checkoutOrder]);
