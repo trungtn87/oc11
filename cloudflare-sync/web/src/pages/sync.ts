@@ -12,6 +12,32 @@ interface AndroidStatus {
   devices: Record<string, string>;
 }
 
+interface QuotaStatus {
+  utc_day: string;
+  mode: "NORMAL" | "CONSERVE" | "PROTECT";
+  rows_read_est: number;
+  rows_written_est: number;
+  rows_read_limit: number;
+  rows_written_limit: number;
+  read_pct: number;
+  write_pct: number;
+  worker_requests: number;
+  push_ops: number;
+  skipped_unchanged: number;
+  deferred_ops: number;
+  resets_at_utc: string;
+}
+
+interface BackupStatus {
+  last_backup_at: string | null;
+  last_backup_drive_file: string | null;
+  last_backup_sha256: string | null;
+  last_backup_drill_ok: boolean | null;
+  last_backup_bytes: number | null;
+  stale_hours: number | null;
+  is_stale: boolean;
+}
+
 interface SyncOverview {
   store_id: string;
   latest_seq: number;
@@ -34,6 +60,8 @@ interface SyncOverview {
     created_at: string;
   }>;
   android: AndroidStatus;
+  quota?: QuotaStatus;
+  backup?: BackupStatus;
 }
 
 interface ConflictRow {
@@ -146,7 +174,63 @@ export async function renderSyncPage(
       const roleLabel = (role: string) =>
         role === "POS_NODE" ? "Máy POS" : role === "ANDROID_PURCHASE" ? "Android" : "Manager Web";
 
+      const quota = overview.quota;
+      const backup = overview.backup;
+      const pctBar = (pct: number) => {
+        const clamped = Math.min(100, Math.max(0, pct));
+        const color = clamped >= 85 ? "#dc2626" : clamped >= 50 ? "#d97706" : "#16a34a";
+        return `<div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:4px;">
+          <div style="height:100%;width:${clamped.toFixed(1)}%;background:${color};"></div>
+        </div>`;
+      };
+      const modeBadge = quota
+        ? quota.mode === "PROTECT"
+          ? `<span class="badge badge-danger">PROTECT (≥85%)</span>`
+          : quota.mode === "CONSERVE"
+            ? `<span class="badge badge-warn">CONSERVE (≥50%)</span>`
+            : `<span class="badge badge-ok">NORMAL</span>`
+        : "";
+      const backupCard = backup
+        ? `<div class="card">
+            <h3 class="card-title">
+              <span>Sao lưu 3-2-1 (Google Drive)</span>
+              <span class="badge ${backup.is_stale ? "badge-danger" : backup.last_backup_drill_ok ? "badge-ok" : "badge-warn"}">
+                ${backup.is_stale ? "Quá hạn >26h" : backup.last_backup_drill_ok ? "Khỏe mạnh" : "Chưa kiểm chứng"}
+              </span>
+            </h3>
+            <div style="font-size:13px;line-height:1.6;">
+              <div><strong>Bản gần nhất:</strong> ${escapeHtml(backup.last_backup_at ? fmtDateTime(backup.last_backup_at) : "Chưa có heartbeat")} ${backup.stale_hours !== null ? `<span class="muted">(${backup.stale_hours} giờ trước)</span>` : ""}</div>
+              <div><strong>Tệp Drive:</strong> ${escapeHtml(backup.last_backup_drive_file || "—")} ${backup.last_backup_bytes ? `<span class="muted">(${Math.round(backup.last_backup_bytes / 1024)} KB)</span>` : ""}</div>
+              <div><strong>Restore drill:</strong> ${backup.last_backup_drill_ok === true ? "Đạt (integrity + FK OK)" : backup.last_backup_drill_ok === false ? "Thất bại" : "—"}</div>
+              <div class="muted" style="font-size:12px;margin-top:4px;">Xuất qua D1 Export API (0 rows_written), giữ 30 ngày + 12 tháng.</div>
+            </div>
+          </div>`
+        : "";
+      const quotaCard = quota
+        ? `<div class="card">
+            <h3 class="card-title">
+              <span>Hạn mức D1 Free (${escapeHtml(quota.utc_day)} UTC)</span>
+              ${modeBadge}
+            </h3>
+            <div style="font-size:13px;">
+              <div style="margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;"><span>Ghi dòng (rows_written)</span><strong>${quota.rows_written_est.toLocaleString("vi-VN")} / ${quota.rows_written_limit.toLocaleString("vi-VN")} (${quota.write_pct}%)</strong></div>
+                ${pctBar(quota.write_pct)}
+              </div>
+              <div style="margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;"><span>Đọc dòng (rows_read)</span><strong>${quota.rows_read_est.toLocaleString("vi-VN")} / ${quota.rows_read_limit.toLocaleString("vi-VN")} (${quota.read_pct}%)</strong></div>
+                ${pctBar(quota.read_pct)}
+              </div>
+              <div class="muted" style="font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;align-items:center;">
+                <span>Push: ${quota.push_ops} · Bỏ qua không đổi: ${quota.skipped_unchanged} · Hoãn: ${quota.deferred_ops}</span>
+                <button class="btn btn-sm" id="btn-compact">Dọn bảng (tối đa 200 dòng)</button>
+              </div>
+            </div>
+          </div>`
+        : "";
+
       body.innerHTML = `
+        ${quota || backup ? `<div class="two-col" style="margin-bottom:14px;">${quotaCard}${backupCard}</div>` : ""}
         <div class="two-col">
           <div class="card">
             <h3 class="card-title">
@@ -283,6 +367,24 @@ export async function renderSyncPage(
           showToast("Đã xử lý xung đột.", "ok");
           void load();
         });
+      });
+
+      body.querySelector("#btn-compact")?.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest<{ skipped?: boolean; reason?: string; deleted?: Record<string, number> }>(
+            "/api/manager/sync/compact",
+            { method: "POST" },
+          );
+          if (res.skipped) {
+            showToast(res.reason || "Đã tạm hoãn dọn bảng để bảo vệ hạn mức D1.", "err");
+          } else {
+            const sum = Object.values(res.deleted || {}).reduce((a, b) => a + b, 0);
+            showToast(`Đã dọn ${sum} dòng cũ/hết hạn.`, "ok");
+          }
+          void load();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), "err");
+        }
       });
     } catch (err) {
       body.innerHTML = `<div class="banner banner-danger">${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;

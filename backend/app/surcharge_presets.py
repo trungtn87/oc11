@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(prefix="/api/sales/surcharges", tags=["sales-surcharges"])
@@ -68,6 +69,7 @@ def create_surcharge_preset(
                 """,
                 (name, int(payload.amount)),
             )
+            enqueue_catalog_row(connection, "sale_surcharge_presets", int(cursor.lastrowid))
             connection.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
@@ -84,6 +86,7 @@ def create_surcharge_preset(
             (int(cursor.lastrowid),),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="sale-surcharge-created")
     assert row is not None
     return row_to_output(row)
@@ -135,6 +138,7 @@ def update_surcharge_preset(
             """,
             (name, int(payload.amount), preset_id),
         )
+        enqueue_catalog_row(connection, "sale_surcharge_presets", int(preset_id))
         connection.commit()
         row = connection.execute(
             """
@@ -145,6 +149,7 @@ def update_surcharge_preset(
             (preset_id,),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="sale-surcharge-updated")
     assert row is not None
     return row_to_output(row)

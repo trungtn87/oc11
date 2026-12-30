@@ -292,3 +292,138 @@ def test_pull_manager_menu_update_applies_without_echo(tmp_path: Path, monkeypat
 
         # No echo row pushed into sync_outbox
         assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+
+
+def test_phase5_coalescing_debounce_deferred_quota_and_restore_guard(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.backup import _export_sanitized_printer_settings
+
+    db_path = tmp_path / "test_phase5.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        # 1. Coalescing: 2 rapid updates to same OPEN SALE_ORDER_SYNC -> 1 PENDING row
+        id1 = cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-coalesce-1",
+            payload={"order_code": "BH000777", "status": "OPEN", "total_amount": 10000},
+            occurred_at="2020-01-01T10:00:00",
+        )
+        id2 = cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-coalesce-1",
+            payload={"order_code": "BH000777", "status": "OPEN", "total_amount": 25000},
+            occurred_at="2020-01-01T10:00:01",
+        )
+        assert id1 == id2
+        cnt = db.execute("SELECT COUNT(*) FROM sync_outbox WHERE status = 'PENDING'").fetchone()[0]
+        assert cnt == 1
+        latest_payload = json.loads(
+            db.execute("SELECT payload_json FROM sync_outbox WHERE client_sync_id = ?", (id1,)).fetchone()[0]
+        )
+        assert latest_payload["total_amount"] == 25000
+
+    # 2. DEFERRED_QUOTA keeps row PENDING without incrementing retry_count
+    def defer_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "POST" and url.endswith("/api/cloud-sync/push"):
+            data = json.loads(body.decode("utf-8"))
+            return (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "quota_mode": "PROTECT",
+                        "results": [
+                            {"client_sync_id": op["client_sync_id"], "status": "DEFERRED_QUOTA", "server_seq": 0}
+                            for op in data["operations"]
+                        ],
+                    }
+                ).encode("utf-8"),
+            )
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return (
+                200,
+                {},
+                json.dumps({"latest_seq": 0, "open_conflicts": 0, "quota_mode": "PROTECT", "events": []}).encode("utf-8"),
+            )
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=defer_transport)
+    status = worker.sync_once()
+    assert status["online"] is True
+    assert status["quota_mode"] == "PROTECT"
+    assert status["pending_outbox"] == 1
+    with connect() as db:
+        row = db.execute("SELECT status, retry_count, last_error FROM sync_outbox WHERE client_sync_id = ?", (id1,)).fetchone()
+        assert row["status"] == "PENDING"
+        assert row["retry_count"] == 0
+        assert row["last_error"] == "DEFERRED_QUOTA"
+
+    # 3. Zombie-Sync Guard: pause_cloud_sync_after_restore disables sync & marks stale PENDING failed
+    with connect() as db, db:
+        cloud_sync.pause_cloud_sync_after_restore(db)
+        assert cloud_sync._is_enabled(db) is False
+        assert db.execute("SELECT value FROM app_meta WHERE key = 'cloud_sync_paused_reason'").fetchone()[0] == "RESTORED_BACKUP"
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE status = 'PENDING'").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE status = 'FAILED'").fetchone()[0] == 1
+
+    # 4. Sanitized printer settings export strips tokens/secrets
+    out_dir = tmp_path / "bkp"
+    out_dir.mkdir()
+    _export_sanitized_printer_settings(
+        out_dir,
+        {
+            "kitchen_printer_name": "EOM-200",
+            "cashier_printer_ip": "192.168.1.201",
+            "cloud_sync_token": "SECRET-MUST-NOT-LEAK",
+            "api_key": "NOPE",
+        },
+    )
+    saved = json.loads((out_dir / "settings_printers.json").read_text(encoding="utf-8"))
+    assert saved == {"kitchen_printer_name": "EOM-200", "cashier_printer_ip": "192.168.1.201"}
+
+
+def test_phase5_d1_daily_backup_local_drill(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    dump = tmp_path / "mini.sql"
+    dump.write_text(
+        """
+        CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO app_meta VALUES ('cloud_schema_version', '20');
+        CREATE TABLE sales_orders (id INTEGER PRIMARY KEY, order_code TEXT);
+        INSERT INTO sales_orders VALUES (1, 'BH000001');
+        CREATE TABLE purchase_receipts (id INTEGER PRIMARY KEY);
+        CREATE TABLE fund_transactions (id INTEGER PRIMARY KEY);
+        CREATE TABLE inventory_movements (id INTEGER PRIMARY KEY);
+        CREATE TABLE items (id INTEGER PRIMARY KEY);
+        CREATE TABLE menu_items (id INTEGER PRIMARY KEY);
+        CREATE TABLE fund_accounts (id INTEGER PRIMARY KEY);
+        """,
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "backup_out"
+    script = Path(__file__).resolve().parents[2] / "scripts" / "d1_daily_backup.py"
+    res = subprocess.run(
+        [sys.executable, str(script), "--local-sql", str(dump), "--out-dir", str(out_dir), "--skip-upload", "--skip-heartbeat"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.returncode == 0
+    manifests = list(out_dir.glob("oc11_d1_*.manifest.json"))
+    assert len(manifests) == 1
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest["drill"]["drill_ok"] is True
+    assert manifest["drill"]["cloud_schema_version"] == 20
+    assert manifest["drill"]["table_counts"]["sales_orders"] == 1
+    assert (out_dir / manifest["sql_gz_name"]).exists()
+    assert (out_dir / manifest["db_gz_name"]).exists()
+

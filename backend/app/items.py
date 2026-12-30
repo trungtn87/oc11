@@ -554,9 +554,9 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
             item_id=item_id,
             payload=payload,
         )
+        enqueue_catalog_row(connection, "items", item_id)
         connection.commit()
 
-        enqueue_catalog_row(connection, "items", item_id)
         row = select_item(connection, item_id)
         output = row_to_output(row, select_conversions(connection, row["id"]))
 

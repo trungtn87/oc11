@@ -179,6 +179,11 @@ def initialize_database(initialize: Callable[[], None]) -> None:
         os.replace(pending, live)
         swapped = True
         initialize()
+        # Zombie-Sync Guard: pause Cloud Sync after restoring an old backup
+        # so stale local records never overwrite newer cloud data.
+        from .cloud_sync import pause_cloud_sync_after_restore
+        with closing(sqlite3.connect(live)) as db, db:
+            pause_cloud_sync_after_restore(db)
         marker.unlink()
     except Exception as exc:
         if swapped:

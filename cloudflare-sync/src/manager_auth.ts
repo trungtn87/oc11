@@ -11,8 +11,16 @@ import { ApiError, type CloudManagerUser, type Env } from "./types";
 
 const SESSION_COOKIE = "oc11_mgr_session";
 const SESSION_TTL_SECONDS = 43_200; // 12 hours
+const SESSION_LAST_SEEN_THROTTLE_MS = 15 * 60 * 1000; // 15 minutes to protect D1 rows_written
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_SECONDS = 900; // 15 minutes
+
+function parseSqliteUtcMs(ts: string | null | undefined): number {
+  if (!ts) return 0;
+  const iso = ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
 
 function parseCookie(cookieHeader: string | null, name: string): string | null {
   if (!cookieHeader) return null;
@@ -70,28 +78,36 @@ export async function authenticateManagerSession(
   const now = unixSeconds();
 
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.display_name, u.role
+    `SELECT u.id, u.username, u.display_name, u.role, s.last_seen_at
      FROM cloud_manager_sessions s
      JOIN cloud_manager_users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1
      LIMIT 1`,
   )
     .bind(tokenHash, now)
-    .first<CloudManagerUser>();
+    .first<CloudManagerUser & { last_seen_at?: string | null }>();
 
   if (!row) {
     throw new ApiError(401, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
   }
 
-  ctx.waitUntil(
-    env.DB.prepare(
-      "UPDATE cloud_manager_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
-    )
-      .bind(tokenHash)
-      .run()
-      .catch(() => {}),
-  );
-  return row;
+  const lastSeenMs = parseSqliteUtcMs(row.last_seen_at);
+  if (Date.now() - lastSeenMs >= SESSION_LAST_SEEN_THROTTLE_MS) {
+    ctx.waitUntil(
+      env.DB.prepare(
+        "UPDATE cloud_manager_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
+      )
+        .bind(tokenHash)
+        .run()
+        .catch(() => {}),
+    );
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+  };
 }
 
 export async function handleManagerBootstrap(

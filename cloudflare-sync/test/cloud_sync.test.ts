@@ -46,6 +46,7 @@ function createMockD1(): { d1: D1Database; sqlite: DatabaseSync } {
 
   sqlite.exec(readFileSync(new URL("../migrations/001_v15_to_v17_auth.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/002_v18_cloud_sync.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../migrations/004_phase5_quota_and_stock_cache.sql", import.meta.url), "utf8"));
 
   const makeStmt = (sql: string, params: unknown[] = []) => {
     const stmtObj = {
@@ -213,7 +214,7 @@ test("end-to-end: bootstrap POS, pair Android, purchase + rounding, idempotency,
   const healthRes = await call("/api/health");
   assert.equal(healthRes.status, 200);
   const health = (await healthRes.json()) as Record<string, unknown>;
-  assert.equal(health.schema_version, 18);
+  assert.equal(health.schema_version, 20);
 
   // 2. Register POS node
   const posRegRes = await call("/api/admin/devices/register-pos", {

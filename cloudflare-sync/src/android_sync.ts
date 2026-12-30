@@ -1,5 +1,6 @@
 import { purchaseHash, sha256Hex, stocktakeFingerprint } from "./hash";
 import { getStoreId, jsonResponse, readJsonBody } from "./http";
+import { refreshStockCacheForItems } from "./stock_cache";
 import { businessDayFromTimestamp, dayKeyYmd, normalizeVietnamTime, unixSeconds, vietnamNow } from "./time";
 import {
   ApiError,
@@ -599,6 +600,10 @@ export async function handleAndroidPurchase(
   );
 
   await env.DB.batch(stmts);
+  await refreshStockCacheForItems(
+    env.DB,
+    preparedLines.map((l) => l.itemId),
+  ).catch(() => {});
   return {
     response: jsonResponse(resultPayload, 200, { "X-OC11-PC": storeId }),
     receivedCount: 1,
@@ -709,14 +714,27 @@ export async function handleAndroidStocktake(
     if (!item) {
       throw new ApiError(404, `Không tìm thấy mặt hàng #${row.item_id}.`);
     }
-    const stats = await env.DB.prepare(
-      `SELECT COALESCE(SUM(quantity_delta), 0) AS qty,
-              COALESCE(MAX(id), 0) AS rev
-       FROM inventory_movements
-       WHERE item_id = ? AND movement_time <= ?`,
-    )
-      .bind(row.item_id, recordedAt)
-      .first<{ qty: number; rev: number }>();
+    let stats: { qty: number; rev: number } | null = null;
+    try {
+      const cached = await env.DB.prepare(
+        "SELECT stock_quantity AS qty, stock_revision AS rev FROM item_stock_cache WHERE item_id = ?",
+      )
+        .bind(row.item_id)
+        .first<{ qty: number; rev: number }>();
+      if (cached) stats = cached;
+    } catch {
+      stats = null;
+    }
+    if (!stats) {
+      stats = await env.DB.prepare(
+        `SELECT COALESCE(SUM(quantity_delta), 0) AS qty,
+                COALESCE(MAX(id), 0) AS rev
+         FROM inventory_movements
+         WHERE item_id = ? AND movement_time <= ?`,
+      )
+        .bind(row.item_id, recordedAt)
+        .first<{ qty: number; rev: number }>();
+    }
     const currentQty = Number(stats?.qty ?? 0);
     const currentRev = Number(stats?.rev ?? 0);
     if (
@@ -817,6 +835,10 @@ export async function handleAndroidStocktake(
   );
 
   await env.DB.batch(stmts);
+  await refreshStockCacheForItems(
+    env.DB,
+    prepared.map((r) => r.itemId),
+  ).catch(() => {});
   return {
     response: jsonResponse(resultPayload, 200, { "X-OC11-PC": storeId }),
     receivedCount: 1,

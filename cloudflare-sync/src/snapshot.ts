@@ -1,15 +1,17 @@
 import { canonicalJson, sha256Hex } from "./hash";
 import { getStoreId } from "./http";
-import { vietnamNow } from "./time";
+import { ensureStockCachePopulated } from "./stock_cache";
 
 const MAX_MONEY_JS_SAFE = Number.MAX_SAFE_INTEGER;
 
 /**
  * Build the exact 6-group Android catalog snapshot matching backend/app/sync_data.py.
+ * Uses `item_stock_cache` (zero secondary indexes) instead of scanning all 15,000+
+ * `inventory_movements` and `purchase_receipt_items` rows on every pull.
  */
 export async function handleSnapshot(request: Request, db: D1Database): Promise<Response> {
-  const now = vietnamNow();
   const storeId = await getStoreId(db);
+  await ensureStockCachePopulated(db);
 
   const [itemsRes, convRes, groupsRes, invRes, lastPurchaseRes, activeConvRes, fundsRes, suppRes] =
     await db.batch([
@@ -37,66 +39,44 @@ export async function handleSnapshot(request: Request, db: D1Database): Promise<
         ORDER BY is_active DESC, name ASC
       `),
       db.prepare(`
-        WITH stock AS (
-          SELECT i.id, i.name, i.is_active, i.is_stock_tracked, i.item_group_id, i.smallest_unit_id,
-                 su.name AS smallest_unit_name, p.purchase_receipt_id, p.unit_id, pu.name AS purchase_unit_name,
-                 CASE WHEN dc.quantity_in_smallest_unit > 0 THEN du.name ELSE su.name END AS default_unit_name,
-                 CASE WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit ELSE 1 END AS default_factor,
-                 COALESCE((SELECT SUM(quantity_delta) FROM inventory_movements m
-                           WHERE m.item_id = i.id AND m.movement_time <= ?), 0) AS qty,
-                 p.unit_price, p.conversion_factor
-          FROM items i
-          JOIN units du ON du.id = i.default_unit_id
-          JOIN units su ON su.id = i.smallest_unit_id
-          LEFT JOIN item_unit_conversions dc ON dc.item_id = i.id AND dc.unit_id = i.default_unit_id
-          LEFT JOIN purchase_receipt_items p ON p.id = (
-            SELECT line.id FROM purchase_receipt_items line
-            JOIN purchase_receipts r ON r.id = line.purchase_receipt_id
-            WHERE line.item_id = i.id AND r.is_void = 0 AND r.receipt_time <= ?
-            ORDER BY r.receipt_time DESC, line.id DESC LIMIT 1
-          )
-          LEFT JOIN units pu ON pu.id = p.unit_id
-        )
         SELECT i.id AS item_id, i.name AS item_name, i.item_group_id, g.name AS item_group_name,
-               i.smallest_unit_id, i.smallest_unit_name, i.default_unit_name,
-               i.default_factor AS default_unit_conversion_factor, i.qty AS stock_quantity,
+               i.smallest_unit_id, su.name AS smallest_unit_name,
+               CASE WHEN dc.quantity_in_smallest_unit > 0 THEN du.name ELSE su.name END AS default_unit_name,
+               CASE WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit ELSE 1 END
+                 AS default_unit_conversion_factor,
+               COALESCE(sc.stock_quantity, 0) AS stock_quantity,
                i.is_active, i.is_stock_tracked,
-               (SELECT COALESCE(MAX(id), 0) FROM inventory_movements
-                WHERE item_id = i.id AND movement_time <= ?) AS stock_revision,
-               r.receipt_time AS last_purchase_time, r.receipt_code AS last_purchase_receipt_code,
-               i.unit_id AS last_purchase_unit_id, i.purchase_unit_name AS last_purchase_unit_name,
-               i.unit_price AS last_purchase_unit_price,
-               CASE WHEN i.conversion_factor > 0 THEN i.conversion_factor END AS last_purchase_conversion_factor,
-               CASE WHEN i.conversion_factor > 0 THEN 1.0 * i.unit_price / i.conversion_factor END
+               COALESCE(sc.stock_revision, 0) AS stock_revision,
+               sc.last_purchase_time,
+               sc.last_purchase_receipt_code,
+               sc.last_purchase_unit_id,
+               sc.last_purchase_unit_name,
+               sc.last_purchase_unit_price,
+               CASE WHEN sc.last_purchase_conversion_factor > 0 THEN sc.last_purchase_conversion_factor END
+                 AS last_purchase_conversion_factor,
+               CASE WHEN sc.last_purchase_conversion_factor > 0
+                    THEN 1.0 * sc.last_purchase_unit_price / sc.last_purchase_conversion_factor END
                  AS last_purchase_price_per_smallest_unit,
-               sa.adjustment_time AS last_reconciled_at, line.actual_quantity AS last_reconciled_quantity
-        FROM stock i
+               sc.last_reconciled_at,
+               sc.last_reconciled_quantity
+        FROM items i
         JOIN item_groups g ON g.id = i.item_group_id
-        LEFT JOIN purchase_receipts r ON r.id = i.purchase_receipt_id
-        LEFT JOIN stock_adjustment_items line ON line.id = (
-          SELECT sai.id FROM stock_adjustment_items sai
-          JOIN stock_adjustments adj ON adj.id = sai.stock_adjustment_id
-          WHERE sai.item_id = i.id AND adj.adjustment_time <= ?
-          ORDER BY adj.adjustment_time DESC, sai.id DESC LIMIT 1
-        )
-        LEFT JOIN stock_adjustments sa ON sa.id = line.stock_adjustment_id
-      `).bind(now, now, now, now),
+        JOIN units du ON du.id = i.default_unit_id
+        JOIN units su ON su.id = i.smallest_unit_id
+        LEFT JOIN item_unit_conversions dc ON dc.item_id = i.id AND dc.unit_id = i.default_unit_id
+        LEFT JOIN item_stock_cache sc ON sc.item_id = i.id
+      `),
       db.prepare(`
-        WITH ranked AS (
-          SELECT pri.item_id, pri.unit_id, pri.unit_price, pri.conversion_factor,
-                 r.receipt_time, r.receipt_code,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY pri.item_id ORDER BY r.receipt_time DESC, pri.id DESC
-                 ) AS rn
-          FROM purchase_receipt_items pri
-          JOIN purchase_receipts r ON r.id = pri.purchase_receipt_id
-          WHERE r.is_void = 0 AND r.receipt_time <= ?
-        )
-        SELECT i.id, i.default_unit_id, p.unit_id, p.unit_price, p.conversion_factor,
-               p.receipt_time, p.receipt_code
-        FROM items i LEFT JOIN ranked p ON p.item_id = i.id AND p.rn = 1
+        SELECT i.id, i.default_unit_id,
+               sc.last_purchase_unit_id AS unit_id,
+               sc.last_purchase_unit_price AS unit_price,
+               sc.last_purchase_conversion_factor AS conversion_factor,
+               sc.last_purchase_time AS receipt_time,
+               sc.last_purchase_receipt_code AS receipt_code
+        FROM items i
+        LEFT JOIN item_stock_cache sc ON sc.item_id = i.id
         ORDER BY i.id
-      `).bind(now),
+      `),
       db.prepare(`
         SELECT c.item_id, c.unit_id, u.name AS unit_name, c.quantity_in_smallest_unit AS factor
         FROM item_unit_conversions c
