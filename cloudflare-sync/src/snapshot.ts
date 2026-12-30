@@ -105,7 +105,7 @@ export async function handleSnapshot(request: Request, db: D1Database): Promise<
         ORDER BY c.id
       `),
       db.prepare(`
-        SELECT id, name, type, is_active, is_default
+        SELECT id, name, type, current_balance, is_active, is_default
         FROM fund_accounts
         ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE, id
       `),
@@ -240,6 +240,7 @@ export async function handleSnapshot(request: Request, db: D1Database): Promise<
     id: Number(row.id),
     name: row.name,
     type: row.type,
+    current_balance: Number(row.current_balance ?? 0),
     is_active: Boolean(row.is_active),
     is_default: Boolean(row.is_default),
   }));

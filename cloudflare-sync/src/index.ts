@@ -1,5 +1,5 @@
 import { handleAdminDevices, handleRegisterPos } from "./admin";
-import { handleAndroidPair, handleAndroidPurchase, handleAndroidStocktake } from "./android_sync";
+import { handleAndroidPair, handleAndroidPurchase, handleAndroidStocktake, handleAndroidTransfer } from "./android_sync";
 import { authenticateDevice, recordSyncHistory } from "./auth";
 import { errorResponse, getStoreId, jsonResponse } from "./http";
 import {
@@ -167,15 +167,21 @@ export default {
         return response;
       }
 
-      const androidTransferMatch = path.match(/^\/api\/sync\/(purchase|stocktake)\/(check|send)$/);
+      const androidTransferMatch = path.match(/^\/api\/sync\/(purchase|stocktake|transfer)\/(check|send)$/);
       if (method === "POST" && androidTransferMatch) {
-        const [, kind, operation] = androidTransferMatch as [string, "purchase" | "stocktake", "check" | "send"];
+        const [, kind, operation] = androidTransferMatch as [
+          string,
+          "purchase" | "stocktake" | "transfer",
+          "check" | "send",
+        ];
         const device = await authenticateDevice(request, env, ctx, ["ANDROID_PURCHASE", "POS_NODE", "MANAGER_WEB"]);
         try {
           const { response, receivedCount } =
             kind === "purchase"
               ? await handleAndroidPurchase(operation, request, env, device)
-              : await handleAndroidStocktake(operation, request, env, device);
+              : kind === "stocktake"
+                ? await handleAndroidStocktake(operation, request, env, device)
+                : await handleAndroidTransfer(operation, request, env, device);
           recordSyncHistory(env.DB, ctx, {
             runId,
             deviceId: device.device_id,

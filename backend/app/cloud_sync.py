@@ -173,11 +173,19 @@ def enqueue_sale_order(db: sqlite3.Connection, order_id: int) -> str | None:
             "item_id": int(m["item_id"]),
             "movement_time": m["movement_time"],
             "quantity_delta": float(m["quantity_delta"]),
+            "source_type": m["source_type"],
             "source_line_id": m["source_line_id"],
             "note": m["note"],
         }
         for m in db.execute(
-            "SELECT * FROM inventory_movements WHERE source_type = 'SALE' AND source_id = ? ORDER BY id",
+            "SELECT * FROM inventory_movements WHERE source_type IN ('SALE', 'SALE_VOID') AND source_id = ? ORDER BY id",
+            (str(order_id),),
+        )
+    ]
+    fund_txs = [
+        dict(r)
+        for r in db.execute(
+            "SELECT * FROM fund_transactions WHERE source_type = 'SALE' AND source_id = ? ORDER BY id",
             (str(order_id),),
         )
     ]
@@ -206,6 +214,7 @@ def enqueue_sale_order(db: sqlite3.Connection, order_id: int) -> str | None:
         "version": int(order["version"] or 0),
         "items": items,
         "inventory_deltas": moves,
+        "fund_transactions": fund_txs,
     }
     return enqueue_outbox(
         db,
@@ -255,12 +264,33 @@ def enqueue_purchase_receipt(db: sqlite3.Connection, receipt_id: int, action: st
             (receipt_id,),
         )
     ]
+    movements = [
+        dict(r)
+        for r in db.execute(
+            "SELECT item_id, movement_time, quantity_delta, source_type, source_line_id, note "
+            "FROM inventory_movements WHERE source_type IN ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_VOID') AND source_id = ? ORDER BY id",
+            (str(receipt_id),),
+        )
+    ]
+    fund_txs = [
+        dict(r)
+        for r in db.execute(
+            "SELECT * FROM fund_transactions WHERE source_type = 'PURCHASE_RECEIPT' AND source_id = ? ORDER BY id",
+            (str(receipt_id),),
+        )
+    ]
     return enqueue_outbox(
         db,
         op_type="PURCHASE_RECEIPT_SYNC",
         entity_type="PURCHASE_RECEIPT",
         entity_uid=str(uid),
-        payload={"action": action, "receipt": dict(row), "items": lines},
+        payload={
+            "action": action,
+            "receipt": dict(row),
+            "items": lines,
+            "movements": movements,
+            "fund_transactions": fund_txs,
+        },
         expected_version=int(row["version"] or 0),
         occurred_at=row["updated_at"] or row["receipt_time"],
     )
@@ -445,6 +475,9 @@ def _apply_android_purchase_event(event: dict[str, Any]) -> list[int]:
 
 def _apply_android_stocktake_event(event: dict[str, Any]) -> None:
     """Apply a remote ANDROID_STOCKTAKE_CREATE event into local SQLite idempotently."""
+    from .audit import record
+    from .inventory import current_quantity
+
     body = event.get("payload") or {}
     adjustment_code = str(body.get("adjustment_code") or "").strip()
     adjustment_time = str(body.get("adjustment_time") or vietnam_now())
@@ -482,10 +515,13 @@ def _apply_android_stocktake_event(event: dict[str, Any]) -> None:
             )
             adjustment_id = int(cursor.lastrowid)
             for line in items_resolved:
-                item_id = int(line["item_id"])
-                sys_qty = float(line["currentQty"])
-                act_qty = float(line["actualQty"])
-                delta = float(line["delta"])
+                item_id = int(line["item_id"] if "item_id" in line else line["itemId"])
+                act_raw = line["actual_quantity"] if "actual_quantity" in line else line["actualQty"]
+                act_qty = float(act_raw)
+                # Always reconcile against local physical balance at adjustment_time so
+                # cloud/POS drift can never double-add a stale delta.
+                local_sys_qty = current_quantity(db, item_id, as_of=adjustment_time)
+                local_delta = act_qty - local_sys_qty
                 item_cursor = db.execute(
                     """
                     INSERT INTO stock_adjustment_items (
@@ -493,7 +529,7 @@ def _apply_android_stocktake_event(event: dict[str, Any]) -> None:
                         actual_quantity, quantity_delta, note
                     ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (adjustment_id, item_id, sys_qty, act_qty, delta, note),
+                    (adjustment_id, item_id, local_sys_qty, act_qty, local_delta, note),
                 )
                 db.execute(
                     """
@@ -505,12 +541,120 @@ def _apply_android_stocktake_event(event: dict[str, Any]) -> None:
                     (
                         item_id,
                         adjustment_time,
-                        delta,
+                        local_delta,
                         str(adjustment_id),
                         str(int(item_cursor.lastrowid)),
                         movement_note,
                     ),
                 )
+            record(
+                db,
+                "STOCK_ADJUST",
+                "STOCK",
+                adjustment_id,
+                code=adjustment_code,
+                count=len(items_resolved),
+                reason=reason,
+            )
+    finally:
+        suppress_outbox.reset(token)
+
+
+def _apply_android_transfer_event(event: dict[str, Any]) -> None:
+    """Apply a remote ANDROID_TRANSFER_CREATE event into local SQLite idempotently."""
+    from .audit import record
+    from .fund_transactions import next_reference_code
+
+    body = event.get("payload") or {}
+    raw_doc = body.get("payload")
+    if not isinstance(raw_doc, dict):
+        return
+    sync_id = str(raw_doc.get("client_sync_id") or body.get("client_sync_id") or event.get("client_sync_id") or "").strip()
+    if not sync_id:
+        return
+    from_id = int(raw_doc["from_fund_account_id"])
+    to_id = int(raw_doc["to_fund_account_id"])
+    amount = int(raw_doc["amount"])
+    if amount <= 0 or from_id == to_id:
+        return
+    tx_time = str(raw_doc.get("transaction_time") or vietnam_now())
+    tx_day = str(body.get("business_day") or business_day(tx_time).isoformat())
+    desc_raw = raw_doc.get("description")
+    description = str(desc_raw).strip() if desc_raw is not None and str(desc_raw).strip() else "Chuyển tiền đi chợ từ Android"
+    note_raw = raw_doc.get("note")
+    note = str(note_raw).strip() or None if note_raw is not None else None
+    group_id = str(body.get("group_id") or f"TRF-{uuid4().hex[:12].upper()}")
+    digest = str(body.get("payload_hash") or "")
+    out_uid = f"{sync_id}:out"
+    in_uid = f"{sync_id}:in"
+
+    token = suppress_outbox.set(True)
+    try:
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM fund_transaction_requests WHERE client_sync_id = ? LIMIT 1",
+                (sync_id,),
+            ).fetchone():
+                return
+            if db.execute(
+                "SELECT 1 FROM fund_transactions WHERE sync_uid IN (?, ?) LIMIT 1",
+                (out_uid, in_uid),
+            ).fetchone():
+                return
+
+            preferred_out = str(body.get("out_reference") or "").strip()
+            preferred_in = str(body.get("in_reference") or "").strip()
+            out_ref = preferred_out if (
+                preferred_out
+                and not db.execute("SELECT 1 FROM fund_transactions WHERE reference_code = ? LIMIT 1", (preferred_out,)).fetchone()
+            ) else next_reference_code(db, "OUT", tx_time)
+            in_ref = preferred_in if (
+                preferred_in
+                and not db.execute("SELECT 1 FROM fund_transactions WHERE reference_code = ? LIMIT 1", (preferred_in,)).fetchone()
+            ) else next_reference_code(db, "IN", tx_time)
+
+            out_cur = db.execute(
+                """
+                INSERT INTO fund_transactions (
+                    fund_account_id, transaction_time, business_day, transaction_type,
+                    category_id, direction, amount, reference_code, group_id,
+                    description, note, sync_uid, row_version, created_at, is_void
+                ) VALUES (?, ?, ?, 'TRANSFER', NULL, 'OUT', ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, 0)
+                """,
+                (from_id, tx_time, tx_day, amount, out_ref, group_id, description, note, out_uid),
+            )
+            out_id = int(out_cur.lastrowid)
+            in_cur = db.execute(
+                """
+                INSERT INTO fund_transactions (
+                    fund_account_id, transaction_time, business_day, transaction_type,
+                    category_id, direction, amount, reference_code, group_id,
+                    description, note, sync_uid, row_version, created_at, is_void
+                ) VALUES (?, ?, ?, 'TRANSFER', NULL, 'IN', ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, 0)
+                """,
+                (to_id, tx_time, tx_day, amount, in_ref, group_id, description, note, in_uid),
+            )
+            in_id = int(in_cur.lastrowid)
+
+            db.execute("UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?", (amount, from_id))
+            db.execute("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?", (amount, to_id))
+            result_json = json.dumps({"created_ids": [out_id, in_id], "reference_codes": [out_ref, in_ref]})
+            db.execute(
+                "INSERT INTO fund_transaction_requests (client_sync_id, payload_hash, result_json) VALUES (?, ?, ?)",
+                (sync_id, digest, result_json),
+            )
+            record(
+                db,
+                "VOUCHER_CREATE",
+                "VOUCHER",
+                out_id,
+                code=f"{out_ref}, {in_ref}",
+                ids=[out_id, in_id],
+                kind="TRANSFER",
+                direction="OUT",
+                amount=amount,
+            )
     finally:
         suppress_outbox.reset(token)
 
@@ -775,6 +919,8 @@ class CloudSyncWorker:
                         affected_items.extend(_apply_android_purchase_event(event))
                     elif op_type == "ANDROID_STOCKTAKE_CREATE":
                         _apply_android_stocktake_event(event)
+                    elif op_type == "ANDROID_TRANSFER_CREATE":
+                        _apply_android_transfer_event(event)
                     elif op_type == "MANAGER_MENU_UPDATE":
                         _apply_manager_menu_update_event(event)
                 except Exception as ev_exc:
