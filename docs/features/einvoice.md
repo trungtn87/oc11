@@ -1,6 +1,6 @@
-# Hóa đơn điện tử V2 và thử nghiệm Mắt Bão, SePay
+# Hóa đơn điện tử V2 và thử nghiệm Mắt Bão
 
-OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Khi thử 2B, quản lý có thể chủ động gửi chi tiết hàng bán sang SePay sandbox sau khi xem trước. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
 
 ## Giai đoạn 2C · Thử trực tiếp Mắt Bão DEMO
 
@@ -19,48 +19,11 @@ Trên máy thu ngân, đăng nhập **Quản lý → Cài đặt → Kết nối
 - Bảng riêng `matbao_demo_runs` lưu mã, ngày, trạng thái và định danh phục vụ đối soát. Mỗi mã 20 ký tự chỉ được gửi phát hành một lần. Trước khi gửi, ghi nhận trạng thái chưa rõ kết quả và bật kiểm tra trùng. Dùng `invoice-detail-batch` theo mã tham chiếu để tìm lại. Hàm này có thể không trả tổng tiền. OC11 kiểm tra XML nhận cùng PDF trước khi cho tải.
 - Kiểm thử tự động dùng phản hồi mô phỏng, không tiêu hao hạn mức DEMO. Lệnh kiểm tra gồm `python -m pytest backend/tests/test_matbao.py` và tại `manager-web`, `npm run build` rồi `npx playwright test matbao-test`.
 
-## Giai đoạn 2B · Thử trên đơn bán đã thu tiền
-
-Trên Web quản lý của máy thu ngân, vào **Bán hàng → Hóa đơn điện tử → Thử SePay từ đơn bán**. Nút thử hoạt động độc lập với công tắc nhận yêu cầu HĐĐT thật. Không cần tạo hồ sơ HĐĐT hoặc thanh toán lại. Bản thử chỉ dùng máy chủ eInvoice sandbox.
-
-1. Kết nối bằng Client ID và Client Secret của SePay eInvoice sandbox. Chọn tài khoản nhà cung cấp đang hoạt động.
-2. Tìm theo mã trong 500 đơn thu tiền gần nhất. Chỉ hiển thị đơn đã chốt, đã thu qua tiền mặt hoặc chuyển khoản và có tổng tiền dương. Đơn đang mở, đã hủy hoặc còn ghi nợ không đủ điều kiện. Có thể dùng đơn có sẵn hồ sơ thủ công.
-3. Chọn mẫu và ký hiệu do SePay cấp. Nếu chỉ có ký hiệu T, chọn **2 · Bán hàng** với ký hiệu T để kiểm tra luồng hóa đơn thường. Mẫu có chữ **M** ở vị trí thứ tư dùng cho máy tính tiền. Không tự sửa ký hiệu. Mẫu 1 yêu cầu chọn một thuế suất thử cho cả đơn (0, 5, 8 hoặc 10%), giả định giá đã gồm thuế.
-4. Bấm **Xem trước đơn bán**, đối chiếu mã đơn, món, tùy chọn, đơn vị, số lượng, đơn giá, phụ thu món, phụ thu đơn và tổng. Hóa đơn thử lấy tổng đơn, có cảnh báo nếu thực thu khác. Ngày lập là ngày chạy thử theo giờ Việt Nam. Mẫu 1 tách thuế từng dòng, làm tròn đến đồng. Dòng 0 đ, thiếu tên, thiếu đơn vị hoặc sai tổng sẽ bị chặn.
-5. Kiểm tra tên món và phụ thu không chứa thông tin riêng. **Tạo nháp thử → Gửi tạo nháp** mới chuyển nội dung đơn đến SePay. OC11 dùng tên người mua giả, mã hàng thử và mã tham chiếu ngẫu nhiên. Không truyền mã đơn nội bộ, tên khách thật, MST người mua, điện thoại, ghi chú, giá vốn hoặc số tài khoản.
-6. Bấm **Tra trạng thái**. Chỉ khi mã và tổng nháp khớp, tiếp tục **Phát hành thử → Xác nhận phát hành thử**. Tra trạng thái lại và tải PDF/XML. Đối chiếu số, ký hiệu và tổng tiền. Kết quả sandbox không có giá trị pháp lý.
-7. Khi kết nối lại, chọn lịch sử 30 lượt mới nhất hoặc chọn lại đơn rồi bấm **Mở lượt thử của đơn**. Mỗi đơn chỉ có một lượt sandbox trong cùng cơ sở dữ liệu. Chỉ bản xem trước chưa gửi được thay đổi. Khi mất phản hồi, bấm **Đối soát**, không tạo mã mới. Không thử cùng đơn trên nhiều bản sao dữ liệu vì khóa chống trùng chỉ có hiệu lực trong từng cơ sở dữ liệu.
-
-### Dữ liệu và giới hạn
-
-- SQLite v4 giữ lịch sử 2A và bổ sung mã, phiên bản, tiền thực thu, thuế suất và ID đơn tại bảng thử. OC11 đọc lại đơn trước cả hai lệnh ghi ra sandbox. Đơn bị sửa, mở lại, hủy, hoặc lượt thử sang ngày mới sẽ bị chặn gửi. Nếu đã tạo nháp ngoài hệ thống, kiểm tra nháp trên cổng sandbox. Việc tra cứu và tải kết quả cũ vẫn thực hiện được.
-- Kết quả thử không đổi trạng thái phát hành thật, không khóa thao tác bán hàng, không ảnh hưởng kho, quỹ, báo cáo, hồ sơ HĐĐT hoặc công nợ. Không gửi hàng loạt. Dữ liệu của các lượt thử được lưu trong cơ sở dữ liệu và bản sao lưu.
-- Để thử trên bản Portable, sao lưu trước và dùng bản sao dữ liệu trên máy thử. Nếu giải nén vào thư mục trống thì chưa có đơn bán. Chỉ dùng một máy thử cho cùng một đơn. Không chạy đồng thời bản thử và bản đang bán tại quầy.
-- API nội bộ cho 2B dùng `GET /api/einvoice/sepay-test/accounts/{id}?orders=true`, `POST /api/einvoice/sepay-test/order-runs`, sau đó các đường dẫn tra cứu và tải tệp chung với 2A. Hai lệnh gửi cần thêm `confirm_order_id` đúng với mã tham chiếu và phiên bản của lượt thử. Không nhận nội dung hóa đơn từ trình duyệt.
-
-## Giai đoạn 2A · Thử SePay với bộ dữ liệu mẫu
-
-Mở **Web quản lý → Cài đặt → Kết nối HĐĐT → Thử SePay eInvoice** trên máy chạy OC11. Không cần bật tiếp nhận yêu cầu HĐĐT, chọn nhà cung cấp chính hay tạo đơn bán.
-
-1. Chọn **Mô phỏng trên máy** để thử ngoại tuyến. Hoặc nhập Client ID và Client Secret của **eInvoice sandbox** rồi bấm **Kết nối sandbox**. Chỉ dùng thông tin thử nghiệm. Tránh nhập vào hồ sơ kết nối thủ công, chia sẻ ảnh khóa hoặc dùng token ngân hàng.
-2. Kiểm tra nhà cung cấp và chọn cặp mẫu, ký hiệu đang được cấp cho năm hiện tại. Mẫu 2 là hóa đơn bán hàng, mẫu 1 là GTGT. Ký tự thứ tư **M** cho máy tính tiền. Nếu chỉ có **T**, phải chọn thủ công để thử hóa đơn thường. Nhờ SePay cấp thêm mẫu M để kiểm thử máy tính tiền. Không sửa ký hiệu hay tự tạo mã thay thế.
-3. Chọn **Xem trước dữ liệu giả**. Lượt thử có mã tham chiếu riêng. Khách lẻ mẫu thanh toán tiền mặt 160.000 đ, gồm món mực 150.000 đ, sốt 3.000 đ và dịch vụ 7.000 đ. Mẫu 1 giả định thuế 10% đã nằm trong giá (145.455 đ + 14.545 đ). Mẫu 2 dùng nguyên giá bán.
-4. Bấm **Tạo nháp thử** rồi **Tra trạng thái** sau vài giây. Nếu đang xử lý, đợi rồi tra tiếp. Khi đã xác nhận nháp, kiểm tra mã và tổng tiền rồi bấm **Phát hành thử** và xác nhận một lần. Trong sandbox thao tác này gửi dữ liệu giả cho SePay. Mô phỏng chỉ xử lý trên máy.
-5. Bấm **Tra trạng thái** đến khi có số hóa đơn, sau đó tải PDF và XML. Chờ tệp được tạo, thử tải lại sau nếu cần. Tệp tải từ SePay được giữ nguyên. Không sử dụng chứng từ thử cho khách thật hoặc kê khai thuế.
-
-**Mất kết nối hoặc đóng cửa sổ.** Kết nối lại đúng chế độ và tài khoản, chọn trong 30 lượt gần nhất rồi **Tải lại lượt thử**. Khi chưa rõ kết quả, bấm **Đối soát** để tra theo mã cũ. Nếu SePay báo lỗi, tổng không khớp hoặc không tìm thấy chứng từ, tra trên cổng sandbox hoặc nhờ SePay kiểm tra theo mã tham chiếu. Không bấm tạo lượt mới để gửi lại giao dịch đang chờ. SePay có thể tự xử lý lại yêu cầu trong tối đa 2 giờ. OC11 chỉ tra khi người dùng yêu cầu.
-
-**Phạm vi kỹ thuật.** Backend chỉ gọi https://einvoice-api-sandbox.sepay.vn/v1 qua HTTPS, không theo chuyển hướng. API nội bộ `/api/einvoice/sepay-test` kế thừa giới hạn máy thu ngân. Client Secret chỉ dùng để đổi token. Phiên nội bộ hết hạn sau 30 phút, không lưu khóa hoặc token vào cơ sở dữ liệu. Ngắt kết nối khi dùng xong. Từ SQLite v3, OC11 bổ sung `sepay_test_runs` tách riêng với đơn bán và hồ sơ thủ công. Định danh, loại kết nối, thông tin mẫu, trạng thái và mã theo dõi được giữ sau khi khởi động lại. Sao lưu dữ liệu trước khi nâng cấp và ưu tiên thử trên bản Portable giải nén riêng.
-
-- Backend ghi nhận trạng thái chưa rõ vào SQLite trước khi gửi lệnh, kiểm tra phiên bản và chỉ gọi mạng sau khi đã nhả khóa ghi. Tra cứu kết quả không gửi lại lệnh tạo hoặc phát hành. Hạn mức hiển thị tại thời điểm kết nối.
-- Chưa hỗ trợ phát hành chính thức, kết luận CQT đã tiếp nhận, điều chỉnh, thay thế hoặc xử lý tự động cho đơn bán. Kết quả mô phỏng không chứng minh quyền sử dụng MTT của sandbox.
-- Tài liệu SePay về [API eInvoice](https://developer.sepay.vn/vi/einvoice-api/v1/tong-quan), [sandbox](https://developer.sepay.vn/vi/einvoice-api/v1/sandbox), [mẫu được cấp](https://developer.sepay.vn/vi/einvoice-api/v1/chi-tiet-tai-khoan) và [xử lý lỗi](https://developer.sepay.vn/vi/einvoice-api/v1/xu-ly-loi).
-
 ## Cài đặt trên máy thu ngân
 
 - Trong **Cài đặt → Hóa đơn điện tử**, nhập thông tin người bán, bật hoặc tắt công tắc và chọn **Lưu thay đổi**. Mặc định tắt cả khi nâng cấp từ bản cũ. Các máy POS dùng chung cơ sở dữ liệu đọc lại trạng thái mỗi lần mở thanh toán.
 - Trong **Cài đặt → Kết nối HĐĐT**, thêm hồ sơ theo tên nhà cung cấp, MST, môi trường, loại hóa đơn, mẫu số và ký hiệu. Có thể lưu nhiều hồ sơ. Chỉ hồ sơ chính thức trùng MST người bán mới được chọn cho bản nháp mới. Bỏ chọn trước khi sửa hồ sơ đang dùng.
-- Có thể để trống nhà cung cấp. Không nhập mật khẩu, khóa API hoặc token. Thử API SePay trong cửa sổ riêng.
+- Có thể để trống nhà cung cấp. Không nhập mật khẩu, khóa API hoặc token. Thử API Mắt Bão DEMO trong cửa sổ riêng.
 - Các thao tác quản lý dùng cùng cơ chế giới hạn trên máy cục bộ như sao lưu. OC11 chưa có xác thực vai trò quản lý riêng. Lịch sử và thông tin người mua chỉ được mở trong Web quản lý trên máy này.
 
 ## Thu ngân

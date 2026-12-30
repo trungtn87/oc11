@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Tag, Typography } from "antd";
 import { request } from "./api";
-import "./sepayTest.css";
+import "./matbaoTest.css";
 
 const root = "/api/einvoice/matbao-test";
 const phases = { READY: "Chưa gửi", UNKNOWN: "Chưa rõ kết quả", DRAFT: "Nháp", NUMBERED: "Đã có số" };
@@ -90,7 +90,7 @@ export function MatBaoTest({ onClose }: { onClose: () => void }) {
   return <Modal open title="Mắt Bão DEMO · Hóa đơn máy tính tiền" width={640} footer={null}
     onCancel={onClose} closable={!busy} keyboard={!busy} maskClosable={!busy}>
     {context}
-    <div className="sepay-test">
+    <div className="matbao-test">
       <Alert showIcon type="info" message="2C26MTT · Hóa đơn bán hàng thử"
         description="Chỉ dùng dữ liệu giả. Hóa đơn và trạng thái cơ quan thuế trên DEMO không có giá trị pháp lý." />
       {error && <Alert type="error" showIcon message={error} />}
@@ -117,7 +117,7 @@ export function MatBaoTest({ onClose }: { onClose: () => void }) {
         {run && <>
           <div><Typography.Text strong>{run.payload.NMua_Ten}</Typography.Text> · Tiền mặt<br />
             {run.day} · {run.ref}</div>
-          <div className="sepay-lines"><table>
+          <div className="matbao-lines"><table>
             <thead><tr><th>Món và phụ thu</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead>
             <tbody>{run.payload.DSHHDVu.map(item => <tr key={item.THHDVu}><td>{item.THHDVu}</td>
               <td>{item.SLuong} {item.DVTinh}</td><td>{price(item.DGia)}</td><td>{price(item.TgTien)}</td></tr>)}</tbody>

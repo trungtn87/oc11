@@ -1272,32 +1272,7 @@ def init_db() -> None:
                 tax_code TEXT
             )
         """)
-        # Synthetic invoices only. No foreign keys to orders, sellers or live drafts.
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS sepay_test_runs (
-                id INTEGER PRIMARY KEY,
-                mode TEXT NOT NULL CHECK(mode IN ('DEMO','SANDBOX')),
-                account TEXT NOT NULL,
-                reference_code TEXT NOT NULL UNIQUE,
-                payload TEXT NOT NULL,
-                phase TEXT NOT NULL DEFAULT 'READY' CHECK(phase IN (
-                  'READY','CREATE_UNKNOWN','CREATING','DRAFT','ISSUE_UNKNOWN','ISSUING','ISSUED','REVIEW')),
-                version INTEGER NOT NULL DEFAULT 1,
-                create_tracking TEXT,
-                issue_tracking TEXT,
-                invoice_number TEXT,
-                notice TEXT,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        connection.execute("""
-            CREATE INDEX IF NOT EXISTS ix_sepay_test_runs_account ON sepay_test_runs(mode,account,id)
-        """)
         for table, additions in {
-            "sepay_test_runs": {
-                "sales_order_id": "INTEGER", "order_version": "INTEGER", "order_code": "TEXT",
-                "vat_rate": "INTEGER", "received": "INTEGER",
-            },
             "einvoice_integration_settings": {
                 "enabled": "INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))",
                 "seller_name": "TEXT NOT NULL DEFAULT ''",
@@ -1314,10 +1289,6 @@ def init_db() -> None:
             for column, definition in additions.items():
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-        connection.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_sepay_sandbox_sale
-            ON sepay_test_runs(sales_order_id) WHERE sales_order_id IS NOT NULL AND mode='SANDBOX'
-        """)
         connection.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_request
             ON electronic_invoices(request_id) WHERE request_id IS NOT NULL
