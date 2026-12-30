@@ -139,3 +139,105 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
   await expect(page.locator(".ant-select-selection-item").filter({ hasText: sale.order_code })).toBeVisible();
   await expect(button("Xem trước đơn bán")).toBeEnabled();
 });
+
+test("Web queue supports multi-select batch issuing on Mắt Bão DEMO", async ({ page }) => {
+  const base = "/api/einvoice/matbao-test";
+  const sales = [
+    { id: 31, order_code: "BH000031", version: 2, paid_at: "2026-12-30T19:00:00", total_amount: 150000, payment_method: "CASH" },
+    { id: 32, order_code: "BH000032", version: 3, paid_at: "2026-12-30T19:10:00", total_amount: 200000, payment_method: "BANK" },
+  ];
+  let writes = 0;
+  let taxStatusByRef: Record<string, number> = {};
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const uri = new URL(req.url());
+    if (uri.pathname === "/api/einvoice/availability") return route.fulfill({ json: { enabled: true } });
+    if (uri.pathname === "/api/einvoice/records") {
+      return route.fulfill({ json: {
+        rows: [
+          {
+            id: 10, sales_order_id: 31, order_code: "BH000031", status: "DRAFT",
+            created_at: "2026-12-30 12:00:00", sale_status: "PAID", settlement_status: "PAID",
+            order_version: 2, provider: "", invoice_number: null, needs_review: 0,
+            buyer: "Khách lẻ", tax_code: "", total_amount: 150000,
+          },
+          {
+            id: 11, sales_order_id: 32, order_code: "BH000032", status: "DRAFT",
+            created_at: "2026-12-30 12:10:00", sale_status: "PAID", settlement_status: "PAID",
+            order_version: 3, provider: "", invoice_number: null, needs_review: 0,
+            buyer: "Khách lẻ", tax_code: "", total_amount: 200000,
+          },
+          {
+            id: 12, sales_order_id: 33, order_code: "BH000033", status: "ISSUED",
+            created_at: "2026-12-30 12:20:00", sale_status: "PAID", settlement_status: "PAID",
+            order_version: 1, provider: "MATBAO", invoice_series: "C26MTT", invoice_number: "90",
+            environment: "DEMO", needs_review: 0, buyer: "Khách lẻ", tax_code: "", total_amount: 90000,
+          },
+          {
+            id: 13, sales_order_id: 34, order_code: "BH000034", status: "DRAFT",
+            created_at: "2026-12-30 12:30:00", sale_status: "PAID", settlement_status: "DEBT",
+            order_version: 1, provider: "", invoice_number: null, needs_review: 0,
+            buyer: "Khách lẻ", tax_code: "", total_amount: 120000,
+          },
+        ],
+        total: 4, providers: ["MATBAO"],
+      } });
+    }
+    if (uri.pathname === base + "/login") {
+      return route.fulfill({ json: { key: "local", valid_year: true, remaining: 5, history: [], orders: sales } });
+    }
+    if (uri.pathname === base + "/order-runs") {
+      const body = req.postDataJSON() as { order_id: number };
+      const ref = `OC11BATCH${body.order_id}`;
+      return route.fulfill({ json: {
+        sales_order_id: body.order_id, order_code: `BH0000${body.order_id}`,
+        day: "2026-12-30", ref, phase: "READY", number: null, tax_status: null, tax_code: null,
+        payload: { HTTToan: "TM", NMua_Ten: "Khách lẻ mẫu OC11 DEMO", TgTTTBSo: 150000, DSHHDVu: [] },
+      } });
+    }
+    if (uri.pathname.startsWith(base + "/runs/") && uri.pathname.endsWith("/issue")) {
+      writes++;
+      const ref = uri.pathname.split("/").slice(-2)[0];
+      taxStatusByRef[ref] = 3;
+      return route.fulfill({ json: {
+        ref, day: "2026-12-30", phase: "NUMBERED", number: 100 + writes, tax_status: 3, tax_code: null,
+        payload: { HTTToan: "TM", NMua_Ten: "Khách lẻ mẫu OC11 DEMO", TgTTTBSo: 150000, DSHHDVu: [] },
+      } });
+    }
+    if (uri.pathname.startsWith(base + "/runs/") && uri.pathname.endsWith("/refresh")) {
+      const ref = uri.pathname.split("/").slice(-2)[0];
+      const next = taxStatusByRef[ref] === 3 ? 5 : 4;
+      taxStatusByRef[ref] = next;
+      return route.fulfill({ json: {
+        ref, day: "2026-12-30", phase: "NUMBERED", number: ref.endsWith("31") ? 101 : 102,
+        tax_status: next, tax_code: next === 4 ? `M2-26-${ref}` : null,
+        payload: { HTTToan: "TM", NMua_Ten: "Khách lẻ mẫu OC11 DEMO", TgTTTBSo: 150000, DSHHDVu: [] },
+      } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await openAsManager(page, "/");
+  const menu = page.locator(".main-menu");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
+
+  const issuedCheckbox = page.locator('tr[data-row-key="12"] input[type="checkbox"]');
+  const debtCheckbox = page.locator('tr[data-row-key="13"] input[type="checkbox"]');
+  await expect(issuedCheckbox).toBeDisabled();
+  await expect(debtCheckbox).toBeDisabled();
+
+  await page.locator('tr[data-row-key="10"] input[type="checkbox"]').check();
+  await page.locator('tr[data-row-key="11"] input[type="checkbox"]').check();
+  await button("Phát hành DEMO (2 hóa đơn)").click();
+  await page.getByLabel("MST DEMO").fill("test");
+  await page.getByLabel("Tên đăng nhập API").fill("user");
+  await page.getByLabel("Mật khẩu API DEMO").fill("secret");
+  await button("Kết nối Mắt Bão DEMO").click();
+  await button("Phát hành hàng loạt (2 đơn)").click();
+  await button("Xác nhận phát hành hàng loạt").click();
+  await expect.poll(() => writes).toBe(2);
+  await button("Tra trạng thái tất cả").click();
+  await expect(page.getByText("Số 101 · Đã cấp mã")).toBeVisible();
+  await expect(page.getByText("Số 102 · Đã cấp mã")).toBeVisible();
+});

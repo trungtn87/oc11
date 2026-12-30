@@ -1,3 +1,7 @@
+.einv-card .ant-card-body {
+  padding: 18px 20px;
+}
+
 .einv-page {
   display: flex;
   flex-direction: column;
@@ -7,7 +11,7 @@
 .einv-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: wrap;
   gap: 12px 16px;
   padding-bottom: 14px;
@@ -18,6 +22,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1 1 320px;
   min-width: 240px;
 }
 
@@ -47,6 +52,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 /* KPI Strip */
@@ -107,20 +113,54 @@
   background: #f8fafc;
   border: 1px solid #e5eaf0;
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
-.einv-filter-date {
+.einv-date-range {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 13px;
   color: #475569;
   font-weight: 500;
+}
+
+.einv-date-presets {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.einv-date-presets .ant-btn {
+  padding-inline: 8px;
+  font-size: 12px;
+}
+
+/* Batch Action Bar */
+.einv-batch-bar {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 13.5px;
+  color: #1e3a8a;
+}
+
+.einv-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Table */
@@ -144,6 +184,37 @@
 
 .einv-table .ant-table-tbody > tr > td {
   vertical-align: middle;
+  padding: 10px 6px;
+}
+
+.einv-table .ant-table-thead > tr > th {
+  padding: 10px 6px;
+}
+
+.einv-col-nowrap {
+  white-space: nowrap;
+}
+
+.einv-col-buyer {
+  min-width: 170px;
+  line-height: 1.4;
+}
+
+.einv-date-time {
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.einv-table .ant-tag {
+  font-size: 11px;
+  line-height: 19px;
+  padding-inline: 5px;
+}
+
+.einv-col-actions .ant-btn {
+  padding-inline: 6px;
+  font-size: 11.5px;
 }
 
 .einv-money {
@@ -265,11 +336,9 @@
   color: #0f172a;
 }
 
-/* 2-column Party Cards */
-.einv-party-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+/* Full-width Buyer Card */
+.einv-buyer-card {
+  width: 100%;
 }
 
 .einv-party-card {
@@ -525,10 +594,6 @@
 
 @media (max-width: 720px) {
   .einv-stats {
-    grid-template-columns: 1fr;
-  }
-
-  .einv-party-grid {
     grid-template-columns: 1fr;
   }
 

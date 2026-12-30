@@ -168,6 +168,8 @@ def select_profile(payload: Selection):
 @admin.get("/records")
 def records(q: str = Query("", max_length=120), status: str = "", provider: str = "",
             day: str = Query("", pattern=r"^(?:\d{4}-\d{2}-\d{2})?$"),
+            day_from: str = Query("", pattern=r"^(?:\d{4}-\d{2}-\d{2})?$"),
+            day_to: str = Query("", pattern=r"^(?:\d{4}-\d{2}-\d{2})?$"),
             page: int = Query(1, ge=1, le=100000000)):
     # Use frozen buyer/totals, including cancelled drafts. Never infer the
     # issuer of a legacy draft from the old hard-coded provider default.
@@ -191,10 +193,13 @@ def records(q: str = Query("", max_length=120), status: str = "", provider: str 
         ) SELECT * FROM records
           WHERE (:status='' OR status=:status) AND (:provider='' OR provider=:provider)
           AND (:day='' OR date(created_at,'+7 hours')=:day)
+          AND (:day_from='' OR date(created_at,'+7 hours')>=:day_from)
+          AND (:day_to='' OR date(created_at,'+7 hours')<=:day_to)
           AND (instr(lower(order_code || ' ' || buyer || ' ' || tax_code || ' ' ||
                COALESCE(invoice_number,'') || ' ' || id),lower(:query))>0)
     """
-    params = {"day": day, "query": q.strip(), "status": status, "provider": provider, "offset": (page-1)*25}
+    params = {"day": day, "day_from": day_from, "day_to": day_to,
+              "query": q.strip(), "status": status, "provider": provider, "offset": (page-1)*25}
     with connect() as db:
         total = db.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
         rows = db.execute(sql + " ORDER BY id DESC LIMIT 25 OFFSET :offset", params)
