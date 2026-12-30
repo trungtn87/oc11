@@ -1,6 +1,9 @@
 import { buildDeviceStatus, runAdminDeviceAction } from "./admin";
 import { randomHex, sha256Hex } from "./hash";
 import { getStoreId, jsonResponse, readJsonBody } from "./http";
+import { getBackupStatusMeta } from "./pos_sync";
+import { getQuotaStatus } from "./quota";
+import { ensureStockCachePopulated } from "./stock_cache";
 import { vietnamNow } from "./time";
 import { ApiError, type CloudManagerUser, type Env } from "./types";
 
@@ -89,29 +92,22 @@ const STOCK_SNAPSHOT_SQL = `
     i.min_stock_quantity,
     i.target_stock_quantity,
     su.name AS smallest_unit_name,
-    COALESCE((
-      SELECT SUM(m.quantity_delta)
-      FROM inventory_movements m
-      WHERE m.item_id = i.id AND m.movement_time <= ?
-    ), 0) AS qty,
-    p.unit_price,
-    p.conversion_factor,
+    COALESCE(sc.stock_quantity, 0) AS qty,
+    sc.last_purchase_unit_price AS unit_price,
+    sc.last_purchase_conversion_factor AS conversion_factor,
     CASE
-      WHEN p.conversion_factor > 0 THEN pu.name
+      WHEN sc.last_purchase_conversion_factor > 0 THEN COALESCE(sc.last_purchase_unit_name, du.name)
       WHEN dc.quantity_in_smallest_unit > 0 THEN du.name
       ELSE su.name
     END AS unit,
     CASE
-      WHEN p.conversion_factor > 0 THEN p.conversion_factor
+      WHEN sc.last_purchase_conversion_factor > 0 THEN sc.last_purchase_conversion_factor
       WHEN dc.quantity_in_smallest_unit > 0 THEN dc.quantity_in_smallest_unit
       ELSE 1
     END AS factor,
     CASE
       WHEN i.is_active = 1 AND i.is_stock_tracked = 1 AND i.min_stock_quantity IS NOT NULL
-           AND ROUND(COALESCE((
-             SELECT SUM(m.quantity_delta) FROM inventory_movements m
-             WHERE m.item_id = i.id AND m.movement_time <= ?
-           ), 0) - i.min_stock_quantity, 12) <= 0
+           AND ROUND(COALESCE(sc.stock_quantity, 0) - i.min_stock_quantity, 12) <= 0
       THEN 1 ELSE 0
     END AS reorder_due
   FROM items i
@@ -119,13 +115,7 @@ const STOCK_SNAPSHOT_SQL = `
   JOIN units du ON du.id = i.default_unit_id
   JOIN units su ON su.id = i.smallest_unit_id
   LEFT JOIN item_unit_conversions dc ON dc.item_id = i.id AND dc.unit_id = i.default_unit_id
-  LEFT JOIN purchase_receipt_items p ON p.id = (
-    SELECT line.id FROM purchase_receipt_items line
-    JOIN purchase_receipts r ON r.id = line.purchase_receipt_id
-    WHERE line.item_id = i.id AND r.is_void = 0 AND r.receipt_time <= ?
-    ORDER BY r.receipt_time DESC, line.id DESC LIMIT 1
-  )
-  LEFT JOIN units pu ON pu.id = p.unit_id
+  LEFT JOIN item_stock_cache sc ON sc.item_id = i.id
   WHERE i.is_stock_tracked = 1
 `;
 
@@ -134,6 +124,7 @@ export async function handleManagerDashboard(request: Request, env: Env): Promis
   const { from, to } = parseDateRange(url, 7);
   const nowVn = vietnamNow();
   const db = env.DB;
+  await ensureStockCachePopulated(db);
 
   const [
     salesRes,
@@ -298,8 +289,8 @@ export async function handleManagerDashboard(request: Request, env: Env): Promis
        GROUP BY dish, l.unit_name_snapshot
        ORDER BY revenue DESC LIMIT 10`,
     ).bind(from, to),
-    // 14. Stock snapshot
-    db.prepare(STOCK_SNAPSHOT_SQL).bind(nowVn, nowVn, nowVn),
+    // 14. Stock snapshot (reads item_stock_cache — zero 15k movement scan)
+    db.prepare(STOCK_SNAPSHOT_SQL),
     // 15. Sync seq
     db.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog"),
     // 16. Open conflicts
@@ -410,6 +401,7 @@ export async function handleManagerDashboard(request: Request, env: Env): Promis
     }
   }
   alertCandidates.sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name, "vi"));
+  const [quota, backup] = await Promise.all([getQuotaStatus(db), getBackupStatusMeta(db)]);
 
   return jsonResponse({
     from,
@@ -488,6 +480,8 @@ export async function handleManagerDashboard(request: Request, env: Env): Promis
         };
       }),
     },
+    quota,
+    backup,
   });
 }
 
@@ -706,10 +700,9 @@ export async function handleManagerInventory(request: Request, env: Env): Promis
   const filter = (url.searchParams.get("filter") ?? "ALL").toUpperCase();
   const q = vnFold(url.searchParams.get("q") ?? "");
   const nowVn = vietnamNow();
+  await ensureStockCachePopulated(env.DB);
 
-  const res = await env.DB.prepare(STOCK_SNAPSHOT_SQL)
-    .bind(nowVn, nowVn, nowVn)
-    .all<Record<string, unknown>>();
+  const res = await env.DB.prepare(STOCK_SNAPSHOT_SQL).all<Record<string, unknown>>();
 
   let items = (res.results ?? []).map((r) => {
     const qtyRaw = Number(r.qty ?? 0);
@@ -1049,7 +1042,7 @@ export async function handleManagerSyncOverview(request: Request, env: Env): Pro
   const url = new URL(request.url);
   const origin = `${url.protocol}//${url.host}`;
   const storeId = await getStoreId(env.DB);
-  const [seqRes, conflictsRes, devicesRes, historyRes, androidStatus] = await Promise.all([
+  const [seqRes, conflictsRes, devicesRes, historyRes, androidStatus, quota, backup] = await Promise.all([
     env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog").first<{
       latest_seq: number;
     }>(),
@@ -1065,6 +1058,8 @@ export async function handleManagerSyncOverview(request: Request, env: Env): Pro
        FROM sync_history ORDER BY id DESC LIMIT 30`,
     ).all<Record<string, unknown>>(),
     buildDeviceStatus(env, origin),
+    getQuotaStatus(env.DB),
+    getBackupStatusMeta(env.DB),
   ]);
 
   return jsonResponse({
@@ -1074,6 +1069,8 @@ export async function handleManagerSyncOverview(request: Request, env: Env): Pro
     devices: devicesRes.results ?? [],
     history: historyRes.results ?? [],
     android: androidStatus,
+    quota,
+    backup,
   });
 }
 

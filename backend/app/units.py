@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(prefix="/api/units", tags=["units"])
@@ -93,6 +94,7 @@ def create_unit(payload: UnitInput) -> UnitOutput:
                 """,
                 (cleaned_name, int(payload.is_active)),
             )
+            enqueue_catalog_row(connection, "units", int(cursor.lastrowid))
             connection.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
@@ -109,6 +111,7 @@ def create_unit(payload: UnitInput) -> UnitOutput:
             (cursor.lastrowid,),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="unit-created")
     return row_to_output(row)
 
@@ -146,6 +149,7 @@ def update_unit(unit_id: int, payload: UnitInput) -> UnitOutput:
                 """,
                 (cleaned_name, int(payload.is_active), unit_id),
             )
+            enqueue_catalog_row(connection, "units", int(unit_id))
             connection.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
@@ -162,5 +166,6 @@ def update_unit(unit_id: int, payload: UnitInput) -> UnitOutput:
             (unit_id,),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="unit-updated")
     return row_to_output(row)

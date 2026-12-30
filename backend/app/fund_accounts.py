@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from .audit import record
 from .backup import request_backup
 from .bank_catalog import BANKS, bank_name_for_bin
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(prefix="/api/fund-accounts", tags=["fund-accounts"])
@@ -256,6 +257,8 @@ def create_fund_account(payload: FundAccountInput) -> FundAccountOutput:
         ).fetchone()
 
         record(connection, "ACCOUNT_CREATE", "ACCOUNT", row["id"])
+        enqueue_catalog_row(connection, "fund_accounts", int(row["id"]))
+    notify_cloud_sync()
     request_backup(reason="fund-account-created")
     return row_to_output(row, can_delete=True)
 
@@ -394,6 +397,8 @@ def update_fund_account(
         can_delete = not has_transactions(connection, account_id)
 
         record(connection, "ACCOUNT_EDIT", "ACCOUNT", account_id)
+        enqueue_catalog_row(connection, "fund_accounts", int(account_id))
+    notify_cloud_sync()
     request_backup(reason="fund-account-updated")
     return row_to_output(row, can_delete=can_delete)
 

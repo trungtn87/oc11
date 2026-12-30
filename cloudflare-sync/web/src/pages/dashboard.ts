@@ -52,6 +52,16 @@ interface DashboardData {
     open_conflicts: number;
     devices: Array<{ device_id: string; role: string; name: string; last_seen_at: string | null }>;
   };
+  quota?: {
+    mode: "NORMAL" | "CONSERVE" | "PROTECT";
+    write_pct: number;
+    read_pct: number;
+  };
+  backup?: {
+    last_backup_at: string | null;
+    stale_hours: number | null;
+    is_stale: boolean;
+  };
 }
 
 let state = {
@@ -146,6 +156,23 @@ export async function renderDashboardPage(
             </div>`
           : "";
 
+      const quotaPctMax = data.quota ? Math.max(data.quota.write_pct, data.quota.read_pct) : 0;
+      const quotaBanner =
+        data.quota && quotaPctMax >= 70
+          ? `<div class="banner ${quotaPctMax >= 85 ? "banner-danger" : "banner-warn"}">
+              <span><strong>Hạn mức D1 Free hôm nay:</strong> ghi ${data.quota.write_pct}% · đọc ${data.quota.read_pct}% (chế độ ${escapeHtml(data.quota.mode)}).</span>
+              <button class="btn btn-sm" data-go="/sync">Xem chi tiết</button>
+            </div>`
+          : "";
+
+      const backupBanner =
+        data.backup && data.backup.last_backup_at !== null && data.backup.is_stale
+          ? `<div class="banner banner-danger">
+              <span><strong>Cảnh báo sao lưu:</strong> bản Google Drive gần nhất đã quá ${data.backup.stale_hours} giờ.</span>
+              <button class="btn btn-sm" data-go="/sync">Kiểm tra backup</button>
+            </div>`
+          : "";
+
       const profitNoteParts: string[] = [];
       if (data.profit_summary.missing_lines > 0) {
         profitNoteParts.push(`${data.profit_summary.missing_lines} dòng món thiếu giá vốn`);
@@ -164,6 +191,8 @@ export async function renderDashboardPage(
 
       body.innerHTML = `
         ${conflictBanner}
+        ${quotaBanner}
+        ${backupBanner}
         ${profitBanner}
         <div class="kpi-grid">
           <div class="kpi">

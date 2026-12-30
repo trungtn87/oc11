@@ -1,20 +1,28 @@
 import { canonicalJson, sha256Hex } from "./hash";
 import { getStoreId, jsonResponse, readJsonBody } from "./http";
-import { businessDayFromTimestamp, vietnamNow } from "./time";
+import { getQuotaStatus, trackD1Usage } from "./quota";
+import { refreshStockCacheForItems } from "./stock_cache";
+import { businessDayFromTimestamp, unixSeconds, vietnamNow } from "./time";
 import { ApiError, type Env, type PosPushOperation, type SyncDevice } from "./types";
 
 const MAX_BATCH_OPS = 50;
+const COMPACT_ROW_CAP = 200;
 
 const CATALOG_TABLES = new Set([
   "item_groups",
   "units",
   "items",
+  "item_unit_conversions",
   "suppliers",
   "customers",
   "employees",
   "menu_groups",
   "menu_items",
+  "menu_item_options",
+  "menu_item_ingredients",
   "recipes",
+  "recipe_ingredients",
+  "kitchen_print_items",
   "restaurant_areas",
   "restaurant_tables",
   "fund_accounts",
@@ -22,6 +30,11 @@ const CATALOG_TABLES = new Set([
   "sale_surcharge_presets",
   "service_options",
 ]);
+
+function normalizeBool(v: unknown): unknown {
+  if (typeof v === "boolean") return v ? 1 : 0;
+  return v ?? null;
+}
 
 async function isClosedBusinessDay(db: D1Database, day: string): Promise<number | null> {
   const row = await db
@@ -36,17 +49,78 @@ async function isClosedBusinessDay(db: D1Database, day: string): Promise<number 
   return row ? row.id : null;
 }
 
+async function getValidTableColumns(db: D1Database, table: string): Promise<Set<string>> {
+  const colInfo = await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>();
+  return new Set((colInfo.results ?? []).map((c) => c.name));
+}
+
+async function recordOplogAndApplied(
+  db: D1Database,
+  op: PosPushOperation,
+  device: SyncDevice,
+  digest: string,
+  extraResult: Record<string, unknown> = {},
+): Promise<number> {
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        op.client_sync_id,
+        device.device_id,
+        op.entity_type,
+        op.op_type,
+        op.entity_uid,
+        JSON.stringify(op.payload),
+      ),
+    db
+      .prepare(
+        `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
+         VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
+      )
+      .bind(
+        op.client_sync_id,
+        device.device_id,
+        op.op_type,
+        digest,
+        op.client_sync_id,
+        JSON.stringify({ status: "APPLIED", ...extraResult }),
+      ),
+  ]);
+  const seqRow = await db
+    .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
+    .bind(op.client_sync_id)
+    .first<{ server_seq: number }>();
+  return seqRow?.server_seq ?? 0;
+}
+
 async function applySaleOrderOp(
   db: D1Database,
   op: PosPushOperation,
   device: SyncDevice,
   digest: string,
-): Promise<{ status: "APPLIED" | "CONFLICT"; serverSeq: number; conflictId?: number }> {
+  quotaMode: string,
+): Promise<{
+  status: "APPLIED" | "CONFLICT" | "DEFERRED_QUOTA";
+  serverSeq: number;
+  conflictId?: number;
+  skippedUnchanged?: number;
+  rowsWrittenEst?: number;
+}> {
   const p = op.payload;
   const orderCode = String(p.order_code ?? "").trim();
   if (!orderCode) {
     throw new ApiError(422, "SALE_ORDER_SYNC thiếu order_code.");
   }
+  const orderStatus = String(p.status ?? "OPEN").toUpperCase();
+
+  // In PROTECT mode (>=85% daily D1 quota), defer OPEN (in-progress) table orders so PAID/VOID still succeed
+  if (quotaMode === "PROTECT" && orderStatus === "OPEN") {
+    return { status: "DEFERRED_QUOTA", serverSeq: 0 };
+  }
+
   const orderTime = String(p.order_time ?? op.occurred_at ?? vietnamNow());
   const bizDay = String(p.business_day ?? businessDayFromTimestamp(orderTime));
   const incomingVersion = Number(p.version ?? 0);
@@ -81,7 +155,7 @@ async function applySaleOrderOp(
       )
       .run();
     const conflictId = Number(conflictRes.meta.last_row_id);
-    const appliedRes = await db
+    await db
       .prepare(
         `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
          VALUES (?, ?, ?, ?, 0, ?)`,
@@ -94,12 +168,65 @@ async function applySaleOrderOp(
         JSON.stringify({ status: "CONFLICT", conflict_id: conflictId }),
       )
       .run();
-    void appliedRes;
-    return { status: "CONFLICT", serverSeq: 0, conflictId };
+    return { status: "CONFLICT", serverSeq: 0, conflictId, rowsWrittenEst: 3 };
   }
 
+  // Diff-check hashes against sync_order_hashes to skip unnecessary DELETE+INSERT rewrites
+  let prevHashes: {
+    items_hash: string;
+    moves_hash: string;
+    surcharges_hash: string;
+    funds_hash: string;
+  } | null = null;
+  if (existing) {
+    try {
+      prevHashes = await db
+        .prepare(
+          `SELECT items_hash, moves_hash, surcharges_hash, funds_hash
+           FROM sync_order_hashes WHERE order_code = ?`,
+        )
+        .bind(orderCode)
+        .first<{
+          items_hash: string;
+          moves_hash: string;
+          surcharges_hash: string;
+          funds_hash: string;
+        }>();
+    } catch {
+      prevHashes = null;
+    }
+  }
+
+  const hasItems = Array.isArray(p.items);
+  const hasMoves = Array.isArray(p.inventory_deltas);
+  const hasSurcharges = Array.isArray(p.surcharges);
+  const hasFunds = Array.isArray(p.fund_transactions);
+
+  const itemsHash = hasItems ? await sha256Hex(canonicalJson(p.items)) : (prevHashes?.items_hash ?? "");
+  const movesHash = hasMoves ? await sha256Hex(canonicalJson(p.inventory_deltas)) : (prevHashes?.moves_hash ?? "");
+  const surchargesHash = hasSurcharges
+    ? await sha256Hex(canonicalJson(p.surcharges))
+    : (prevHashes?.surcharges_hash ?? "");
+  const fundsHash = hasFunds
+    ? await sha256Hex(canonicalJson(p.fund_transactions))
+    : (prevHashes?.funds_hash ?? "");
+
+  const itemsChanged = hasItems && (!existing || !prevHashes || prevHashes.items_hash !== itemsHash);
+  const movesChanged = hasMoves && (!existing || !prevHashes || prevHashes.moves_hash !== movesHash);
+  const surchargesChanged =
+    hasSurcharges && (!existing || !prevHashes || prevHashes.surcharges_hash !== surchargesHash);
+  const fundsChanged = hasFunds && (!existing || !prevHashes || prevHashes.funds_hash !== fundsHash);
+
+  let skippedUnchanged = 0;
+  if (existing && hasItems && !itemsChanged) skippedUnchanged++;
+  if (existing && hasMoves && !movesChanged) skippedUnchanged++;
+  if (existing && hasSurcharges && !surchargesChanged) skippedUnchanged++;
+  if (existing && hasFunds && !fundsChanged) skippedUnchanged++;
+
   let conflictId: number | undefined;
+  let rowsWrittenEst = 10; // header + oplog + applied + hash
   const stmts: D1PreparedStatement[] = [];
+  const affectedItemIds = new Set<number>();
 
   if (existing) {
     stmts.push(
@@ -120,7 +247,7 @@ async function applySaleOrderOp(
           orderCode,
           orderTime,
           bizDay,
-          String(p.status ?? "OPEN"),
+          orderStatus,
           p.customer_id ?? null,
           p.fund_account_id ?? null,
           Number(p.total_amount ?? 0),
@@ -135,7 +262,7 @@ async function applySaleOrderOp(
           p.table_id ?? null,
           p.guest_count ?? null,
           p.kitchen_sent_at ?? null,
-          String(p.settlement_status ?? (p.status === "PAID" ? "PAID" : "DEBT")),
+          String(p.settlement_status ?? (orderStatus === "PAID" ? "PAID" : "DEBT")),
           p.stock_processed_at ?? null,
           Math.max(incomingVersion, existing.version + 1),
           op.entity_uid,
@@ -159,7 +286,7 @@ async function applySaleOrderOp(
           orderCode,
           orderTime,
           bizDay,
-          String(p.status ?? "OPEN"),
+          orderStatus,
           p.customer_id ?? null,
           p.fund_account_id ?? null,
           Number(p.total_amount ?? 0),
@@ -174,7 +301,7 @@ async function applySaleOrderOp(
           p.table_id ?? null,
           p.guest_count ?? null,
           p.kitchen_sent_at ?? null,
-          String(p.settlement_status ?? (p.status === "PAID" ? "PAID" : "DEBT")),
+          String(p.settlement_status ?? (orderStatus === "PAID" ? "PAID" : "DEBT")),
           p.stock_processed_at ?? null,
           incomingVersion,
           op.entity_uid,
@@ -182,12 +309,14 @@ async function applySaleOrderOp(
     );
   }
 
-  // Replace line items if provided in snapshot
-  if (Array.isArray(p.items)) {
-    const orderIdExpr = "(SELECT id FROM sales_orders WHERE order_code = ?)";
+  const orderIdExpr = "(SELECT id FROM sales_orders WHERE order_code = ?)";
+
+  // Replace line items ONLY when hash changed
+  if (itemsChanged && Array.isArray(p.items)) {
     stmts.push(
       db.prepare(`DELETE FROM sales_order_items WHERE sales_order_id = ${orderIdExpr}`).bind(orderCode),
     );
+    rowsWrittenEst += 2;
     for (const rawLine of p.items) {
       const line = rawLine as Record<string, unknown>;
       stmts.push(
@@ -217,22 +346,75 @@ async function applySaleOrderOp(
             line.stock_skipped === undefined ? 0 : Number(Boolean(line.stock_skipped)),
           ),
       );
+      rowsWrittenEst += 2;
     }
   }
 
-  // Replace inventory movements for this order using idempotent source marker when provided
-  if (Array.isArray(p.inventory_deltas)) {
+  // Save surcharges if provided & table exists
+  if (surchargesChanged && Array.isArray(p.surcharges)) {
+    const surCols = await getValidTableColumns(db, "sales_order_item_surcharges");
+    if (surCols.size > 0 && surCols.has("sales_order_item_id")) {
+      stmts.push(
+        db
+          .prepare(
+            `DELETE FROM sales_order_item_surcharges
+             WHERE sales_order_item_id IN (SELECT id FROM sales_order_items WHERE sales_order_id = ${orderIdExpr})`,
+          )
+          .bind(orderCode),
+      );
+      for (const rawS of p.surcharges) {
+        const s = rawS as Record<string, unknown>;
+        const lineIdx = Number(s.item_line_index ?? 0);
+        const lineIdSubquery = `(SELECT id FROM sales_order_items WHERE sales_order_id = ${orderIdExpr} ORDER BY id LIMIT 1 OFFSET ?)`;
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO sales_order_item_surcharges (
+                sales_order_item_id, preset_id, label, unit_price, quantity, line_total
+              ) VALUES (${lineIdSubquery}, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              orderCode,
+              Math.max(0, lineIdx),
+              s.preset_id ?? null,
+              String(s.label ?? ""),
+              Number(s.unit_price ?? 0),
+              Number(s.quantity ?? 1),
+              Number(s.line_total ?? 0),
+            ),
+        );
+        rowsWrittenEst += 2;
+      }
+    }
+  }
+
+  // Replace inventory movements ONLY when hash changed
+  if (movesChanged && Array.isArray(p.inventory_deltas)) {
+    // Capture previous item_ids so removed items also get their cache refreshed
+    if (existing) {
+      const oldMoves = await db
+        .prepare(
+          "SELECT DISTINCT item_id FROM inventory_movements WHERE source_type IN ('SALE', 'SALE_VOID') AND source_id = ?",
+        )
+        .bind(String(existing.id))
+        .all<{ item_id: number }>();
+      for (const om of oldMoves.results ?? []) affectedItemIds.add(Number(om.item_id));
+    }
+
     stmts.push(
       db
         .prepare(
           `DELETE FROM inventory_movements
            WHERE source_type IN ('SALE', 'SALE_VOID')
-             AND source_id = CAST((SELECT id FROM sales_orders WHERE order_code = ?) AS TEXT)`,
+             AND source_id = CAST(${orderIdExpr} AS TEXT)`,
         )
         .bind(orderCode),
     );
+    rowsWrittenEst += 4;
     for (const rawMove of p.inventory_deltas) {
       const m = rawMove as Record<string, unknown>;
+      const iid = Number(m.item_id);
+      if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
       const moveType = m.source_type === "SALE_VOID" ? "SALE_VOID" : "SALE";
       stmts.push(
         db
@@ -241,12 +423,12 @@ async function applySaleOrderOp(
               item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
             ) VALUES (
               ?, ?, ?, ?,
-              CAST((SELECT id FROM sales_orders WHERE order_code = ?) AS TEXT),
+              CAST(${orderIdExpr} AS TEXT),
               ?, ?, CURRENT_TIMESTAMP
             )`,
           )
           .bind(
-            Number(m.item_id),
+            iid,
             String(m.movement_time ?? orderTime),
             Number(m.quantity_delta),
             moveType,
@@ -255,12 +437,11 @@ async function applySaleOrderOp(
             String(m.note ?? `Bán hàng ${orderCode}`),
           ),
       );
+      rowsWrittenEst += 4;
     }
 
     // Conflict check 2: Late offline sale whose consumed item was stocktaken after order_time
-    const itemIds = [...new Set(p.inventory_deltas.map((m) => Number((m as Record<string, unknown>).item_id)))].filter(
-      (id) => Number.isInteger(id) && id > 0,
-    );
+    const itemIds = [...affectedItemIds];
     if (itemIds.length > 0) {
       const placeholders = itemIds.map(() => "?").join(",");
       const laterStocktake = await db
@@ -295,22 +476,105 @@ async function applySaleOrderOp(
     }
   }
 
-  // Apply linked SALE fund transactions if provided
-  if (Array.isArray(p.fund_transactions)) {
-    for (const rawTx of p.fund_transactions) {
-      if (!rawTx || typeof rawTx !== "object") continue;
-      const txStmts = await upsertFundTxStatements(db, rawTx as Record<string, unknown>, {
-        sourceTypeOverride: "SALE",
-        sourceIdSql: "CAST((SELECT id FROM sales_orders WHERE order_code = ?) AS TEXT)",
-        sourceIdBind: orderCode,
-      });
-      stmts.push(...txStmts);
+  // Save SALE fund_transactions if provided
+  if (fundsChanged && Array.isArray(p.fund_transactions)) {
+    for (const rawFt of p.fund_transactions) {
+      const ft = rawFt as Record<string, unknown>;
+      const ftSyncUid = ft.sync_uid ? String(ft.sync_uid) : `sale-ft-${orderCode}-${String(ft.reference_code ?? "")}`;
+      const existingFt = await db
+        .prepare(
+          `SELECT id, amount, is_void, direction, fund_account_id
+           FROM fund_transactions
+           WHERE sync_uid = ?
+              OR (source_type = 'SALE' AND source_id = CAST(${orderIdExpr} AS TEXT) AND reference_code = ?)
+           LIMIT 1`,
+        )
+        .bind(ftSyncUid, orderCode, ft.reference_code ?? "")
+        .first<{ id: number; amount: number; is_void: number; direction: string; fund_account_id: number }>();
+
+      if (existingFt) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE fund_transactions SET
+                 amount = ?, is_void = ?, description = ?, reference_code = ?,
+                 transaction_time = ?, business_day = ?, row_version = row_version + 1,
+                 updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?`,
+            )
+            .bind(
+              Number(ft.amount ?? existingFt.amount),
+              Number(Boolean(ft.is_void)),
+              ft.description ?? null,
+              ft.reference_code ?? null,
+              String(ft.transaction_time ?? orderTime),
+              String(ft.business_day ?? bizDay),
+              existingFt.id,
+            ),
+        );
+      } else {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO fund_transactions (
+                fund_account_id, transaction_time, business_day, transaction_type,
+                category_id, direction, amount, source_type, source_id,
+                source_component, reference_code, description, is_void,
+                sync_uid, row_version, created_at
+              ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, 'SALE', CAST(${orderIdExpr} AS TEXT),
+                ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP
+              )`,
+            )
+            .bind(
+              Number(ft.fund_account_id),
+              String(ft.transaction_time ?? orderTime),
+              String(ft.business_day ?? bizDay),
+              String(ft.transaction_type ?? "NORMAL"),
+              ft.category_id ?? null,
+              String(ft.direction ?? "IN"),
+              Number(ft.amount ?? 0),
+              orderCode,
+              ft.source_component ?? null,
+              ft.reference_code ?? null,
+              ft.description ?? `Thu tiền đơn ${orderCode}`,
+              Number(Boolean(ft.is_void)),
+              ftSyncUid,
+            ),
+        );
+      }
+      if (ft.fund_balance_after !== undefined && ft.fund_balance_after !== null) {
+        stmts.push(
+          db
+            .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(Number(ft.fund_balance_after), Number(ft.fund_account_id)),
+        );
+      } else {
+        const signed = (dir: string, amt: number, voidFlag: boolean) =>
+          voidFlag ? 0 : dir.toUpperCase() === "IN" ? amt : -amt;
+        const newAmt = Number(ft.amount ?? (existingFt?.amount ?? 0));
+        const newDir = String(ft.direction ?? (existingFt?.direction ?? "IN"));
+        const newVoid = Boolean(ft.is_void);
+        const newEffect = signed(newDir, newAmt, newVoid);
+        const oldEffect = existingFt
+          ? signed(existingFt.direction, existingFt.amount, existingFt.is_void === 1)
+          : 0;
+        const delta = newEffect - oldEffect;
+        if (delta !== 0) {
+          stmts.push(
+            db
+              .prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+              .bind(delta, Number(ft.fund_account_id)),
+          );
+        }
+      }
+      rowsWrittenEst += 7;
     }
   }
 
   // Conflict check 3: Late offline sale landing in a business_day already reconciled/closed on Cloud
   const closedRecId = await isClosedBusinessDay(db, bizDay);
-  if (closedRecId !== null && String(p.status) === "PAID") {
+  if (closedRecId !== null && orderStatus === "PAID") {
     stmts.push(
       db
         .prepare(
@@ -337,6 +601,22 @@ async function applySaleOrderOp(
     );
   }
 
+  // Persist diff hashes for next update
+  stmts.push(
+    db
+      .prepare(
+        `INSERT INTO sync_order_hashes (order_code, items_hash, moves_hash, surcharges_hash, funds_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(order_code) DO UPDATE SET
+           items_hash = excluded.items_hash,
+           moves_hash = excluded.moves_hash,
+           surcharges_hash = excluded.surcharges_hash,
+           funds_hash = excluded.funds_hash,
+           updated_at = CURRENT_TIMESTAMP`,
+      )
+      .bind(orderCode, itemsHash, movesHash, surchargesHash, fundsHash),
+  );
+
   stmts.push(
     db
       .prepare(
@@ -362,6 +642,9 @@ async function applySaleOrderOp(
   );
 
   await db.batch(stmts);
+  if (affectedItemIds.size > 0) {
+    await refreshStockCacheForItems(db, [...affectedItemIds]).catch(() => {});
+  }
   const seqRow = await db
     .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
     .bind(op.client_sync_id)
@@ -372,7 +655,764 @@ async function applySaleOrderOp(
     .first<{ id: number }>();
   if (openConflict) conflictId = openConflict.id;
 
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0, conflictId };
+  return {
+    status: "APPLIED",
+    serverSeq: seqRow?.server_seq ?? 0,
+    conflictId,
+    skippedUnchanged,
+    rowsWrittenEst,
+  };
+}
+
+/**
+ * Materialize POS PURCHASE_RECEIPT_SYNC (`CREATE` / `UPSERT` / `UPDATE` / `VOID`) into real D1 tables.
+ * Intentionally avoids `INSERT OR REPLACE` so foreign-key children are never accidentally cascaded.
+ */
+async function applyPurchaseReceiptOp(
+  db: D1Database,
+  op: PosPushOperation,
+  device: SyncDevice,
+  digest: string,
+): Promise<{ status: "APPLIED"; serverSeq: number; rowsWrittenEst: number }> {
+  const p = op.payload;
+  const action = String(p.action ?? "UPSERT").toUpperCase();
+  const receipt = (p.receipt ?? {}) as Record<string, unknown>;
+  const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
+  const receiptCode = String(receipt.receipt_code ?? "").trim();
+  const clientSyncId = receipt.client_sync_id ? String(receipt.client_sync_id) : null;
+  const syncUid = String(receipt.sync_uid ?? op.entity_uid);
+
+  if (!receiptCode) {
+    throw new ApiError(422, "PURCHASE_RECEIPT_SYNC thiếu receipt_code.");
+  }
+
+  const existing = await db
+    .prepare(
+      `SELECT id, is_void, row_version FROM purchase_receipts
+       WHERE receipt_code = ? OR (client_sync_id IS NOT NULL AND client_sync_id = ?) OR sync_uid = ?
+       LIMIT 1`,
+    )
+    .bind(receiptCode, clientSyncId ?? "", syncUid)
+    .first<{ id: number; is_void: number; row_version: number }>();
+
+  const affectedItemIds = new Set<number>();
+  if (existing) {
+    const oldItems = await db
+      .prepare("SELECT DISTINCT item_id FROM purchase_receipt_items WHERE purchase_receipt_id = ?")
+      .bind(existing.id)
+      .all<{ item_id: number }>();
+    for (const r of oldItems.results ?? []) affectedItemIds.add(Number(r.item_id));
+  }
+  for (const line of items) {
+    const iid = Number(line.item_id);
+    if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  const isVoid = action === "VOID" || Number(receipt.is_void ?? 0) === 1;
+  const receiptTime = String(receipt.receipt_time ?? op.occurred_at ?? vietnamNow());
+  const bizDay = String(receipt.business_day ?? businessDayFromTimestamp(receiptTime));
+  const receiptIdExpr = "(SELECT id FROM purchase_receipts WHERE receipt_code = ?)";
+  let rowsWrittenEst = 10;
+
+  if (existing) {
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE purchase_receipts SET
+            supplier_id = ?, receipt_time = ?, business_day = ?, description = ?,
+            goods_total = ?, goods_rounding_amount = ?, shipping_fee = ?,
+            total_amount = ?, actual_paid_amount = ?, payment_status = ?,
+            payment_reference_code = ?, replaces_receipt_id = ?,
+            is_void = ?, voided_at = ?, batch_payment_id = ?,
+            version = ?, sync_uid = COALESCE(sync_uid, ?),
+            row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+        )
+        .bind(
+          Number(receipt.supplier_id),
+          receiptTime,
+          bizDay,
+          receipt.description ?? null,
+          Number(receipt.goods_total ?? 0),
+          Number(receipt.goods_rounding_amount ?? 0),
+          Number(receipt.shipping_fee ?? 0),
+          Number(receipt.total_amount ?? 0),
+          receipt.actual_paid_amount ?? null,
+          String(receipt.payment_status ?? "DEBT"),
+          receipt.payment_reference_code ?? null,
+          receipt.replaces_receipt_id ?? null,
+          isVoid ? 1 : 0,
+          isVoid ? (receipt.voided_at ?? vietnamNow()) : null,
+          receipt.batch_payment_id ?? null,
+          Number(receipt.version ?? 0),
+          syncUid,
+          existing.id,
+        ),
+    );
+    stmts.push(
+      db
+        .prepare(
+          "DELETE FROM inventory_movements WHERE source_type IN ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_VOID') AND source_id = ?",
+        )
+        .bind(String(existing.id)),
+    );
+    if (!isVoid && items.length > 0) {
+      stmts.push(
+        db.prepare("DELETE FROM purchase_receipt_items WHERE purchase_receipt_id = ?").bind(existing.id),
+      );
+    }
+  } else {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO purchase_receipts (
+            receipt_code, supplier_id, receipt_time, business_day, description,
+            goods_total, goods_rounding_amount, shipping_fee, total_amount,
+            actual_paid_amount, payment_status, payment_reference_code,
+            replaces_receipt_id, is_void, voided_at, client_sync_id,
+            client_payload_hash, batch_payment_id, version, sync_uid,
+            row_version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        )
+        .bind(
+          receiptCode,
+          Number(receipt.supplier_id),
+          receiptTime,
+          bizDay,
+          receipt.description ?? null,
+          Number(receipt.goods_total ?? 0),
+          Number(receipt.goods_rounding_amount ?? 0),
+          Number(receipt.shipping_fee ?? 0),
+          Number(receipt.total_amount ?? 0),
+          receipt.actual_paid_amount ?? null,
+          String(receipt.payment_status ?? "DEBT"),
+          receipt.payment_reference_code ?? null,
+          receipt.replaces_receipt_id ?? null,
+          isVoid ? 1 : 0,
+          isVoid ? (receipt.voided_at ?? vietnamNow()) : null,
+          clientSyncId,
+          receipt.client_payload_hash ?? null,
+          receipt.batch_payment_id ?? null,
+          Number(receipt.version ?? 0),
+          syncUid,
+        ),
+    );
+  }
+
+  const movements = Array.isArray(p.movements) ? (p.movements as Array<Record<string, unknown>>) : [];
+  if (!isVoid) {
+    for (const line of items) {
+      const qtySmallest = Number(
+        line.quantity_in_smallest_unit ??
+          Number(line.quantity ?? 0) * Number(line.conversion_factor ?? 1),
+      );
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO purchase_receipt_items (
+              purchase_receipt_id, item_id, unit_id, quantity, conversion_factor,
+              quantity_in_smallest_unit, unit_price, line_total, note
+            ) VALUES (${receiptIdExpr}, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            receiptCode,
+            Number(line.item_id),
+            Number(line.unit_id),
+            Number(line.quantity ?? 0),
+            Number(line.conversion_factor ?? 1),
+            qtySmallest,
+            Number(line.unit_price ?? 0),
+            Number(line.line_total ?? 0),
+            line.note ?? null,
+          ),
+      );
+      if (movements.length === 0) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO inventory_movements (
+                item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
+              ) VALUES (
+                ?, ?, ?, 'PURCHASE_RECEIPT',
+                CAST(${receiptIdExpr} AS TEXT),
+                CAST(last_insert_rowid() AS TEXT),
+                ?, CURRENT_TIMESTAMP
+              )`,
+            )
+            .bind(
+              Number(line.item_id),
+              receiptTime,
+              qtySmallest,
+              receiptCode,
+              `Nhập hàng ${receiptCode}`,
+            ),
+        );
+        rowsWrittenEst += 3;
+      }
+      rowsWrittenEst += 3;
+    }
+  }
+  if (movements.length > 0) {
+    for (const m of movements) {
+      const iid = Number(m.item_id);
+      if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
+      const mType = m.source_type === "PURCHASE_RECEIPT_VOID" ? "PURCHASE_RECEIPT_VOID" : "PURCHASE_RECEIPT";
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO inventory_movements (
+              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
+            ) VALUES (
+              ?, ?, ?, ?,
+              CAST(${receiptIdExpr} AS TEXT),
+              ?, ?, CURRENT_TIMESTAMP
+            )`,
+          )
+          .bind(
+            iid,
+            String(m.movement_time ?? receiptTime),
+            Number(m.quantity_delta),
+            mType,
+            receiptCode,
+            m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
+            String(m.note ?? `Nhập hàng ${receiptCode}`),
+          ),
+      );
+      rowsWrittenEst += 3;
+    }
+  }
+
+  // Upsert linked PURCHASE_RECEIPT fund_transactions if provided
+  if (Array.isArray(p.fund_transactions) && p.fund_transactions.length > 0) {
+    const ftCols = await getValidTableColumns(db, "fund_transactions");
+    for (const rawFt of p.fund_transactions) {
+      const ft = rawFt as Record<string, unknown>;
+      const fundAccountId = Number(ft.fund_account_id);
+      if (!Number.isInteger(fundAccountId) || fundAccountId <= 0) continue;
+      const ftSyncUid = ft.sync_uid
+        ? String(ft.sync_uid)
+        : `pr-ft-${receiptCode}-${String(ft.reference_code ?? "")}`;
+      const existingFt = await db
+        .prepare(
+          `SELECT id, amount FROM fund_transactions
+           WHERE sync_uid = ?
+              OR (source_type = 'PURCHASE_RECEIPT' AND source_id = CAST(${receiptIdExpr} AS TEXT) AND reference_code = ?)
+           LIMIT 1`,
+        )
+        .bind(ftSyncUid, receiptCode, ft.reference_code ?? "")
+        .first<{ id: number; amount: number }>();
+
+      if (existingFt) {
+        const setParts = [
+          "amount = ?",
+          "is_void = ?",
+          "description = ?",
+          "reference_code = ?",
+          "transaction_time = ?",
+          "business_day = ?",
+          "row_version = row_version + 1",
+          "updated_at = CURRENT_TIMESTAMP",
+        ];
+        const binds: unknown[] = [
+          Number(ft.amount ?? existingFt.amount),
+          Number(Boolean(ft.is_void)),
+          ft.description ?? null,
+          ft.reference_code ?? null,
+          String(ft.transaction_time ?? receiptTime),
+          String(ft.business_day ?? bizDay),
+        ];
+        if (ftCols.has("note")) {
+          setParts.push("note = ?");
+          binds.push(ft.note ?? null);
+        }
+        binds.push(existingFt.id);
+        stmts.push(db.prepare(`UPDATE fund_transactions SET ${setParts.join(", ")} WHERE id = ?`).bind(...binds));
+      } else {
+        const cols = [
+          "fund_account_id",
+          "transaction_time",
+          "business_day",
+          "transaction_type",
+          "category_id",
+          "direction",
+          "amount",
+          "source_type",
+          "source_id",
+          "source_component",
+          "reference_code",
+          "description",
+          "is_void",
+          "sync_uid",
+          "row_version",
+          "created_at",
+        ];
+        const exprs = [
+          "?", "?", "?", "?", "?", "?", "?",
+          "'PURCHASE_RECEIPT'",
+          `CAST(${receiptIdExpr} AS TEXT)`,
+          "?", "?", "?", "?", "?", "1", "CURRENT_TIMESTAMP",
+        ];
+        const binds: unknown[] = [
+          fundAccountId,
+          String(ft.transaction_time ?? receiptTime),
+          String(ft.business_day ?? bizDay),
+          String(ft.transaction_type ?? "NORMAL"),
+          ft.category_id ?? null,
+          String(ft.direction ?? "OUT"),
+          Number(ft.amount ?? 0),
+          receiptCode,
+          ft.source_component ?? null,
+          ft.reference_code ?? null,
+          ft.description ?? `Thanh toán phiếu nhập ${receiptCode}`,
+          Number(Boolean(ft.is_void)),
+          ftSyncUid,
+        ];
+        if (ftCols.has("note")) {
+          cols.push("note");
+          exprs.push("?");
+          binds.push(ft.note ?? null);
+        }
+        stmts.push(
+          db.prepare(`INSERT INTO fund_transactions (${cols.join(", ")}) VALUES (${exprs.join(", ")})`).bind(...binds),
+        );
+      }
+      if (ft.fund_balance_after !== undefined && ft.fund_balance_after !== null) {
+        stmts.push(
+          db
+            .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(Number(ft.fund_balance_after), fundAccountId),
+        );
+      }
+      rowsWrittenEst += 7;
+    }
+  }
+
+  await db.batch(stmts);
+  if (affectedItemIds.size > 0) {
+    await refreshStockCacheForItems(db, [...affectedItemIds]).catch(() => {});
+  }
+  const serverSeq = await recordOplogAndApplied(db, op, device, digest, {
+    receipt_code: receiptCode,
+    action: isVoid ? "VOID" : existing ? "UPDATE" : "CREATE",
+  });
+  return { status: "APPLIED", serverSeq, rowsWrittenEst };
+}
+
+/**
+ * Materialize POS STOCKTAKE_SYNC into `stock_adjustments`, `stock_adjustment_items`,
+ * and `inventory_movements`.
+ */
+async function applyStocktakeOp(
+  db: D1Database,
+  op: PosPushOperation,
+  device: SyncDevice,
+  digest: string,
+): Promise<{ status: "APPLIED"; serverSeq: number; rowsWrittenEst: number }> {
+  const p = op.payload;
+  const adj = (p.adjustment ?? {}) as Record<string, unknown>;
+  const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
+  const adjCode = String(adj.adjustment_code ?? "").trim();
+  const clientSyncId = adj.client_sync_id ? String(adj.client_sync_id) : null;
+  const syncUid = String(adj.sync_uid ?? op.entity_uid);
+
+  if (!adjCode) {
+    throw new ApiError(422, "STOCKTAKE_SYNC thiếu adjustment_code.");
+  }
+
+  const existing = await db
+    .prepare(
+      `SELECT id FROM stock_adjustments
+       WHERE adjustment_code = ? OR (client_sync_id IS NOT NULL AND client_sync_id = ?) OR sync_uid = ?
+       LIMIT 1`,
+    )
+    .bind(adjCode, clientSyncId ?? "", syncUid)
+    .first<{ id: number }>();
+
+  let rowsWrittenEst = 4;
+  if (!existing) {
+    const adjTime = String(adj.adjustment_time ?? op.occurred_at ?? vietnamNow());
+    const reason = String(adj.reason ?? "Kiểm kho");
+    const note = adj.note === undefined || adj.note === null ? null : String(adj.note);
+    const movementNote = note ? `${reason} - ${note}` : reason;
+    const adjIdExpr = "(SELECT id FROM stock_adjustments WHERE adjustment_code = ?)";
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO stock_adjustments (
+            adjustment_code, adjustment_time, reason, note, client_sync_id,
+            client_payload_hash, sync_uid, row_version, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)`,
+        )
+        .bind(
+          adjCode,
+          adjTime,
+          reason,
+          note,
+          clientSyncId,
+          adj.client_payload_hash ?? null,
+          syncUid,
+        ),
+    ];
+    const affectedItemIds: number[] = [];
+    for (const line of items) {
+      const iid = Number(line.item_id);
+      affectedItemIds.push(iid);
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO stock_adjustment_items (
+              stock_adjustment_id, item_id, system_quantity, actual_quantity, quantity_delta, note
+            ) VALUES (${adjIdExpr}, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            adjCode,
+            iid,
+            Number(line.system_quantity ?? 0),
+            Number(line.actual_quantity ?? 0),
+            Number(line.quantity_delta ?? 0),
+            line.note ?? note,
+          ),
+      );
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO inventory_movements (
+              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
+            ) VALUES (
+              ?, ?, ?, 'STOCK_ADJUSTMENT',
+              CAST(${adjIdExpr} AS TEXT),
+              CAST(last_insert_rowid() AS TEXT),
+              ?, CURRENT_TIMESTAMP
+            )`,
+          )
+          .bind(iid, adjTime, Number(line.quantity_delta ?? 0), adjCode, movementNote),
+      );
+      rowsWrittenEst += 6;
+    }
+    await db.batch(stmts);
+    if (affectedItemIds.length > 0) {
+      await refreshStockCacheForItems(db, affectedItemIds).catch(() => {});
+    }
+  }
+
+  const serverSeq = await recordOplogAndApplied(db, op, device, digest, { adjustment_code: adjCode });
+  return { status: "APPLIED", serverSeq, rowsWrittenEst };
+}
+
+function extractReceiptCodesFromText(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const matches = text.match(/NK[A-Z0-9-]+/gi) ?? [];
+  return [...new Set(matches.map((m) => m.toUpperCase()))];
+}
+
+/**
+ * Materialize POS FUND_TX_SYNC (`CREATE` / `UPSERT` / `UPDATE` / `VOID` / `VOID_BATCH`)
+ * into `fund_transactions`, updating `fund_accounts.current_balance` and settling
+ * `PURCHASE_RECEIPT_BATCH` DEBT receipts when applicable.
+ */
+async function applyFundTxOp(
+  db: D1Database,
+  op: PosPushOperation,
+  device: SyncDevice,
+  digest: string,
+): Promise<{ status: "APPLIED"; serverSeq: number; rowsWrittenEst: number }> {
+  const p = op.payload;
+  const action = String(p.action ?? "UPSERT").toUpperCase();
+  let rowsWrittenEst = 8;
+
+  if (action === "VOID_BATCH") {
+    const rawCodes = Array.isArray(p.codes)
+      ? (p.codes as string[])
+      : typeof p.codes === "string"
+        ? p.codes.split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+    const stmts: D1PreparedStatement[] = [];
+    for (const refCode of rawCodes) {
+      const txRow = await db
+        .prepare("SELECT id, fund_account_id, amount, is_void FROM fund_transactions WHERE reference_code = ? AND is_void = 0")
+        .bind(refCode)
+        .first<{ id: number; fund_account_id: number; amount: number; is_void: number }>();
+      if (txRow) {
+        stmts.push(
+          db.prepare("UPDATE fund_transactions SET is_void = 1, row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(txRow.id),
+          db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(txRow.amount, txRow.fund_account_id),
+        );
+        rowsWrittenEst += 8;
+      }
+    }
+    const batchReceiptCodes = Array.isArray(p.batch_receipt_codes)
+      ? (p.batch_receipt_codes as string[])
+      : [];
+    for (const rc of batchReceiptCodes) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE purchase_receipts
+             SET payment_status = 'DEBT', actual_paid_amount = NULL,
+                 payment_reference_code = NULL, batch_payment_id = NULL,
+                 row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
+             WHERE receipt_code = ? AND is_void = 0`,
+          )
+          .bind(rc),
+      );
+      rowsWrittenEst += 8;
+    }
+    if (p.primary_id) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE purchase_receipts
+             SET payment_status = 'DEBT', actual_paid_amount = NULL,
+                 payment_reference_code = NULL, batch_payment_id = NULL,
+                 row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
+             WHERE batch_payment_id = ? AND is_void = 0`,
+          )
+          .bind(Number(p.primary_id)),
+      );
+    }
+    if (stmts.length > 0) await db.batch(stmts);
+    const serverSeq = await recordOplogAndApplied(db, op, device, digest, { action: "VOID_BATCH", codes: rawCodes });
+    return { status: "APPLIED", serverSeq, rowsWrittenEst };
+  }
+
+  const tx = (p.transaction ?? {}) as Record<string, unknown>;
+  const fundAccountId = Number(tx.fund_account_id);
+  const amount = Number(tx.amount ?? 0);
+  const direction = String(tx.direction ?? "OUT").toUpperCase();
+  const isVoid = action === "VOID" || Number(tx.is_void ?? 0) === 1;
+  const refCode = tx.reference_code ? String(tx.reference_code).trim() : null;
+  const syncUid = String(tx.sync_uid ?? op.entity_uid);
+  const sourceType = tx.source_type ? String(tx.source_type) : null;
+  const description = tx.description ? String(tx.description) : null;
+  const note = tx.note ? String(tx.note) : null;
+  const txTime = String(tx.transaction_time ?? op.occurred_at ?? vietnamNow());
+  const bizDay = String(tx.business_day ?? businessDayFromTimestamp(txTime));
+
+  if (!Number.isInteger(fundAccountId) || fundAccountId <= 0) {
+    throw new ApiError(422, "FUND_TX_SYNC thiếu fund_account_id hợp lệ.");
+  }
+
+  // Idempotent lookup: sync_uid OR (reference_code + fund_account_id + direction)
+  let existing = await db
+    .prepare("SELECT id, fund_account_id, direction, amount, is_void FROM fund_transactions WHERE sync_uid = ? LIMIT 1")
+    .bind(syncUid)
+    .first<{ id: number; fund_account_id: number; direction: string; amount: number; is_void: number }>();
+  if (!existing && refCode) {
+    existing = await db
+      .prepare(
+        `SELECT id, fund_account_id, direction, amount, is_void
+         FROM fund_transactions
+         WHERE reference_code = ? AND fund_account_id = ? AND direction = ?
+         LIMIT 1`,
+      )
+      .bind(refCode, fundAccountId, direction)
+      .first<{ id: number; fund_account_id: number; direction: string; amount: number; is_void: number }>();
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  const ftCols = await getValidTableColumns(db, "fund_transactions");
+  const extraOptFields: Array<[string, unknown]> = [];
+  if (ftCols.has("note")) extraOptFields.push(["note", note]);
+  if (ftCols.has("group_id")) extraOptFields.push(["group_id", tx.group_id ?? null]);
+  if (ftCols.has("employee_id")) extraOptFields.push(["employee_id", tx.employee_id ?? null]);
+  if (ftCols.has("counterparty_name")) extraOptFields.push(["counterparty_name", tx.counterparty_name ?? null]);
+
+  const signedEffect = (dir: string, amt: number, voidFlag: boolean) =>
+    voidFlag ? 0 : dir === "IN" ? amt : -amt;
+
+  if (existing) {
+    const oldEffect = signedEffect(existing.direction, existing.amount, existing.is_void === 1);
+    const newEffect = signedEffect(direction, amount, isVoid);
+    const extraSet = extraOptFields.map(([col]) => `, ${col} = ?`).join("");
+    const extraVals = extraOptFields.map(([, val]) => val);
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE fund_transactions SET
+             fund_account_id = ?, transaction_time = ?, business_day = ?,
+             transaction_type = ?, category_id = ?, direction = ?, amount = ?,
+             source_type = ?, source_id = ?, source_component = ?,
+             reference_code = ?, description = ?, is_void = ?,
+             sync_uid = COALESCE(sync_uid, ?)${extraSet},
+             row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+        )
+        .bind(
+          fundAccountId,
+          txTime,
+          bizDay,
+          String(tx.transaction_type ?? "NORMAL"),
+          tx.category_id ?? null,
+          direction,
+          amount,
+          sourceType,
+          tx.source_id === undefined || tx.source_id === null ? null : String(tx.source_id),
+          tx.source_component ?? null,
+          refCode,
+          description,
+          isVoid ? 1 : 0,
+          syncUid,
+          ...extraVals,
+          existing.id,
+        ),
+    );
+    if (p.fund_balance_after !== undefined && p.fund_balance_after !== null) {
+      stmts.push(
+        db
+          .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .bind(Number(p.fund_balance_after), fundAccountId),
+      );
+    } else if (existing.fund_account_id !== fundAccountId) {
+      stmts.push(
+        db.prepare("UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?")
+          .bind(oldEffect, existing.fund_account_id),
+        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
+          .bind(newEffect, fundAccountId),
+      );
+    } else if (newEffect !== oldEffect) {
+      stmts.push(
+        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
+          .bind(newEffect - oldEffect, fundAccountId),
+      );
+    }
+  } else {
+    const extraCols = extraOptFields.map(([col]) => `, ${col}`).join("");
+    const extraQ = extraOptFields.map(() => ", ?").join("");
+    const extraVals = extraOptFields.map(([, val]) => val);
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO fund_transactions (
+            fund_account_id, transaction_time, business_day, transaction_type,
+            category_id, direction, amount, source_type, source_id,
+            source_component, reference_code, description, is_void,
+            sync_uid${extraCols}, row_version, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${extraQ}, 1, CURRENT_TIMESTAMP)`,
+        )
+        .bind(
+          fundAccountId,
+          txTime,
+          bizDay,
+          String(tx.transaction_type ?? "NORMAL"),
+          tx.category_id ?? null,
+          direction,
+          amount,
+          sourceType,
+          tx.source_id === undefined || tx.source_id === null ? null : String(tx.source_id),
+          tx.source_component ?? null,
+          refCode,
+          description,
+          isVoid ? 1 : 0,
+          syncUid,
+          ...extraVals,
+        ),
+    );
+    if (p.fund_balance_after !== undefined && p.fund_balance_after !== null) {
+      stmts.push(
+        db
+          .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .bind(Number(p.fund_balance_after), fundAccountId),
+      );
+    } else if (!isVoid) {
+      const delta = direction === "IN" ? amount : -amount;
+      stmts.push(
+        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
+          .bind(delta, fundAccountId),
+      );
+    }
+  }
+
+  // Settle DEBT receipts referenced by PURCHASE_RECEIPT_BATCH (check note AND description)
+  if (!isVoid && sourceType === "PURCHASE_RECEIPT_BATCH") {
+    const batchCodes = Array.isArray(p.batch_receipt_codes)
+      ? (p.batch_receipt_codes as unknown[]).map((c) => String(c).trim().toUpperCase()).filter(Boolean)
+      : [...new Set([...extractReceiptCodesFromText(note), ...extractReceiptCodesFromText(description)])];
+    for (const rc of batchCodes) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE purchase_receipts
+             SET payment_status = 'PAID',
+                 actual_paid_amount = COALESCE(actual_paid_amount, total_amount + goods_rounding_amount),
+                 payment_reference_code = COALESCE(?, payment_reference_code),
+                 batch_payment_id = COALESCE(
+                   batch_payment_id,
+                   (SELECT id FROM fund_transactions WHERE sync_uid = ? LIMIT 1)
+                 ),
+                 row_version = row_version + 1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE receipt_code = ? AND is_void = 0 AND payment_status = 'DEBT'`,
+          )
+          .bind(refCode, syncUid, rc),
+      );
+      rowsWrittenEst += 7;
+    }
+  }
+
+  await db.batch(stmts);
+  const serverSeq = await recordOplogAndApplied(db, op, device, digest, {
+    reference_code: refCode,
+    action: isVoid ? "VOID" : existing ? "UPDATE" : "CREATE",
+  });
+  return { status: "APPLIED", serverSeq, rowsWrittenEst };
+}
+
+/**
+ * Materialize POS DAILY_CLOSE_SYNC (`DAILY_RECONCILIATION` / `DAILY_REOPENING`).
+ */
+async function applyDailyCloseOp(
+  db: D1Database,
+  op: PosPushOperation,
+  device: SyncDevice,
+  digest: string,
+): Promise<{ status: "APPLIED"; serverSeq: number; rowsWrittenEst: number }> {
+  const p = op.payload;
+  const bizDay = String(p.business_day ?? "").trim();
+  if (!bizDay) {
+    throw new ApiError(422, "DAILY_CLOSE_SYNC thiếu business_day.");
+  }
+
+  if (op.entity_type === "DAILY_REOPENING") {
+    const rec = await db
+      .prepare("SELECT id FROM daily_reconciliations WHERE business_day = ? ORDER BY id DESC LIMIT 1")
+      .bind(bizDay)
+      .first<{ id: number }>();
+    const recId = rec?.id ?? Number(p.reconciliation_id ?? 0);
+    if (recId > 0) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_reopenings (business_day, reconciliation_id, reason, reopened_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(bizDay, recId, String(p.reason ?? "Mở lại ngày"), String(op.occurred_at ?? vietnamNow()))
+        .run();
+    }
+  } else {
+    const recordedAt = String(p.recorded_at ?? op.occurred_at ?? vietnamNow());
+    const existing = await db
+      .prepare("SELECT id FROM daily_reconciliations WHERE business_day = ? AND recorded_at = ? LIMIT 1")
+      .bind(bizDay, recordedAt)
+      .first<{ id: number }>();
+    if (!existing) {
+      const snapshotJson =
+        typeof p.snapshot === "string" ? p.snapshot : JSON.stringify(p.snapshot ?? {});
+      const countsJson =
+        typeof p.counts === "string" ? p.counts : JSON.stringify(p.counts ?? {});
+      await db
+        .prepare(
+          `INSERT INTO daily_reconciliations (business_day, recorded_at, snapshot, counts, note)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(bizDay, recordedAt, snapshotJson, countsJson, String(p.note ?? ""))
+        .run();
+    }
+  }
+
+  const serverSeq = await recordOplogAndApplied(db, op, device, digest, { business_day: bizDay });
+  return { status: "APPLIED", serverSeq, rowsWrittenEst: 5 };
 }
 
 async function applyCatalogOp(
@@ -380,29 +1420,11 @@ async function applyCatalogOp(
   op: PosPushOperation,
   device: SyncDevice,
   digest: string,
-): Promise<{ status: "APPLIED" | "CONFLICT"; serverSeq: number; conflictId?: number }> {
+): Promise<{ status: "APPLIED" | "CONFLICT"; serverSeq: number; conflictId?: number; rowsWrittenEst: number }> {
   const table = String(op.payload.table ?? op.entity_type).toLowerCase();
   if (!CATALOG_TABLES.has(table)) {
-    // Unknown catalog table: still record in oplog for auditability & multi-node relay
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(op.client_sync_id, device.device_id, op.entity_type, op.op_type, op.entity_uid, JSON.stringify(op.payload)),
-      db
-        .prepare(
-          `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
-           VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
-        )
-        .bind(op.client_sync_id, device.device_id, op.op_type, digest, op.client_sync_id, '{"status":"APPLIED"}'),
-    ]);
-    const seqRow = await db
-      .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
-      .bind(op.client_sync_id)
-      .first<{ server_seq: number }>();
-    return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
+    const serverSeq = await recordOplogAndApplied(db, op, device, digest);
+    return { status: "APPLIED", serverSeq, rowsWrittenEst: 4 };
   }
 
   const record = (op.payload.record ?? {}) as Record<string, unknown>;
@@ -451,671 +1473,124 @@ async function applyCatalogOp(
         JSON.stringify({ status: "CONFLICT", conflict_id: conflictId }),
       )
       .run();
-    return { status: "CONFLICT", serverSeq: 0, conflictId };
+    return { status: "CONFLICT", serverSeq: 0, conflictId, rowsWrittenEst: 3 };
   }
 
-  // Safely record catalog mutation into oplog (and apply validated column updates when table exists)
+  const validCols = await getValidTableColumns(db, table);
+  validCols.delete("id");
   const stmts: D1PreparedStatement[] = [];
+  let rowsWrittenEst = 5;
+  let newItemCacheId: number | null = null;
+
   if (existing && Object.keys(record).length > 0) {
-    const colInfo = await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>();
-    const validCols = new Set((colInfo.results ?? []).map((c) => c.name));
-    validCols.delete("id");
-    validCols.delete("sync_uid");
-    validCols.delete("row_version");
-    validCols.delete("updated_at");
-    const entries = Object.entries(record).filter(([k]) => validCols.has(k));
+    const updateCols = new Set(validCols);
+    updateCols.delete("sync_uid");
+    updateCols.delete("row_version");
+    updateCols.delete("updated_at");
+    const entries = Object.entries(record).filter(([k]) => updateCols.has(k));
     if (entries.length > 0) {
       const setClause = entries.map(([k]) => `"${k}" = ?`).join(", ");
-      const values = entries.map(([, v]) => (typeof v === "boolean" ? (v ? 1 : 0) : v ?? null));
+      const values = entries.map(([, v]) => normalizeBool(v));
+      const bumpVersion = validCols.has("row_version") ? ", row_version = row_version + 1" : "";
+      const bumpUpdated = validCols.has("updated_at") ? ", updated_at = CURRENT_TIMESTAMP" : "";
       stmts.push(
         db
-          .prepare(
-            `UPDATE "${table}" SET ${setClause}, row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          )
+          .prepare(`UPDATE "${table}" SET ${setClause}${bumpVersion}${bumpUpdated} WHERE id = ?`)
           .bind(...values, existing.id),
       );
+      rowsWrittenEst += 3;
+    }
+    if (table === "items") newItemCacheId = existing.id;
+  } else if (!existing && Object.keys(record).length > 0) {
+    // INSERT new catalog row (Phase 5B: fixes unmaterialized new items like "Dấm")
+    const entries = Object.entries(record).filter(([k]) => validCols.has(k) && k !== "sync_uid" && k !== "row_version" && k !== "updated_at");
+    const cols: string[] = [];
+    const vals: unknown[] = [];
+    const localIdRaw = Number(op.payload.local_id);
+    if (Number.isInteger(localIdRaw) && localIdRaw > 0) {
+      const idTaken = await db
+        .prepare(`SELECT id FROM "${table}" WHERE id = ? LIMIT 1`)
+        .bind(localIdRaw)
+        .first<{ id: number }>();
+      if (!idTaken) {
+        cols.push('"id"');
+        vals.push(localIdRaw);
+      }
+    }
+    for (const [k, v] of entries) {
+      cols.push(`"${k}"`);
+      vals.push(normalizeBool(v));
+    }
+    if (validCols.has("sync_uid")) {
+      cols.push('"sync_uid"');
+      vals.push(op.entity_uid);
+    }
+    if (validCols.has("row_version")) {
+      cols.push('"row_version"');
+      vals.push(1);
+    }
+    if (cols.length > 0) {
+      const placeholders = cols.map(() => "?").join(", ");
+      const insertRes = await db
+        .prepare(`INSERT INTO "${table}" (${cols.join(", ")}) VALUES (${placeholders})`)
+        .bind(...vals)
+        .run();
+      rowsWrittenEst += 4;
+      if (table === "items") {
+        newItemCacheId = Number(insertRes.meta.last_row_id);
+      }
     }
   }
 
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.entity_type, op.op_type, op.entity_uid, JSON.stringify(op.payload)),
-  );
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
-         VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), '{"status":"APPLIED"}')`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.op_type, digest, op.client_sync_id),
-  );
-  await db.batch(stmts);
-  const seqRow = await db
-    .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
-    .bind(op.client_sync_id)
-    .first<{ server_seq: number }>();
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
-}
-
-async function upsertFundTxStatements(
-  db: D1Database,
-  tx: Record<string, unknown>,
-  options?: {
-    fallbackUid?: string;
-    sourceTypeOverride?: string;
-    sourceIdSql?: string;
-    sourceIdBind?: string;
-  },
-): Promise<D1PreparedStatement[]> {
-  const stmts: D1PreparedStatement[] = [];
-  const fundAccountId = Number(tx.fund_account_id);
-  const amount = Math.trunc(Number(tx.amount ?? 0));
-  const direction = String(tx.direction ?? "").toUpperCase() === "IN" ? "IN" : "OUT";
-  const txType = String(tx.transaction_type ?? "NORMAL").toUpperCase();
-  const isVoid = tx.is_void ? 1 : 0;
-  const txTime = String(tx.transaction_time ?? vietnamNow());
-  const bizDay = String(tx.business_day ?? businessDayFromTimestamp(txTime));
-  const referenceCode = tx.reference_code ? String(tx.reference_code).trim() || null : null;
-  const syncUid =
-    (tx.sync_uid ? String(tx.sync_uid).trim() : "") || options?.fallbackUid || null;
-  const sourceType =
-    options?.sourceTypeOverride ?? (tx.source_type ? String(tx.source_type) : null);
-
-  let existing: {
-    id: number;
-    fund_account_id: number;
-    direction: string;
-    amount: number;
-    is_void: number;
-  } | null = null;
-
-  if (syncUid) {
-    existing = await db
-      .prepare(
-        "SELECT id, fund_account_id, direction, amount, is_void FROM fund_transactions WHERE sync_uid = ? LIMIT 1",
-      )
-      .bind(syncUid)
-      .first();
-  }
-  if (!existing && referenceCode) {
-    existing = await db
-      .prepare(
-        "SELECT id, fund_account_id, direction, amount, is_void FROM fund_transactions WHERE reference_code = ? AND fund_account_id = ? AND direction = ? LIMIT 1",
-      )
-      .bind(referenceCode, fundAccountId, direction)
-      .first();
-  }
-
-  const newDelta = isVoid ? 0 : direction === "IN" ? amount : -amount;
-
-  if (existing) {
-    const oldDelta = existing.is_void ? 0 : existing.direction === "IN" ? Number(existing.amount) : -Number(existing.amount);
-    const sourceIdExpr = options?.sourceIdSql ?? "?";
-    const sourceIdParams = options?.sourceIdSql
-      ? [options.sourceIdBind!]
-      : [tx.source_id === undefined || tx.source_id === null ? null : String(tx.source_id)];
-    stmts.push(
-      db
-        .prepare(
-          `UPDATE fund_transactions SET
-            fund_account_id = ?, transaction_time = ?, business_day = ?,
-            transaction_type = ?, category_id = ?, direction = ?, amount = ?,
-            source_type = ?, source_id = ${sourceIdExpr}, source_component = ?,
-            reference_code = ?, group_id = ?, counterparty_name = ?,
-            description = ?, note = ?, employee_id = ?, is_void = ?,
-            sync_uid = COALESCE(sync_uid, ?),
-            row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = ?`,
-        )
-        .bind(
-          fundAccountId,
-          txTime,
-          bizDay,
-          txType,
-          tx.category_id ?? null,
-          direction,
-          amount,
-          sourceType,
-          ...sourceIdParams,
-          tx.source_component ?? null,
-          referenceCode,
-          tx.group_id ?? null,
-          tx.counterparty_name ?? null,
-          tx.description ?? null,
-          tx.note ?? null,
-          tx.employee_id ?? null,
-          isVoid,
-          syncUid,
-          existing.id,
-        ),
-    );
-    if (existing.fund_account_id === fundAccountId) {
-      const diff = newDelta - oldDelta;
-      if (diff !== 0) {
-        stmts.push(
-          db
-            .prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-            .bind(diff, fundAccountId),
-        );
+  // Upsert item_unit_conversions if included with an `items` CATALOG_SYNC op,
+  // or ensure base conversion (smallest_unit_id -> 1) exists for legacy POS clients.
+  const resolvedItemId = existing?.id ?? newItemCacheId;
+  if (table === "items" && resolvedItemId) {
+    if (Array.isArray(op.payload.conversions)) {
+      for (const rawConv of op.payload.conversions) {
+        const c = rawConv as Record<string, unknown>;
+        const unitId = Number(c.unit_id);
+        const qty = Number(c.quantity_in_smallest_unit);
+        if (!Number.isInteger(unitId) || unitId <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
+        const isAct = c.is_active === undefined ? 1 : Number(Boolean(c.is_active));
+        const existingConv = await db
+          .prepare("SELECT id FROM item_unit_conversions WHERE item_id = ? AND unit_id = ? LIMIT 1")
+          .bind(resolvedItemId, unitId)
+          .first<{ id: number }>();
+        if (existingConv) {
+          stmts.push(
+            db
+              .prepare("UPDATE item_unit_conversions SET quantity_in_smallest_unit = ?, is_active = ? WHERE id = ?")
+              .bind(qty, isAct, existingConv.id),
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                "INSERT INTO item_unit_conversions (item_id, unit_id, quantity_in_smallest_unit, is_active) VALUES (?, ?, ?, ?)",
+              )
+              .bind(resolvedItemId, unitId, qty, isAct),
+          );
+        }
+        rowsWrittenEst += 2;
       }
     } else {
-      if (oldDelta !== 0) {
-        stmts.push(
-          db
-            .prepare("UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?")
-            .bind(oldDelta, existing.fund_account_id),
-        );
-      }
-      if (newDelta !== 0) {
-        stmts.push(
-          db
-            .prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-            .bind(newDelta, fundAccountId),
-        );
-      }
-    }
-  } else {
-    const sourceIdExpr = options?.sourceIdSql ?? "?";
-    const sourceIdParams = options?.sourceIdSql
-      ? [options.sourceIdBind!]
-      : [tx.source_id === undefined || tx.source_id === null ? null : String(tx.source_id)];
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO fund_transactions (
-            fund_account_id, transaction_time, business_day, transaction_type,
-            category_id, direction, amount, source_type, source_id,
-            source_component, reference_code, group_id, counterparty_name,
-            description, note, employee_id, is_void, sync_uid, row_version, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${sourceIdExpr}, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)`,
-        )
-        .bind(
-          fundAccountId,
-          txTime,
-          bizDay,
-          txType,
-          tx.category_id ?? null,
-          direction,
-          amount,
-          sourceType,
-          ...sourceIdParams,
-          tx.source_component ?? null,
-          referenceCode,
-          tx.group_id ?? null,
-          tx.counterparty_name ?? null,
-          tx.description ?? null,
-          tx.note ?? null,
-          tx.employee_id ?? null,
-          isVoid,
-          syncUid,
-        ),
-    );
-    if (newDelta !== 0) {
-      stmts.push(
-        db
-          .prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-          .bind(newDelta, fundAccountId),
-      );
-    }
-  }
-
-  return stmts;
-}
-
-async function applyPurchaseReceiptOp(
-  db: D1Database,
-  op: PosPushOperation,
-  device: SyncDevice,
-  digest: string,
-): Promise<{ status: "APPLIED" | "CONFLICT"; serverSeq: number }> {
-  const p = op.payload;
-  const r = (p.receipt ?? {}) as Record<string, unknown>;
-  const receiptCode = String(r.receipt_code ?? "").trim();
-  if (!receiptCode) {
-    throw new ApiError(422, "PURCHASE_RECEIPT_SYNC thiếu receipt_code.");
-  }
-  const clientSyncId = r.client_sync_id ? String(r.client_sync_id).trim() || null : null;
-  const syncUid = (r.sync_uid ? String(r.sync_uid).trim() : "") || op.entity_uid || clientSyncId;
-  const receiptTime = String(r.receipt_time ?? op.occurred_at ?? vietnamNow());
-  const bizDay = String(r.business_day ?? businessDayFromTimestamp(receiptTime));
-  const isVoid = r.is_void ? 1 : 0;
-
-  let existing = await db
-    .prepare("SELECT id, receipt_code, version, is_void FROM purchase_receipts WHERE receipt_code = ? LIMIT 1")
-    .bind(receiptCode)
-    .first<{ id: number; receipt_code: string; version: number; is_void: number }>();
-  if (!existing && clientSyncId) {
-    existing = await db
-      .prepare("SELECT id, receipt_code, version, is_void FROM purchase_receipts WHERE client_sync_id = ? LIMIT 1")
-      .bind(clientSyncId)
-      .first();
-  }
-  if (!existing && syncUid) {
-    existing = await db
-      .prepare("SELECT id, receipt_code, version, is_void FROM purchase_receipts WHERE sync_uid = ? LIMIT 1")
-      .bind(syncUid)
-      .first();
-  }
-
-  const stmts: D1PreparedStatement[] = [];
-  const targetCode = existing ? existing.receipt_code : receiptCode;
-
-  if (existing) {
-    stmts.push(
-      db
-        .prepare(
-          `UPDATE purchase_receipts SET
-            supplier_id = ?, receipt_time = ?, business_day = ?, description = ?,
-            goods_total = ?, goods_rounding_amount = ?, shipping_fee = ?,
-            total_amount = ?, actual_paid_amount = ?, payment_status = ?,
-            payment_reference_code = ?, replaces_receipt_id = ?,
-            is_void = ?, voided_at = ?, client_sync_id = COALESCE(client_sync_id, ?),
-            client_payload_hash = COALESCE(client_payload_hash, ?),
-            batch_payment_id = ?, version = ?, sync_uid = COALESCE(sync_uid, ?),
-            row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = ?`,
-        )
-        .bind(
-          Number(r.supplier_id),
-          receiptTime,
-          bizDay,
-          r.description ?? null,
-          Number(r.goods_total ?? 0),
-          Number(r.goods_rounding_amount ?? 0),
-          Number(r.shipping_fee ?? 0),
-          Number(r.total_amount ?? 0),
-          r.actual_paid_amount === undefined || r.actual_paid_amount === null ? null : Number(r.actual_paid_amount),
-          String(r.payment_status ?? "DEBT"),
-          r.payment_reference_code ?? null,
-          r.replaces_receipt_id ?? null,
-          isVoid,
-          r.voided_at ?? null,
-          clientSyncId,
-          r.client_payload_hash ?? null,
-          r.batch_payment_id ?? null,
-          Math.max(Number(r.version ?? 0), existing.version),
-          syncUid,
-          existing.id,
-        ),
-    );
-  } else {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO purchase_receipts (
-            receipt_code, supplier_id, receipt_time, business_day, description,
-            goods_total, goods_rounding_amount, shipping_fee, total_amount,
-            actual_paid_amount, payment_status, payment_reference_code,
-            replaces_receipt_id, is_void, voided_at, client_sync_id,
-            client_payload_hash, batch_payment_id, version, sync_uid,
-            row_version, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        )
-        .bind(
-          receiptCode,
-          Number(r.supplier_id),
-          receiptTime,
-          bizDay,
-          r.description ?? null,
-          Number(r.goods_total ?? 0),
-          Number(r.goods_rounding_amount ?? 0),
-          Number(r.shipping_fee ?? 0),
-          Number(r.total_amount ?? 0),
-          r.actual_paid_amount === undefined || r.actual_paid_amount === null ? null : Number(r.actual_paid_amount),
-          String(r.payment_status ?? "DEBT"),
-          r.payment_reference_code ?? null,
-          r.replaces_receipt_id ?? null,
-          isVoid,
-          r.voided_at ?? null,
-          clientSyncId,
-          r.client_payload_hash ?? null,
-          r.batch_payment_id ?? null,
-          Number(r.version ?? 0),
-          syncUid,
-        ),
-    );
-  }
-
-  const receiptIdExpr = "(SELECT id FROM purchase_receipts WHERE receipt_code = ?)";
-  const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
-  if (items.length > 0) {
-    stmts.push(
-      db.prepare(`DELETE FROM purchase_receipt_items WHERE purchase_receipt_id = ${receiptIdExpr}`).bind(targetCode),
-    );
-    for (const line of items) {
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO purchase_receipt_items (
-              purchase_receipt_id, item_id, unit_id, quantity, conversion_factor,
-              quantity_in_smallest_unit, unit_price, line_total, note
-            ) VALUES (${receiptIdExpr}, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            targetCode,
-            Number(line.item_id),
-            Number(line.unit_id),
-            Number(line.quantity),
-            Number(line.conversion_factor),
-            Number(line.quantity_in_smallest_unit),
-            Number(line.unit_price),
-            Number(line.line_total),
-            line.note ?? null,
-          ),
-      );
-    }
-  }
-
-  // Replace inventory movements atomically using exact POS movements when supplied,
-  // or deriving from line items as a fallback for older outbox payloads.
-  const movements = Array.isArray(p.movements) ? (p.movements as Array<Record<string, unknown>>) : [];
-  stmts.push(
-    db
-      .prepare(
-        `DELETE FROM inventory_movements
-         WHERE source_type IN ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_VOID')
-           AND source_id = CAST(${receiptIdExpr} AS TEXT)`,
-      )
-      .bind(targetCode),
-  );
-  if (movements.length > 0) {
-    for (const m of movements) {
-      const mType = m.source_type === "PURCHASE_RECEIPT_VOID" ? "PURCHASE_RECEIPT_VOID" : "PURCHASE_RECEIPT";
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO inventory_movements (
-              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
-            ) VALUES (?, ?, ?, ?, CAST(${receiptIdExpr} AS TEXT), ?, ?, CURRENT_TIMESTAMP)`,
-          )
-          .bind(
-            Number(m.item_id),
-            String(m.movement_time ?? receiptTime),
-            Number(m.quantity_delta),
-            mType,
-            targetCode,
-            m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
-            String(m.note ?? `Nhập hàng ${targetCode}`),
-          ),
-      );
-    }
-  } else {
-    for (const line of items) {
-      const qtySmallest = Number(line.quantity_in_smallest_unit);
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO inventory_movements (
-              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
-            ) VALUES (?, ?, ?, 'PURCHASE_RECEIPT', CAST(${receiptIdExpr} AS TEXT), NULL, ?, CURRENT_TIMESTAMP)`,
-          )
-          .bind(Number(line.item_id), receiptTime, qtySmallest, targetCode, `Nhập hàng ${targetCode}`),
-      );
-      if (isVoid) {
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO inventory_movements (
-                item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
-              ) VALUES (?, ?, ?, 'PURCHASE_RECEIPT_VOID', CAST(${receiptIdExpr} AS TEXT), NULL, ?, CURRENT_TIMESTAMP)`,
-            )
-            .bind(
-              Number(line.item_id),
-              String(r.voided_at ?? receiptTime),
-              -qtySmallest,
-              targetCode,
-              `Hủy để nhập lại ${targetCode}`,
-            ),
-        );
-      }
-    }
-  }
-
-  // Apply linked fund transactions if provided
-  if (Array.isArray(p.fund_transactions)) {
-    for (const rawTx of p.fund_transactions) {
-      if (!rawTx || typeof rawTx !== "object") continue;
-      const txStmts = await upsertFundTxStatements(db, rawTx as Record<string, unknown>, {
-        sourceTypeOverride: "PURCHASE_RECEIPT",
-        sourceIdSql: `CAST(${receiptIdExpr} AS TEXT)`,
-        sourceIdBind: targetCode,
-      });
-      stmts.push(...txStmts);
-    }
-  }
-
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.entity_type, op.op_type, op.entity_uid, JSON.stringify(op.payload)),
-  );
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
-         VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
-      )
-      .bind(
-        op.client_sync_id,
-        device.device_id,
-        op.op_type,
-        digest,
-        op.client_sync_id,
-        JSON.stringify({ status: "APPLIED", receipt_code: targetCode }),
-      ),
-  );
-  await db.batch(stmts);
-  const seqRow = await db
-    .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
-    .bind(op.client_sync_id)
-    .first<{ server_seq: number }>();
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
-}
-
-async function applyStocktakeOp(
-  db: D1Database,
-  op: PosPushOperation,
-  device: SyncDevice,
-  digest: string,
-): Promise<{ status: "APPLIED"; serverSeq: number }> {
-  const p = op.payload;
-  const adj = (p.adjustment ?? {}) as Record<string, unknown>;
-  const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
-  const adjustmentCode = String(adj.adjustment_code ?? "").trim();
-  const clientSyncId = adj.client_sync_id ? String(adj.client_sync_id).trim() || null : null;
-  const syncUid = (adj.sync_uid ? String(adj.sync_uid).trim() : "") || op.entity_uid || clientSyncId;
-  const adjustmentTime = String(adj.adjustment_time ?? op.occurred_at ?? vietnamNow());
-  const reason = adj.reason ? String(adj.reason) : "Đối chiếu tồn";
-  const note = adj.note === undefined || adj.note === null ? null : String(adj.note);
-  const movementNote = note ? `${reason} - ${note}` : reason;
-
-  let existing = adjustmentCode
-    ? await db
-        .prepare("SELECT id FROM stock_adjustments WHERE adjustment_code = ? LIMIT 1")
-        .bind(adjustmentCode)
-        .first<{ id: number }>()
-    : null;
-  if (!existing && clientSyncId) {
-    existing = await db
-      .prepare("SELECT id FROM stock_adjustments WHERE client_sync_id = ? LIMIT 1")
-      .bind(clientSyncId)
-      .first();
-  }
-
-  const stmts: D1PreparedStatement[] = [];
-  if (!existing && adjustmentCode) {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO stock_adjustments (
-            adjustment_code, adjustment_time, reason, note,
-            client_sync_id, client_payload_hash, sync_uid, row_version, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)`,
-        )
-        .bind(
-          adjustmentCode,
-          adjustmentTime,
-          reason,
-          note,
-          clientSyncId,
-          adj.client_payload_hash ?? null,
-          syncUid,
-        ),
-    );
-    const adjIdExpr = "(SELECT id FROM stock_adjustments WHERE adjustment_code = ?)";
-    for (const line of items) {
-      const lineNote = line.note === undefined || line.note === null ? note : String(line.note);
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO stock_adjustment_items (
-              stock_adjustment_id, item_id, system_quantity, actual_quantity, quantity_delta, note
-            ) VALUES (${adjIdExpr}, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            adjustmentCode,
-            Number(line.item_id),
-            Number(line.system_quantity),
-            Number(line.actual_quantity),
-            Number(line.quantity_delta),
-            lineNote,
-          ),
-      );
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO inventory_movements (
-              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
-            ) VALUES (?, ?, ?, 'STOCK_ADJUSTMENT', CAST(${adjIdExpr} AS TEXT), CAST(last_insert_rowid() AS TEXT), ?, CURRENT_TIMESTAMP)`,
-          )
-          .bind(
-            Number(line.item_id),
-            adjustmentTime,
-            Number(line.quantity_delta),
-            adjustmentCode,
-            movementNote,
-          ),
-      );
-    }
-  }
-
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.entity_type, op.op_type, op.entity_uid, JSON.stringify(op.payload)),
-  );
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
-         VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
-      )
-      .bind(
-        op.client_sync_id,
-        device.device_id,
-        op.op_type,
-        digest,
-        op.client_sync_id,
-        JSON.stringify({ status: "APPLIED", adjustment_code: adjustmentCode }),
-      ),
-  );
-  await db.batch(stmts);
-  const seqRow = await db
-    .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
-    .bind(op.client_sync_id)
-    .first<{ server_seq: number }>();
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
-}
-
-async function applyFundTxOp(
-  db: D1Database,
-  op: PosPushOperation,
-  device: SyncDevice,
-  digest: string,
-): Promise<{ status: "APPLIED"; serverSeq: number }> {
-  const p = op.payload;
-  const action = String(p.action ?? "UPSERT").toUpperCase();
-  const stmts: D1PreparedStatement[] = [];
-
-  if (action === "VOID_BATCH") {
-    const codes = String(p.codes ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const vouchers: Array<{ id: number; fund_account_id: number; amount: number; is_void: number }> = [];
-    if (codes.length > 0) {
-      const placeholders = codes.map(() => "?").join(",");
-      const res = await db
-        .prepare(
-          `SELECT id, fund_account_id, amount, is_void FROM fund_transactions WHERE reference_code IN (${placeholders}) AND source_type = 'PURCHASE_RECEIPT_BATCH'`,
-        )
-        .bind(...codes)
-        .all<{ id: number; fund_account_id: number; amount: number; is_void: number }>();
-      vouchers.push(...(res.results ?? []));
-    } else if (p.primary_id) {
-      const row = await db
-        .prepare("SELECT id, fund_account_id, amount, is_void FROM fund_transactions WHERE id = ?")
-        .bind(Number(p.primary_id))
-        .first<{ id: number; fund_account_id: number; amount: number; is_void: number }>();
-      if (row) vouchers.push(row);
-    }
-    for (const v of vouchers) {
-      if (v.is_void) continue;
-      stmts.push(db.prepare("UPDATE fund_transactions SET is_void = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(v.id));
-      stmts.push(
-        db
-          .prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-          .bind(Number(v.amount), v.fund_account_id),
-      );
-      stmts.push(
-        db
-          .prepare(
-            `UPDATE purchase_receipts SET
-              payment_status = 'DEBT', actual_paid_amount = NULL,
-              payment_reference_code = NULL, batch_payment_id = NULL,
-              version = version + 1, updated_at = CURRENT_TIMESTAMP
-             WHERE batch_payment_id = ? AND payment_status = 'PAID' AND is_void = 0`,
-          )
-          .bind(v.id),
-      );
-    }
-  } else if (p.transaction && typeof p.transaction === "object") {
-    const tx = p.transaction as Record<string, unknown>;
-    const txStmts = await upsertFundTxStatements(db, tx, { fallbackUid: op.entity_uid });
-    stmts.push(...txStmts);
-
-    const txSourceType = tx.source_type ? String(tx.source_type) : "";
-    const isVoid = Boolean(tx.is_void);
-    const refCode = tx.reference_code ? String(tx.reference_code).trim() || null : null;
-    const syncUid = (tx.sync_uid ? String(tx.sync_uid).trim() : "") || op.entity_uid;
-    if (!isVoid && txSourceType === "PURCHASE_RECEIPT_BATCH" && typeof tx.note === "string") {
-      const matches = tx.note.match(/NK(?:-[A-Z]+-\d{8}-\d+|\d+)/g) ?? [];
-      const uniqueCodes = [...new Set(matches)];
-      for (const code of uniqueCodes) {
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE purchase_receipts SET
-                payment_status = 'PAID',
-                actual_paid_amount = total_amount + goods_rounding_amount,
-                payment_reference_code = COALESCE(payment_reference_code, ?),
-                batch_payment_id = COALESCE(batch_payment_id, (SELECT id FROM fund_transactions WHERE sync_uid = ? LIMIT 1)),
-                version = version + 1,
-                updated_at = CURRENT_TIMESTAMP
-               WHERE receipt_code = ? AND payment_status = 'DEBT' AND is_void = 0`,
-            )
-            .bind(refCode, syncUid, code),
-        );
+      const smallestUnitId = Number(record.smallest_unit_id);
+      if (Number.isInteger(smallestUnitId) && smallestUnitId > 0) {
+        const baseConv = await db
+          .prepare("SELECT id FROM item_unit_conversions WHERE item_id = ? AND unit_id = ? LIMIT 1")
+          .bind(resolvedItemId, smallestUnitId)
+          .first<{ id: number }>();
+        if (!baseConv) {
+          stmts.push(
+            db
+              .prepare(
+                "INSERT INTO item_unit_conversions (item_id, unit_id, quantity_in_smallest_unit, is_active) VALUES (?, ?, 1, 1)",
+              )
+              .bind(resolvedItemId, smallestUnitId),
+          );
+          rowsWrittenEst += 2;
+        }
       }
     }
   }
@@ -1137,11 +1612,14 @@ async function applyFundTxOp(
       .bind(op.client_sync_id, device.device_id, op.op_type, digest, op.client_sync_id),
   );
   await db.batch(stmts);
+  if (table === "items" && resolvedItemId) {
+    await refreshStockCacheForItems(db, [resolvedItemId]).catch(() => {});
+  }
   const seqRow = await db
     .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
     .bind(op.client_sync_id)
     .first<{ server_seq: number }>();
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
+  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0, rowsWrittenEst };
 }
 
 async function applyGenericOplogOp(
@@ -1149,32 +1627,16 @@ async function applyGenericOplogOp(
   op: PosPushOperation,
   device: SyncDevice,
   digest: string,
-): Promise<{ status: "APPLIED"; serverSeq: number }> {
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.entity_type, op.op_type, op.entity_uid, JSON.stringify(op.payload)),
-    db
-      .prepare(
-        `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
-         VALUES (?, ?, ?, ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), '{"status":"APPLIED"}')`,
-      )
-      .bind(op.client_sync_id, device.device_id, op.op_type, digest, op.client_sync_id),
-  ]);
-  const seqRow = await db
-    .prepare("SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?")
-    .bind(op.client_sync_id)
-    .first<{ server_seq: number }>();
-  return { status: "APPLIED", serverSeq: seqRow?.server_seq ?? 0 };
+): Promise<{ status: "APPLIED"; serverSeq: number; rowsWrittenEst: number }> {
+  const serverSeq = await recordOplogAndApplied(db, op, device, digest);
+  return { status: "APPLIED", serverSeq, rowsWrittenEst: 4 };
 }
 
 export async function handlePosPush(
   request: Request,
   env: Env,
   device: SyncDevice,
+  ctx?: ExecutionContext,
 ): Promise<{ response: Response; receivedCount: number }> {
   const body = await readJsonBody<{ operations?: PosPushOperation[] }>(request, 4 * 1024 * 1024);
   const operations = body.operations;
@@ -1182,8 +1644,12 @@ export async function handlePosPush(
     throw new ApiError(422, `Mỗi lượt đẩy tối đa ${MAX_BATCH_OPS} thao tác.`);
   }
 
+  const quota = await getQuotaStatus(env.DB);
   const results: Array<Record<string, unknown>> = [];
   let appliedCount = 0;
+  let skippedUnchangedTotal = 0;
+  let deferredTotal = 0;
+  let rowsWrittenTotal = 0;
 
   for (const op of operations) {
     if (!op || !op.client_sync_id || !op.op_type || !op.entity_type) {
@@ -1218,20 +1684,31 @@ export async function handlePosPush(
     }
 
     try {
-      let outcome: { status: "APPLIED" | "CONFLICT"; serverSeq: number; conflictId?: number };
+      let outcome: {
+        status: "APPLIED" | "CONFLICT" | "DEFERRED_QUOTA";
+        serverSeq: number;
+        conflictId?: number;
+        skippedUnchanged?: number;
+        rowsWrittenEst?: number;
+      };
       if (op.op_type === "SALE_ORDER_SYNC") {
-        outcome = await applySaleOrderOp(env.DB, op, device, digest);
+        outcome = await applySaleOrderOp(env.DB, op, device, digest, quota.mode);
       } else if (op.op_type === "PURCHASE_RECEIPT_SYNC") {
         outcome = await applyPurchaseReceiptOp(env.DB, op, device, digest);
       } else if (op.op_type === "STOCKTAKE_SYNC") {
         outcome = await applyStocktakeOp(env.DB, op, device, digest);
       } else if (op.op_type === "FUND_TX_SYNC") {
         outcome = await applyFundTxOp(env.DB, op, device, digest);
+      } else if (op.op_type === "DAILY_CLOSE_SYNC") {
+        outcome = await applyDailyCloseOp(env.DB, op, device, digest);
       } else if (op.op_type === "CATALOG_SYNC") {
         outcome = await applyCatalogOp(env.DB, op, device, digest);
       } else {
         outcome = await applyGenericOplogOp(env.DB, op, device, digest);
       }
+      skippedUnchangedTotal += outcome.skippedUnchanged ?? 0;
+      rowsWrittenTotal += outcome.rowsWrittenEst ?? 0;
+      if (outcome.status === "DEFERRED_QUOTA") deferredTotal++;
       results.push({
         client_sync_id: op.client_sync_id,
         status: outcome.status,
@@ -1248,8 +1725,24 @@ export async function handlePosPush(
     }
   }
 
+  trackD1Usage(env.DB, ctx ?? null, {
+    workerRequests: 1,
+    pushOps: appliedCount,
+    skippedUnchanged: skippedUnchangedTotal,
+    deferredOps: deferredTotal,
+    rowsWritten: rowsWrittenTotal,
+    rowsRead: operations.length * 8,
+  });
+
   return {
-    response: jsonResponse({ results, processed: operations.length, applied: appliedCount }),
+    response: jsonResponse({
+      results,
+      processed: operations.length,
+      applied: appliedCount,
+      deferred: deferredTotal,
+      skipped_unchanged: skippedUnchangedTotal,
+      quota_mode: quota.mode,
+    }),
     receivedCount: appliedCount,
   };
 }
@@ -1258,24 +1751,32 @@ export async function handlePosPull(
   request: Request,
   env: Env,
   device: SyncDevice,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const url = new URL(request.url);
   const sinceSeq = Math.max(0, Number(url.searchParams.get("since_seq") ?? "0") || 0);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "100") || 100));
 
-  const [eventsRes, latestRes, conflictRes] = await env.DB.batch([
+  const [eventsRes, latestRes, conflictRes, quota] = await Promise.all([
     env.DB.prepare(
       `SELECT server_seq, client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json, created_at
        FROM sync_oplog
        WHERE server_seq > ? AND device_id != ?
        ORDER BY server_seq ASC
        LIMIT ?`,
-    ).bind(sinceSeq, device.device_id, limit),
-    env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog"),
-    env.DB.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'"),
+    )
+      .bind(sinceSeq, device.device_id, limit)
+      .all<Record<string, unknown>>(),
+    env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog").first<{
+      latest_seq: number;
+    }>(),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'").first<{
+      cnt: number;
+    }>(),
+    getQuotaStatus(env.DB),
   ]);
 
-  const events = ((eventsRes.results ?? []) as Array<Record<string, unknown>>).map((row) => ({
+  const events = (eventsRes.results ?? []).map((row) => ({
     server_seq: Number(row.server_seq),
     client_sync_id: String(row.client_sync_id),
     device_id: String(row.device_id),
@@ -1286,12 +1787,15 @@ export async function handlePosPull(
     created_at: String(row.created_at),
   }));
 
-  const latestSeq = Number(((latestRes.results ?? [])[0] as { latest_seq?: number } | undefined)?.latest_seq ?? 0);
-  const openConflicts = Number(((conflictRes.results ?? [])[0] as { cnt?: number } | undefined)?.cnt ?? 0);
+  trackD1Usage(env.DB, ctx ?? null, {
+    workerRequests: 1,
+    rowsRead: events.length + 3,
+  });
 
   return jsonResponse({
-    latest_seq: latestSeq,
-    open_conflicts: openConflicts,
+    latest_seq: Number(latestRes?.latest_seq ?? 0),
+    open_conflicts: Number(conflictRes?.cnt ?? 0),
+    quota_mode: quota.mode,
     events,
   });
 }
@@ -1338,17 +1842,242 @@ export async function handleResolveConflict(
   return jsonResponse({ id: conflictId, status: nextStatus });
 }
 
+export async function getBackupStatusMeta(db: D1Database): Promise<{
+  last_backup_at: string | null;
+  last_backup_drive_file: string | null;
+  last_backup_sha256: string | null;
+  last_backup_drill_ok: boolean | null;
+  last_backup_bytes: number | null;
+  stale_hours: number | null;
+  is_stale: boolean;
+}> {
+  const rows = await db
+    .prepare(
+      `SELECT key, value FROM app_meta
+       WHERE key IN ('last_backup_at', 'last_backup_drive_file', 'last_backup_sha256',
+                     'last_backup_drill_ok', 'last_backup_bytes')`,
+    )
+    .all<{ key: string; value: string }>();
+  const map = new Map((rows.results ?? []).map((r) => [r.key, r.value]));
+  const lastAt = map.get("last_backup_at") ?? null;
+  let staleHours: number | null = null;
+  if (lastAt) {
+    const parsed = Date.parse(lastAt);
+    if (!Number.isNaN(parsed)) {
+      staleHours = Math.round(((Date.now() - parsed) / 3_600_000) * 10) / 10;
+    }
+  }
+  return {
+    last_backup_at: lastAt,
+    last_backup_drive_file: map.get("last_backup_drive_file") ?? null,
+    last_backup_sha256: map.get("last_backup_sha256") ?? null,
+    last_backup_drill_ok: map.has("last_backup_drill_ok")
+      ? map.get("last_backup_drill_ok") === "1"
+      : null,
+    last_backup_bytes: map.has("last_backup_bytes") ? Number(map.get("last_backup_bytes")) : null,
+    stale_hours: staleHours,
+    is_stale: staleHours === null || staleHours > 26,
+  };
+}
+
 export async function handleCloudSyncStatus(env: Env): Promise<Response> {
   const storeId = await getStoreId(env.DB);
-  const [seqRes, conflictRes, devicesRes] = await env.DB.batch([
-    env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog"),
-    env.DB.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'"),
-    env.DB.prepare("SELECT role, COUNT(*) AS cnt FROM sync_devices WHERE status = 'ACTIVE' GROUP BY role"),
+  const [seqRes, conflictRes, devicesRes, quota, backup] = await Promise.all([
+    env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog").first<{
+      latest_seq: number;
+    }>(),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'").first<{
+      cnt: number;
+    }>(),
+    env.DB.prepare("SELECT role, COUNT(*) AS cnt FROM sync_devices WHERE status = 'ACTIVE' GROUP BY role").all(),
+    getQuotaStatus(env.DB),
+    getBackupStatusMeta(env.DB),
   ]);
   return jsonResponse({
     store_id: storeId,
-    latest_seq: Number(((seqRes.results ?? [])[0] as { latest_seq?: number } | undefined)?.latest_seq ?? 0),
-    open_conflicts: Number(((conflictRes.results ?? [])[0] as { cnt?: number } | undefined)?.cnt ?? 0),
+    latest_seq: Number(seqRes?.latest_seq ?? 0),
+    open_conflicts: Number(conflictRes?.cnt ?? 0),
     active_devices: devicesRes.results ?? [],
+    quota,
+    backup,
   });
+}
+
+/**
+ * Lightweight reconciliation endpoint comparing POS local checksums against D1
+ * using aggregate queries and `item_stock_cache` (minimal rows_read).
+ */
+export async function handleReconcile(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{
+    business_day?: string;
+    sales_count?: number;
+    sales_revenue?: number;
+    open_orders?: number;
+    purchase_count?: number;
+    purchase_debt_sum?: number;
+    fund_balances?: Record<string, number>;
+    stock_item_count?: number;
+  }>(request, 65_536);
+
+  const day = (body.business_day ?? vietnamNow().slice(0, 10)).slice(0, 10);
+
+  const [salesRes, openRes, debtRes, fundsRes, stockRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS rev
+       FROM sales_orders WHERE status = 'PAID' AND business_day = ?`,
+    ).bind(day),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM sales_orders WHERE status = 'OPEN'"),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(total_amount + goods_rounding_amount - COALESCE(actual_paid_amount, 0)), 0) AS debt
+       FROM purchase_receipts WHERE is_void = 0 AND payment_status = 'DEBT'`,
+    ),
+    env.DB.prepare("SELECT id, name, current_balance FROM fund_accounts ORDER BY id"),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM item_stock_cache"),
+  ]);
+
+  const sRow = ((salesRes.results ?? [])[0] ?? {}) as { cnt?: number; rev?: number };
+  const oRow = ((openRes.results ?? [])[0] ?? {}) as { cnt?: number };
+  const dRow = ((debtRes.results ?? [])[0] ?? {}) as { cnt?: number; debt?: number };
+  const stRow = ((stockRes.results ?? [])[0] ?? {}) as { cnt?: number };
+  const serverFunds: Record<string, number> = {};
+  for (const r of (fundsRes.results ?? []) as Array<{ id: number; name: string; current_balance: number }>) {
+    serverFunds[String(r.id)] = Number(r.current_balance);
+  }
+
+  const server = {
+    business_day: day,
+    sales_count: Number(sRow.cnt ?? 0),
+    sales_revenue: Number(sRow.rev ?? 0),
+    open_orders: Number(oRow.cnt ?? 0),
+    purchase_debt_count: Number(dRow.cnt ?? 0),
+    purchase_debt_sum: Number(dRow.debt ?? 0),
+    fund_balances: serverFunds,
+    stock_item_count: Number(stRow.cnt ?? 0),
+  };
+
+  const mismatches: Array<{ field: string; local: unknown; server: unknown }> = [];
+  if (body.sales_count !== undefined && Number(body.sales_count) !== server.sales_count) {
+    mismatches.push({ field: "sales_count", local: body.sales_count, server: server.sales_count });
+  }
+  if (body.sales_revenue !== undefined && Number(body.sales_revenue) !== server.sales_revenue) {
+    mismatches.push({ field: "sales_revenue", local: body.sales_revenue, server: server.sales_revenue });
+  }
+  if (body.open_orders !== undefined && Number(body.open_orders) !== server.open_orders) {
+    mismatches.push({ field: "open_orders", local: body.open_orders, server: server.open_orders });
+  }
+  if (body.purchase_debt_sum !== undefined && Number(body.purchase_debt_sum) !== server.purchase_debt_sum) {
+    mismatches.push({
+      field: "purchase_debt_sum",
+      local: body.purchase_debt_sum,
+      server: server.purchase_debt_sum,
+    });
+  }
+  if (body.fund_balances && typeof body.fund_balances === "object") {
+    for (const [id, localBal] of Object.entries(body.fund_balances)) {
+      if (id in serverFunds && Number(localBal) !== serverFunds[id]) {
+        mismatches.push({ field: `fund_balance_${id}`, local: localBal, server: serverFunds[id] });
+      }
+    }
+  }
+
+  return jsonResponse({
+    ok: mismatches.length === 0,
+    checked_at: vietnamNow(),
+    server,
+    mismatches,
+  });
+}
+
+/**
+ * Budgeted compaction: deletes at most 200 expired/old rows per housekeeping table,
+ * and skips automatically whenever daily D1 writes >= 50%.
+ */
+export async function handleAdminCompact(env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const quota = await getQuotaStatus(env.DB, true);
+  if (quota.write_pct >= 50) {
+    return jsonResponse({
+      ok: false,
+      skipped: true,
+      reason: `Quota ghi D1 đã dùng ${quota.write_pct}% (>= 50%), tạm hoãn dọn bảng để bảo vệ hạn mức ngày.`,
+      quota,
+    });
+  }
+
+  const nowSec = unixSeconds();
+  const res = await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM sync_history
+       WHERE id IN (
+         SELECT id FROM sync_history
+         WHERE created_at < datetime('now', '-30 days')
+         ORDER BY id ASC LIMIT ?
+       )`,
+    ).bind(COMPACT_ROW_CAP),
+    env.DB.prepare(
+      `DELETE FROM sync_applied_ops
+       WHERE client_sync_id IN (
+         SELECT client_sync_id FROM sync_applied_ops
+         WHERE applied_at < datetime('now', '-30 days')
+         ORDER BY applied_at ASC LIMIT ?
+       )`,
+    ).bind(COMPACT_ROW_CAP),
+    env.DB.prepare(
+      `DELETE FROM cloud_manager_sessions
+       WHERE token_hash IN (
+         SELECT token_hash FROM cloud_manager_sessions
+         WHERE expires_at <= ?
+         LIMIT ?
+       )`,
+    ).bind(nowSec, COMPACT_ROW_CAP),
+    env.DB.prepare(
+      `DELETE FROM sync_pair_tickets
+       WHERE ticket IN (
+         SELECT ticket FROM sync_pair_tickets
+         WHERE expires_at <= ?
+         LIMIT ?
+       )`,
+    ).bind(nowSec, COMPACT_ROW_CAP),
+  ]);
+
+  const deleted = {
+    sync_history: Number((res[0]?.meta as { changes?: number } | undefined)?.changes ?? 0),
+    sync_applied_ops: Number((res[1]?.meta as { changes?: number } | undefined)?.changes ?? 0),
+    cloud_manager_sessions: Number((res[2]?.meta as { changes?: number } | undefined)?.changes ?? 0),
+    sync_pair_tickets: Number((res[3]?.meta as { changes?: number } | undefined)?.changes ?? 0),
+  };
+  const totalDeleted =
+    deleted.sync_history +
+    deleted.sync_applied_ops +
+    deleted.cloud_manager_sessions +
+    deleted.sync_pair_tickets;
+
+  trackD1Usage(env.DB, ctx ?? null, { rowsWritten: totalDeleted * 2 });
+  return jsonResponse({ ok: true, skipped: false, cap_per_table: COMPACT_ROW_CAP, deleted, quota });
+}
+
+export async function handleBackupHeartbeat(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{
+    backup_at?: string;
+    drive_file?: string;
+    sha256?: string;
+    drill_ok?: boolean;
+    bytes?: number;
+  }>(request, 16_384);
+
+  const stamp = (body.backup_at ?? new Date().toISOString()).slice(0, 40);
+  const driveFile = String(body.drive_file ?? "").slice(0, 200);
+  const sha = String(body.sha256 ?? "").slice(0, 128);
+  const drillOk = body.drill_ok ? "1" : "0";
+  const bytes = String(Math.max(0, Math.round(Number(body.bytes ?? 0))));
+
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_backup_at', ?)").bind(stamp),
+    env.DB.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_backup_drive_file', ?)").bind(driveFile),
+    env.DB.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_backup_sha256', ?)").bind(sha),
+    env.DB.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_backup_drill_ok', ?)").bind(drillOk),
+    env.DB.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_backup_bytes', ?)").bind(bytes),
+  ]);
+
+  return jsonResponse({ ok: true, backup: await getBackupStatusMeta(env.DB) });
 }

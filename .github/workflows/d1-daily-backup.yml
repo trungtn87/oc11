@@ -1,0 +1,38 @@
+name: D1 Daily Backup to Google Drive
+
+on:
+  schedule:
+    # 20:00 UTC = 03:00 Vietnam time (daily)
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Export D1 (0 rows_written), Restore Drill & Upload Google Drive
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          OC11_SYNC_URL: ${{ secrets.OC11_SYNC_URL }}
+          OC11_BOOTSTRAP_SECRET: ${{ secrets.OC11_BOOTSTRAP_SECRET }}
+          OC11_SYNC_TOKEN: ${{ secrets.OC11_SYNC_TOKEN }}
+        run: python scripts/d1_daily_backup.py

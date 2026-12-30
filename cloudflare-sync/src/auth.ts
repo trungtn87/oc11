@@ -1,6 +1,15 @@
 import { sha256Hex, timingSafeEqualStr } from "./hash";
 import { ApiError, type DeviceRole, type Env, type SyncDevice } from "./types";
 
+const DEVICE_LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;
+
+function parseSqliteUtcMs(ts: string | null | undefined): number {
+  if (!ts) return 0;
+  const iso = ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 export async function authenticateDevice(
   request: Request,
   env: Env,
@@ -31,12 +40,16 @@ export async function authenticateDevice(
     throw new ApiError(403, "Thiết bị không có quyền thực hiện thao tác này.");
   }
 
-  ctx.waitUntil(
-    env.DB.prepare("UPDATE sync_devices SET last_seen_at = CURRENT_TIMESTAMP WHERE device_id = ?")
-      .bind(device.device_id)
-      .run()
-      .catch(() => {}),
-  );
+  // Throttle last_seen_at writes to at most once every 5 minutes to protect D1 rows_written
+  const lastSeenMs = parseSqliteUtcMs(device.last_seen_at);
+  if (Date.now() - lastSeenMs >= DEVICE_LAST_SEEN_THROTTLE_MS) {
+    ctx.waitUntil(
+      env.DB.prepare("UPDATE sync_devices SET last_seen_at = CURRENT_TIMESTAMP WHERE device_id = ?")
+        .bind(device.device_id)
+        .run()
+        .catch(() => {}),
+    );
+  }
   return device;
 }
 
@@ -56,6 +69,17 @@ export async function authenticateBootstrapOrPos(
   return { via: "POS_NODE", device };
 }
 
+export function shouldRecordSyncHistory(entry: {
+  step: string;
+  httpStatus: number;
+  receivedCount: number;
+}): boolean {
+  if (entry.receivedCount > 0 || entry.httpStatus >= 400) return true;
+  if (entry.step.startsWith("purchase/") || entry.step.startsWith("stocktake/") || entry.step.startsWith("transfer/")) return true;
+  if (entry.step === "snapshot" || entry.step === "reconcile" || entry.step === "compact") return true;
+  return false;
+}
+
 export function recordSyncHistory(
   db: D1Database,
   ctx: ExecutionContext,
@@ -69,6 +93,7 @@ export function recordSyncHistory(
     error?: string | null;
   },
 ): void {
+  if (!shouldRecordSyncHistory(entry)) return;
   ctx.waitUntil(
     db
       .prepare(

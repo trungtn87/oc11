@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -175,6 +176,36 @@ def _prune_daily_backups(folder: Path, today: date) -> None:
         months.add(month)
 
 
+# Strict allowlist of non-sensitive LAN printer / print template settings backed up alongside the DB.
+PRINTER_SETTINGS_ALLOWLIST = (
+    "kitchen_printer_name",
+    "kitchen_printer_ip",
+    "kitchen_printer_port",
+    "cashier_printer_name",
+    "cashier_printer_ip",
+    "cashier_printer_port",
+    "receipt_printer_name",
+    "receipt_printer_ip",
+    "receipt_printer_port",
+    "print_reduce_ticket",
+    "print_template",
+    "receipt_template",
+    "business_day_cutoff",
+)
+
+
+def _export_sanitized_printer_settings(folder: Path, settings: dict) -> None:
+    sanitized = {
+        key: settings[key]
+        for key in PRINTER_SETTINGS_ALLOWLIST
+        if key in settings
+    }
+    dest = folder / "settings_printers.json"
+    temp = dest.with_suffix(".tmp")
+    temp.write_text(json.dumps(sanitized, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp, dest)
+
+
 def _copy_database(settings: dict) -> None:
     folder = Path(settings["backup_folder"])
     folder.mkdir(parents=True, exist_ok=True)
@@ -184,6 +215,10 @@ def _copy_database(settings: dict) -> None:
     _write_backup(latest, kind="latest")
     _write_backup(daily, kind="daily", copy_from=latest)
     _prune_daily_backups(folder, now.date())
+    try:
+        _export_sanitized_printer_settings(folder, settings)
+    except OSError:
+        logger.warning("Không lưu được bản sao settings_printers.json", exc_info=True)
 
 
 class BackupWorker:

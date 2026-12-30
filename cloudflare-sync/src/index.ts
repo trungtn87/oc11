@@ -1,6 +1,6 @@
 import { handleAdminDevices, handleRegisterPos } from "./admin";
 import { handleAndroidPair, handleAndroidPurchase, handleAndroidStocktake, handleAndroidTransfer } from "./android_sync";
-import { authenticateDevice, recordSyncHistory } from "./auth";
+import { authenticateBootstrapOrPos, authenticateDevice, recordSyncHistory } from "./auth";
 import { errorResponse, getStoreId, jsonResponse } from "./http";
 import {
   handleManagerAndroidAction,
@@ -24,10 +24,13 @@ import {
   requireManagerCsrf,
 } from "./manager_auth";
 import {
+  handleAdminCompact,
+  handleBackupHeartbeat,
   handleCloudSyncStatus,
   handleListConflicts,
   handlePosPull,
   handlePosPush,
+  handleReconcile,
   handleResolveConflict,
 } from "./pos_sync";
 import { handleSnapshot } from "./snapshot";
@@ -118,6 +121,9 @@ export default {
         }
         if (method === "GET" && path === "/api/manager/sync/overview") {
           return await handleManagerSyncOverview(request, env);
+        }
+        if (method === "POST" && path === "/api/manager/sync/compact") {
+          return await handleAdminCompact(env, ctx);
         }
         if (method === "GET" && path === "/api/manager/conflicts") {
           return await handleListConflicts(env, url.searchParams.get("status") ?? "OPEN");
@@ -210,6 +216,16 @@ export default {
         return await handleRegisterPos(request, env, ctx);
       }
 
+      if (method === "POST" && path === "/api/admin/compact") {
+        await authenticateBootstrapOrPos(request, env, ctx);
+        return await handleAdminCompact(env, ctx);
+      }
+
+      if (method === "POST" && path === "/api/admin/backup-heartbeat") {
+        await authenticateBootstrapOrPos(request, env, ctx);
+        return await handleBackupHeartbeat(request, env);
+      }
+
       const adminDeviceMatch = path.match(/^\/api\/admin\/devices\/(status|new|approve|cancel|revoke)$/);
       if (method === "POST" && adminDeviceMatch) {
         return await handleAdminDevices(adminDeviceMatch[1], request, env, ctx);
@@ -218,7 +234,7 @@ export default {
       // POS Local-First two-way sync endpoints
       if (method === "POST" && path === "/api/cloud-sync/push") {
         const device = await authenticateDevice(request, env, ctx, ["POS_NODE", "MANAGER_WEB"]);
-        const { response, receivedCount } = await handlePosPush(request, env, device);
+        const { response, receivedCount } = await handlePosPush(request, env, device, ctx);
         recordSyncHistory(env.DB, ctx, {
           runId,
           deviceId: device.device_id,
@@ -232,7 +248,21 @@ export default {
 
       if (method === "GET" && path === "/api/cloud-sync/pull") {
         const device = await authenticateDevice(request, env, ctx, ["POS_NODE", "MANAGER_WEB"]);
-        const response = await handlePosPull(request, env, device);
+        const response = await handlePosPull(request, env, device, ctx);
+        return response;
+      }
+
+      if (method === "POST" && path === "/api/cloud-sync/reconcile") {
+        const device = await authenticateDevice(request, env, ctx, ["POS_NODE", "MANAGER_WEB"]);
+        const response = await handleReconcile(request, env);
+        recordSyncHistory(env.DB, ctx, {
+          runId,
+          deviceId: device.device_id,
+          step: "reconcile",
+          httpStatus: response.status,
+          elapsedMs: Date.now() - startMs,
+          receivedCount: 0,
+        });
         return response;
       }
 
