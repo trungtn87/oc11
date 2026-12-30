@@ -221,6 +221,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [accounts, setAccounts] = useState<PosAccount[]>([]);
   const [surchargePresets, setSurchargePresets] = useState<SurchargePreset[]>([]);
   const menuGridRef = useRef<HTMLDivElement | null>(null);
+  const cartLinesRef = useRef<HTMLDivElement | null>(null);
+  const lastAddedLineKeyRef = useRef<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const optionPickedRef = useRef(false);
+  const [flashLineKey, setFlashLineKey] = useState<string | null>(null);
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
@@ -403,23 +408,36 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
 
   const checkoutItems = useMemo(() => {
     if (!checkoutOrder) return [];
+    const normalizeText = (value: string | null | undefined) =>
+      (value ?? "").trim().replace(/\s+/g, " ");
+    const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     const grouped = new Map<string, SaleOrder["items"][number]>();
     for (const item of checkoutOrder.items) {
-      // Preserve annotated or surcharged rows; group plain matching dishes.
-      if (item.note || item.surcharges.length) {
-        grouped.set(`line-${item.id}`, item);
-        continue;
-      }
+      // Match backend group_cashier_items: merge rows with identical dish, option,
+      // unit price, note, and surcharges (ignoring surcharge order).
+      const sortedExtras = [...item.surcharges].sort((a, b) =>
+        compareText(normalizeText(a.name), normalizeText(b.name)) || a.amount - b.amount
+      );
       const key = JSON.stringify([
-        item.menu_item_id, item.menu_item_option_id,
-        item.item_name_snapshot, item.option_name_snapshot, item.unit_price
+        item.menu_item_id,
+        item.menu_item_option_id,
+        normalizeText(item.item_name_snapshot),
+        normalizeText(item.option_name_snapshot),
+        item.unit_price,
+        normalizeText(item.note),
+        sortedExtras.map((extra) => [normalizeText(extra.name), extra.amount])
       ]);
       const previous = grouped.get(key);
       grouped.set(key, previous
-        ? { ...previous, quantity: previous.quantity + item.quantity,
+        ? { ...previous,
+            quantity: previous.quantity + item.quantity,
             line_total: previous.line_total + item.line_total,
-            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges }
-        : item);
+            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges,
+            surcharges: previous.surcharges.map((extra, index) => ({
+              ...extra,
+              amount: extra.amount + sortedExtras[index].amount
+            })) }
+        : { ...item, surcharges: sortedExtras });
     }
     return [...grouped.values()];
   }, [checkoutOrder]);
@@ -441,6 +459,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     setCart([]);
     setKitchenStatus({ sent_items: [], retry_pending: false });
     setKitchenNote("");
+    lastAddedLineKeyRef.current = null;
+    setFlashLineKey(null);
     setSelectedLineKey(null);
     setDirty(false);
     setSearch("");
@@ -488,6 +508,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         }))
       );
       setKitchenNote(kitchenNoteDrafts.current.get(order.id) ?? "");
+      lastAddedLineKeyRef.current = null;
+      setFlashLineKey(null);
       setSelectedLineKey(null);
       setDirty(false);
       setSearch("");
@@ -541,14 +563,37 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     }
   }
 
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const addedKey = lastAddedLineKeyRef.current;
+    if (!addedKey || view !== "SALE") return;
+    if (cart[cart.length - 1]?.key !== addedKey) return;
+    lastAddedLineKeyRef.current = null;
+    if (cartLinesRef.current) {
+      cartLinesRef.current.scrollTop = cartLinesRef.current.scrollHeight;
+    }
+  }, [cart, view]);
+
   function addItem(item: PosItem, option: PosOption | null = null) {
     // Every tap creates an independent Order line, including repeated dishes.
     const unitPrice = option?.sale_price ?? item.base_price;
     newLineSequence += 1;
+    const lineKey = `new-${newLineSequence}`;
+    lastAddedLineKeyRef.current = lineKey;
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    setFlashLineKey(lineKey);
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashLineKey((current) => (current === lineKey ? null : current));
+    }, 1000);
     setCart((current) => [
       ...current,
       {
-        key: `new-${newLineSequence}`,
+        key: lineKey,
         menuItemId: item.id,
         optionId: option?.id ?? null,
         name: item.name,
@@ -566,6 +611,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   function selectMenuItem(item: PosItem) {
     const options = item.options.filter((option) => option.is_active);
     if (options.length) {
+      optionPickedRef.current = false;
       setOptionItem(item);
     } else {
       addItem(item);
@@ -1350,11 +1396,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
               <b>SL</b>
               <b>Thành tiền</b>
             </div>
-            <div className="pos-cart-lines">
+            <div className="pos-cart-lines" ref={cartLinesRef}>
               {cart.map((line) => {
                 const expanded = selectedLineKey === line.key;
                 return (
-                  <div className={`pos-cart-line${expanded ? " expanded" : ""}`} key={line.key}>
+                  <div className={`pos-cart-line${expanded ? " expanded" : ""}${flashLineKey === line.key ? " just-added" : ""}`} key={line.key}>
                     <div className="pos-line-name">
                       <button
                         type="button"
@@ -1400,7 +1446,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                     <div className="pos-line-qty">
                       <button type="button" aria-label="Giảm số lượng"
                         onClick={() => updateQuantity(line.key, line.quantity - 1)}>−</button>
-                      <InputNumber<number> min={0.01} step={1} value={line.quantity}
+                      <InputNumber<number> min={0.01} step={1} controls={false} value={line.quantity}
                         onChange={(value) => {
                           if (value !== null) updateQuantity(line.key, value);
                         }}
@@ -1461,7 +1507,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         title={optionItem ? `Chọn kiểu chế biến · ${optionItem.name}` : ""}
         width={740}
         footer={null}
-        onCancel={() => setOptionItem(null)}
+        onCancel={() => { optionPickedRef.current = false; setOptionItem(null); }}
         destroyOnClose
       >
         <div className="pos-option-list">
@@ -1472,7 +1518,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                 type="button"
                 className="pos-option-button"
                 key={option.id}
-                onClick={() => addItem(optionItem, option)}
+                onClick={() => {
+                  if (optionPickedRef.current) return;
+                  optionPickedRef.current = true;
+                  addItem(optionItem, option);
+                }}
               >
                 <span className="pos-option-name">{option.service_option_name}</span>
                 <strong className="pos-option-price">{money(option.sale_price)} đ</strong>
