@@ -429,33 +429,41 @@ async function applySaleOrderOp(
         .bind(orderCode),
     );
     rowsWrittenEst += 4;
-    for (const rawMove of p.inventory_deltas) {
-      const m = rawMove as Record<string, unknown>;
-      const iid = Number(m.item_id);
-      if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
-      const moveType = m.source_type === "SALE_VOID" ? "SALE_VOID" : "SALE";
+    const MOVE_CHUNK = 15;
+    for (let i = 0; i < p.inventory_deltas.length; i += MOVE_CHUNK) {
+      const chunk = p.inventory_deltas.slice(i, i + MOVE_CHUNK);
+      const valuesSql: string[] = [];
+      const binds: unknown[] = [];
+      for (const rawMove of chunk) {
+        const m = rawMove as Record<string, unknown>;
+        const iid = Number(m.item_id);
+        if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
+        const moveType = m.source_type === "SALE_VOID" ? "SALE_VOID" : "SALE";
+        valuesSql.push("(?, ?, ?, ?, ?, ?)");
+        binds.push(
+          iid,
+          String(m.movement_time ?? orderTime),
+          Number(m.quantity_delta),
+          moveType,
+          m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
+          String(m.note ?? `Bán hàng ${orderCode}`),
+        );
+      }
+      binds.push(orderCode);
       stmts.push(
         db
           .prepare(
-            `INSERT INTO inventory_movements (
-              item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
-            ) VALUES (
-              ?, ?, ?, ?,
-              CAST(${orderIdExpr} AS TEXT),
-              ?, ?, CURRENT_TIMESTAMP
-            )`,
+            `WITH src(item_id, movement_time, quantity_delta, source_type, source_line_id, note) AS (VALUES ${valuesSql.join(", ")})
+             INSERT INTO inventory_movements (
+               item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
+             )
+             SELECT s.item_id, s.movement_time, s.quantity_delta, s.source_type, CAST(so.id AS TEXT), s.source_line_id, s.note, CURRENT_TIMESTAMP
+             FROM src s
+             JOIN sales_orders so ON so.order_code = ?`,
           )
-          .bind(
-            iid,
-            String(m.movement_time ?? orderTime),
-            Number(m.quantity_delta),
-            moveType,
-            orderCode,
-            m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
-            String(m.note ?? `Bán hàng ${orderCode}`),
-          ),
+          .bind(...binds),
       );
-      rowsWrittenEst += 4;
+      rowsWrittenEst += 4 * chunk.length;
     }
 
     // Conflict check 2: Late offline sale whose consumed item was stocktaken after order_time

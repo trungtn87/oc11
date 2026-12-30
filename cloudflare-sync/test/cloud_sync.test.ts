@@ -714,3 +714,114 @@ test("POS push mutates D1 tables for purchase, stocktake, fund_tx and sale_void;
   const pull = (await (await call("/api/cloud-sync/pull?since_seq=0", { headers: posHeaders })).json()) as { events: Array<{ op_type: string }> };
   assert.ok(pull.events.some((e) => e.op_type === "ANDROID_TRANSFER_CREATE"));
 });
+
+test("SALE_ORDER_SYNC batches inventory_movements under D1 100-bind limit and supports (name, amount) item surcharges", async () => {
+  const { d1, sqlite } = createMockD1();
+  sqlite.exec(
+    "CREATE TABLE sales_order_item_surcharges (id INTEGER PRIMARY KEY AUTOINCREMENT, sales_order_item_id INTEGER NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL);",
+  );
+  // Track max bind params per prepared statement
+  let maxBindCount = 0;
+  let inventoryInsertStmts = 0;
+  const origPrepare = d1.prepare.bind(d1);
+  const trackedD1 = {
+    ...d1,
+    prepare(sql: string) {
+      const wrap = (stmt: ReturnType<typeof origPrepare>) => ({
+        ...stmt,
+        bind(...params: unknown[]) {
+          if (params.length > maxBindCount) maxBindCount = params.length;
+          if (/INSERT\s+INTO\s+inventory_movements/i.test(sql)) inventoryInsertStmts += 1;
+          return wrap(stmt.bind(...params));
+        },
+      });
+      return wrap(origPrepare(sql));
+    },
+  } as unknown as D1Database;
+
+  const env: Env = {
+    DB: trackedD1,
+    STORE_NAME: "Quán Ốc 11",
+    BOOTSTRAP_ADMIN_SECRET: "test-bootstrap-secret-1234567890",
+  };
+  const ctx = makeCtx();
+  const call = (path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`https://oc11-sync-api.trungtn87.workers.dev${path}`, init), env, ctx);
+
+  const posReg = (await (
+    await call("/api/admin/devices/register-pos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OC11-Bootstrap-Secret": env.BOOTSTRAP_ADMIN_SECRET! },
+      body: JSON.stringify({ name: "POS Chính", device_id: "pos-main" }),
+    })
+  ).json()) as { token: string };
+  const posHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${posReg.token}` };
+
+  const deltas = Array.from({ length: 35 }, (_, idx) => ({
+    item_id: 1,
+    movement_time: "2026-12-30T21:00:00",
+    quantity_delta: idx % 2 === 0 ? -10 : 10,
+    source_type: idx % 2 === 0 ? "SALE" : "SALE_VOID",
+    source_line_id: `line-${idx}`,
+    note: `Move #${idx}`,
+  }));
+
+  const pushRes = await call("/api/cloud-sync/push", {
+    method: "POST",
+    headers: posHeaders,
+    body: JSON.stringify({
+      operations: [
+        {
+          client_sync_id: "op-sale-batch-moves-1",
+          op_type: "SALE_ORDER_SYNC",
+          entity_type: "SALES_ORDER",
+          entity_uid: "sale-uid-batch-1",
+          payload: {
+            order_code: "BH000240",
+            order_time: "2026-12-30T21:00:00",
+            business_day: "2026-12-30",
+            status: "PAID",
+            total_amount: 360000,
+            actual_received_amount: 360000,
+            settlement_status: "PAID",
+            version: 1,
+            items: [
+              {
+                menu_item_id: 1,
+                item_name_snapshot: "Ốc hương",
+                option_name_snapshot: "Trứng muối",
+                unit_name_snapshot: "Đĩa",
+                quantity: 2,
+                unit_price: 150000,
+                line_total: 360000,
+              },
+            ],
+            surcharges: [{ item_line_index: 0, name: "Thêm sốt", amount: 60000 }],
+            inventory_deltas: deltas,
+            fund_transactions: [],
+          },
+        },
+      ],
+    }),
+  });
+  assert.equal(pushRes.status, 200);
+  const pushJson = (await pushRes.json()) as { applied: number };
+  assert.equal(pushJson.applied, 1);
+
+  assert.equal(inventoryInsertStmts, 3); // ceil(35 / 15) = 3 batched statements
+  assert.ok(maxBindCount <= 100, `Expected <= 100 bind params, got ${maxBindCount}`);
+
+  const orderRow = sqlite.prepare("SELECT id FROM sales_orders WHERE order_code = 'BH000240'").get() as { id: number };
+  const moves = sqlite
+    .prepare("SELECT COUNT(*) AS c, SUM(quantity_delta) AS s FROM inventory_movements WHERE source_id = ?")
+    .get(String(orderRow.id)) as { c: number; s: number };
+  assert.equal(moves.c, 35);
+  assert.equal(moves.s, -10);
+
+  const surcharges = (
+    sqlite
+      .prepare("SELECT name, amount FROM sales_order_item_surcharges")
+      .all() as Array<{ name: string; amount: number }>
+  ).map((r) => ({ name: r.name, amount: r.amount }));
+  assert.deepEqual(surcharges, [{ name: "Thêm sốt", amount: 60000 }]);
+});
