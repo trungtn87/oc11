@@ -75,7 +75,7 @@ export function shouldRecordSyncHistory(entry: {
   receivedCount: number;
 }): boolean {
   if (entry.receivedCount > 0 || entry.httpStatus >= 400) return true;
-  if (entry.step.startsWith("purchase/") || entry.step.startsWith("stocktake/")) return true;
+  if (entry.step.startsWith("purchase/") || entry.step.startsWith("stocktake/") || entry.step.startsWith("transfer/")) return true;
   if (entry.step === "snapshot" || entry.step === "reconcile" || entry.step === "compact") return true;
   return false;
 }

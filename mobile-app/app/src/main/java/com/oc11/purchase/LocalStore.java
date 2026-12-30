@@ -14,7 +14,7 @@ import java.util.List;
 
 public final class LocalStore extends SQLiteOpenHelper {
     private static final String DB_NAME = "oc11_mobile.db";
-    private static final int DB_VERSION = 4;
+    private static final int DB_VERSION = 5;
     static final int READY = 0, RECEIVED = 1, UNCERTAIN = 2, CONFLICT = 3, RECOUNT = 4, REVIEWED = 5;
     static final String[] GROUPS = {"suppliers", "items", "fund_accounts", "item_groups",
                                     "inventory", "purchase_defaults"};
@@ -58,6 +58,24 @@ public final class LocalStore extends SQLiteOpenHelper {
         }
     }
 
+    public static final class PendingTransfer {
+        public final long id;
+        public final String payload;
+        public final String createdAt;
+        public final int synced;
+        public final String serverCode;
+        public final String error;
+
+        PendingTransfer(long id, String payload, String createdAt, int synced, String serverCode, String error) {
+            this.id = id;
+            this.payload = payload;
+            this.createdAt = createdAt;
+            this.synced = synced;
+            this.serverCode = serverCode;
+            this.error = error;
+        }
+    }
+
     public LocalStore(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
     }
@@ -73,6 +91,7 @@ public final class LocalStore extends SQLiteOpenHelper {
                 "server_code TEXT," +
                 "error TEXT)");
         createStocktakeTable(db);
+        createTransferTable(db);
     }
 
     private void createStocktakeTable(SQLiteDatabase db) {
@@ -84,6 +103,16 @@ public final class LocalStore extends SQLiteOpenHelper {
                 "server_code TEXT," +
                 "error TEXT," +
                 "conflict_json TEXT)");
+    }
+
+    private void createTransferTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS transfers (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "payload TEXT NOT NULL," +
+                "created_at TEXT NOT NULL," +
+                "synced INTEGER NOT NULL DEFAULT 0," +
+                "server_code TEXT," +
+                "error TEXT)");
     }
 
     private void addColumnIfMissing(SQLiteDatabase db, String table, String column, String definition) {
@@ -106,6 +135,9 @@ public final class LocalStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 4) {
             addColumnIfMissing(db, "stocktakes", "conflict_json", "TEXT");
+        }
+        if (oldVersion < 5) {
+            createTransferTable(db);
         }
     }
 
@@ -263,6 +295,86 @@ public final class LocalStore extends SQLiteOpenHelper {
                 "SELECT COUNT(*) FROM stocktakes WHERE synced IN (0,2)", null)) {
             return c.moveToFirst() ? c.getInt(0) : 0;
         }
+    }
+
+    public long saveTransfer(JSONObject payload, String createdAt) {
+        ContentValues values = new ContentValues();
+        values.put("payload", payload.toString());
+        values.put("created_at", createdAt);
+        values.put("synced", READY);
+        return getWritableDatabase().insertOrThrow("transfers", null, values);
+    }
+
+    public void updateTransfer(long id, JSONObject payload) {
+        ContentValues values = new ContentValues();
+        values.put("payload", payload.toString());
+        values.putNull("error");
+        if (getWritableDatabase().update("transfers", values, "id=? AND synced=0",
+                new String[]{String.valueOf(id)}) != 1) throw new IllegalStateException("Phiếu chuyển đã bị khóa.");
+    }
+
+    public void deleteUnsyncedTransfer(long id) {
+        getWritableDatabase().delete("transfers", "id=? AND synced=0", new String[]{String.valueOf(id)});
+    }
+
+    private List<PendingTransfer> readTransfers(boolean pendingOnly) {
+        List<PendingTransfer> rows = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query(
+                "transfers",
+                new String[]{"id", "payload", "created_at", "synced", "server_code", "error"},
+                pendingOnly ? "synced NOT IN (1,5)" : null,
+                null, null, null, pendingOnly ? "id ASC" : "id DESC")) {
+            while (c.moveToNext()) {
+                rows.add(new PendingTransfer(
+                        c.getLong(0), c.getString(1), c.getString(2), c.getInt(3),
+                        c.isNull(4) ? null : c.getString(4),
+                        c.isNull(5) ? null : c.getString(5)
+                ));
+            }
+        }
+        return rows;
+    }
+
+    public List<PendingTransfer> listTransfers() {
+        return readTransfers(false);
+    }
+
+    public List<PendingTransfer> listUnsyncedTransfers() {
+        return readTransfers(true);
+    }
+
+    public int pendingTransferCount() {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM transfers WHERE synced NOT IN (1,5)", null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    boolean claimTransfer(long id, String payload) {
+        ContentValues v = new ContentValues();
+        v.put("synced", UNCERTAIN);
+        v.putNull("error");
+        return getWritableDatabase().update("transfers", v,
+                "id=? AND synced IN (0,2) AND payload=?", new String[]{String.valueOf(id), payload}) == 1;
+    }
+
+    void finishTransfer(long id, int state, String code, String error) {
+        ContentValues v = new ContentValues();
+        v.put("synced", state);
+        v.put("server_code", code);
+        v.put("error", error);
+        if (getWritableDatabase().update("transfers", v,
+                "id=? AND synced=2", new String[]{String.valueOf(id)}) != 1)
+            throw new IllegalStateException("Không lưu được biên nhận chuyển tiền.");
+    }
+
+    void reviewedTransfer(long id, String code) {
+        ContentValues v = new ContentValues();
+        v.put("synced", REVIEWED);
+        v.putNull("error");
+        getWritableDatabase().update("transfers", v,
+                "id=? AND synced=3 AND COALESCE(server_code, '')=?",
+                new String[]{String.valueOf(id), code == null ? "" : code});
     }
 
     boolean claim(boolean purchase, long id, String payload) {

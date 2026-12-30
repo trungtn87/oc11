@@ -393,7 +393,9 @@ async function applySaleOrderOp(
     // Capture previous item_ids so removed items also get their cache refreshed
     if (existing) {
       const oldMoves = await db
-        .prepare("SELECT DISTINCT item_id FROM inventory_movements WHERE source_type = 'SALE' AND source_id = ?")
+        .prepare(
+          "SELECT DISTINCT item_id FROM inventory_movements WHERE source_type IN ('SALE', 'SALE_VOID') AND source_id = ?",
+        )
         .bind(String(existing.id))
         .all<{ item_id: number }>();
       for (const om of oldMoves.results ?? []) affectedItemIds.add(Number(om.item_id));
@@ -403,7 +405,7 @@ async function applySaleOrderOp(
       db
         .prepare(
           `DELETE FROM inventory_movements
-           WHERE source_type = 'SALE'
+           WHERE source_type IN ('SALE', 'SALE_VOID')
              AND source_id = CAST(${orderIdExpr} AS TEXT)`,
         )
         .bind(orderCode),
@@ -413,13 +415,14 @@ async function applySaleOrderOp(
       const m = rawMove as Record<string, unknown>;
       const iid = Number(m.item_id);
       if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
+      const moveType = m.source_type === "SALE_VOID" ? "SALE_VOID" : "SALE";
       stmts.push(
         db
           .prepare(
             `INSERT INTO inventory_movements (
               item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
             ) VALUES (
-              ?, ?, ?, 'SALE',
+              ?, ?, ?, ?,
               CAST(${orderIdExpr} AS TEXT),
               ?, ?, CURRENT_TIMESTAMP
             )`,
@@ -428,8 +431,9 @@ async function applySaleOrderOp(
             iid,
             String(m.movement_time ?? orderTime),
             Number(m.quantity_delta),
+            moveType,
             orderCode,
-            m.source_line_id === undefined ? null : String(m.source_line_id),
+            m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
             String(m.note ?? `Bán hàng ${orderCode}`),
           ),
       );
@@ -545,6 +549,24 @@ async function applySaleOrderOp(
             .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
             .bind(Number(ft.fund_balance_after), Number(ft.fund_account_id)),
         );
+      } else {
+        const signed = (dir: string, amt: number, voidFlag: boolean) =>
+          voidFlag ? 0 : dir.toUpperCase() === "IN" ? amt : -amt;
+        const newAmt = Number(ft.amount ?? (existingFt?.amount ?? 0));
+        const newDir = String(ft.direction ?? (existingFt?.direction ?? "IN"));
+        const newVoid = Boolean(ft.is_void);
+        const newEffect = signed(newDir, newAmt, newVoid);
+        const oldEffect = existingFt
+          ? signed(existingFt.direction, existingFt.amount, existingFt.is_void === 1)
+          : 0;
+        const delta = newEffect - oldEffect;
+        if (delta !== 0) {
+          stmts.push(
+            db
+              .prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+              .bind(delta, Number(ft.fund_account_id)),
+          );
+        }
       }
       rowsWrittenEst += 7;
     }
@@ -731,7 +753,7 @@ async function applyPurchaseReceiptOp(
     stmts.push(
       db
         .prepare(
-          "DELETE FROM inventory_movements WHERE source_type = 'PURCHASE_RECEIPT' AND source_id = ?",
+          "DELETE FROM inventory_movements WHERE source_type IN ('PURCHASE_RECEIPT', 'PURCHASE_RECEIPT_VOID') AND source_id = ?",
         )
         .bind(String(existing.id)),
     );
@@ -778,6 +800,7 @@ async function applyPurchaseReceiptOp(
     );
   }
 
+  const movements = Array.isArray(p.movements) ? (p.movements as Array<Record<string, unknown>>) : [];
   if (!isVoid) {
     for (const line of items) {
       const qtySmallest = Number(
@@ -804,27 +827,59 @@ async function applyPurchaseReceiptOp(
             line.note ?? null,
           ),
       );
+      if (movements.length === 0) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO inventory_movements (
+                item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
+              ) VALUES (
+                ?, ?, ?, 'PURCHASE_RECEIPT',
+                CAST(${receiptIdExpr} AS TEXT),
+                CAST(last_insert_rowid() AS TEXT),
+                ?, CURRENT_TIMESTAMP
+              )`,
+            )
+            .bind(
+              Number(line.item_id),
+              receiptTime,
+              qtySmallest,
+              receiptCode,
+              `Nhập hàng ${receiptCode}`,
+            ),
+        );
+        rowsWrittenEst += 3;
+      }
+      rowsWrittenEst += 3;
+    }
+  }
+  if (movements.length > 0) {
+    for (const m of movements) {
+      const iid = Number(m.item_id);
+      if (Number.isInteger(iid) && iid > 0) affectedItemIds.add(iid);
+      const mType = m.source_type === "PURCHASE_RECEIPT_VOID" ? "PURCHASE_RECEIPT_VOID" : "PURCHASE_RECEIPT";
       stmts.push(
         db
           .prepare(
             `INSERT INTO inventory_movements (
               item_id, movement_time, quantity_delta, source_type, source_id, source_line_id, note, created_at
             ) VALUES (
-              ?, ?, ?, 'PURCHASE_RECEIPT',
+              ?, ?, ?, ?,
               CAST(${receiptIdExpr} AS TEXT),
-              CAST(last_insert_rowid() AS TEXT),
-              ?, CURRENT_TIMESTAMP
+              ?, ?, CURRENT_TIMESTAMP
             )`,
           )
           .bind(
-            Number(line.item_id),
-            receiptTime,
-            qtySmallest,
+            iid,
+            String(m.movement_time ?? receiptTime),
+            Number(m.quantity_delta),
+            mType,
             receiptCode,
-            `Nhập hàng ${receiptCode}`,
+            m.source_line_id === undefined || m.source_line_id === null ? null : String(m.source_line_id),
+            String(m.note ?? `Nhập hàng ${receiptCode}`),
           ),
       );
-      rowsWrittenEst += 6;
+      rowsWrittenEst += 3;
     }
   }
 

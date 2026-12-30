@@ -427,3 +427,138 @@ def test_phase5_d1_daily_backup_local_drill(tmp_path: Path) -> None:
     assert (out_dir / manifest["sql_gz_name"]).exists()
     assert (out_dir / manifest["db_gz_name"]).exists()
 
+
+def test_pull_stocktake_camelcase_reconciles_local_drift_and_single_adjust_enqueues(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.inventory import StockAdjustmentInput, create_stock_adjustment
+
+    db_path = tmp_path / "test_stk_drift.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        # Local POS has 3 initial + 40 from local purchases missing on Cloud = 43 cans.
+        db.execute(
+            "INSERT INTO inventory_movements(item_id, movement_time, quantity_delta, source_type, note) "
+            "VALUES (1, '2026-12-27T10:00:00', 3, 'SALE_VOID', 'old'), "
+            "(1, '2026-12-28T10:00:00', 40, 'PURCHASE_RECEIPT', 'NK local')"
+        )
+
+    # Cloud emits camelCase keys (as old Worker did) with stale delta +37 (from 3 -> 40).
+    pull_events = [
+        {
+            "server_seq": 16,
+            "client_sync_id": "stk-cloud-tiger-1",
+            "device_id": "and-1",
+            "entity_type": "STOCKTAKE",
+            "op_type": "ANDROID_STOCKTAKE_CREATE",
+            "payload": {
+                "adjustment_code": "KK-MB-20261230-001",
+                "adjustment_time": "2026-12-30T14:39:54.975000",
+                "payload": {
+                    "client_sync_id": "stk-cloud-tiger-1",
+                    "reason": "Kiểm kho Android",
+                    "note": None,
+                    "items": [{"item_id": 1, "expected_quantity": 3, "expected_revision": 1, "actual_quantity": 40}],
+                },
+                "payload_hash": "abc",
+                "items_resolved": [{"itemId": 1, "currentQty": 3, "actualQty": 40, "delta": 37}],
+            },
+        }
+    ]
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return (
+                200,
+                {},
+                json.dumps({"latest_seq": 16, "open_conflicts": 0, "events": pull_events}).encode("utf-8"),
+            )
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    status = worker.sync_once()
+    assert status["online"] is True
+    assert status["last_seq"] == 16
+
+    with connect() as db:
+        # Must land at physical count 40 (delta = -3), NOT 43 + 37 = 80!
+        qty = db.execute("SELECT SUM(quantity_delta) FROM inventory_movements WHERE item_id = 1").fetchone()[0]
+        assert qty == 40.0
+        sai = db.execute(
+            "SELECT system_quantity, actual_quantity, quantity_delta FROM stock_adjustment_items WHERE item_id = 1"
+        ).fetchone()
+        assert (sai["system_quantity"], sai["actual_quantity"], sai["quantity_delta"]) == (43.0, 40.0, -3.0)
+        assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'STOCK_ADJUST'").fetchone()[0] == 1
+
+    # Single-item POS adjustment must enqueue STOCKTAKE_SYNC inside the committed transaction
+    create_stock_adjustment(StockAdjustmentInput(item_id=1, actual_quantity=39, reason="Kiểm tay"))
+    with connect() as db:
+        outbox = db.execute("SELECT op_type, status FROM sync_outbox").fetchall()
+        assert len(outbox) == 1
+        assert outbox[0]["op_type"] == "STOCKTAKE_SYNC"
+        assert outbox[0]["status"] == "PENDING"
+
+
+def test_pull_android_transfer_event_updates_balances_idempotently(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_trf_pull.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        db.execute(
+            "INSERT INTO fund_accounts(id, name, type, current_balance, is_active, is_default) "
+            "VALUES (3, 'Đi chợ', 'CASH', 1000000, 1, 0)"
+        )
+
+    pull_events = [
+        {
+            "server_seq": 30,
+            "client_sync_id": "trf-cloud-001",
+            "device_id": "and-1",
+            "entity_type": "FUND_TRANSACTION",
+            "op_type": "ANDROID_TRANSFER_CREATE",
+            "payload": {
+                "client_sync_id": "trf-cloud-001",
+                "group_id": "TRF-AABBCCDD1122",
+                "out_reference": "PC-20261230-010",
+                "in_reference": "PT-20261230-010",
+                "business_day": "2026-12-30",
+                "payload_hash": "hash123",
+                "payload": {
+                    "client_sync_id": "trf-cloud-001",
+                    "from_fund_account_id": 1,
+                    "to_fund_account_id": 3,
+                    "amount": 500000,
+                    "transaction_time": "2026-12-30T15:20:00",
+                    "description": "Chuyển tiền đi chợ từ Android",
+                    "note": "Chợ chiều",
+                },
+            },
+        }
+    ]
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return (
+                200,
+                {},
+                json.dumps({"latest_seq": 30, "open_conflicts": 0, "events": pull_events}).encode("utf-8"),
+            )
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    assert worker.sync_once()["last_seq"] == 30
+    assert worker.sync_once()["last_seq"] == 30
+
+    with connect() as db:
+        b1 = db.execute("SELECT current_balance FROM fund_accounts WHERE id = 1").fetchone()[0]
+        b3 = db.execute("SELECT current_balance FROM fund_accounts WHERE id = 3").fetchone()[0]
+        assert b1 == 4500000
+        assert b3 == 1500000
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE transaction_type = 'TRANSFER'").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'VOUCHER_CREATE'").fetchone()[0] == 1

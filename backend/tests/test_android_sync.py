@@ -14,7 +14,7 @@ from backend.app.database import connect as connect_db
 from backend.app.main import app
 from backend.app.sync_service import Hub, phone_app
 from backend.tests.test_purchase_receipts import (
-    create_cash_account, create_item, create_supplier, receipt_payload,
+    create_cash_account, create_funded_cash_account, create_item, create_supplier, receipt_payload,
 )
 
 TOKEN = "f" * 64
@@ -85,7 +85,7 @@ def test_snapshot_and_history(services):
     changed = mobile.get(BASE + "snapshot", headers={"If-None-Match": etag})
     assert changed.status_code == 200
     account, = changed.json()["fund_accounts"]
-    assert set(account) == {"id", "name", "type", "is_active", "is_default"}
+    assert set(account) == {"id", "name", "type", "current_balance", "is_active", "is_default"}
     assert account["is_active"] is True and isinstance(account["is_default"], bool)
     supplier, = changed.json()["suppliers"]
     assert set(supplier) == {"id", "name", "phone"}
@@ -257,3 +257,33 @@ def test_reorder_settings_leave_android_catalog_unchanged(services):
     assert updated.content == original.content
     assert "min_stock_quantity" not in updated.json()["items"][0]
     assert mobile.get(BASE + "snapshot", headers={"If-None-Match": original.headers["etag"]}).status_code == 304
+
+
+def test_market_transfer_sync_and_replay(services, tmp_path):
+    pc, hub, mobile = services
+    connect(hub, mobile)
+    shop = create_funded_cash_account(pc, name="Quán")
+    market = create_funded_cash_account(pc, name="Đi chợ")
+    doc = {
+        "client_sync_id": "11111111-2222-3333-4444-555555555555",
+        "from_fund_account_id": shop["id"],
+        "to_fund_account_id": market["id"],
+        "amount": 250000,
+        "transaction_time": "2026-12-30T15:15:00",
+        "description": "Chuyển tiền đi chợ từ Android",
+        "note": "Ứng chợ chiều",
+    }
+    check = BASE + "transfer/check"
+    send = BASE + "transfer/send"
+    assert not mobile.post(check, json=doc).json()["received"]
+    first = mobile.post(send, json=doc)
+    assert first.status_code == 200 and first.json()["received"]
+    assert mobile.post(check, json=doc).json() == first.json()
+    assert mobile.post(send, json=doc).json() == first.json()
+    conflict = mobile.post(send, json=dict(doc, amount=300000))
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "SYNC_ID_REUSED"
+    with sqlite3.connect(tmp_path / "oc11.db") as db:
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (shop["id"],)).fetchone()[0] == 750000
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id=?", (market["id"],)).fetchone()[0] == 1250000
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE transaction_type='TRANSFER'").fetchone()[0] == 2
