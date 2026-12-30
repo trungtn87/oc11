@@ -288,6 +288,8 @@ def enqueue_sale_order(db: sqlite3.Connection, order_id: int) -> str | None:
         "customer_id": order["customer_id"],
         "fund_account_id": order["fund_account_id"],
         "total_amount": int(order["total_amount"]),
+        "discount_amount": int(order["discount_amount"] or 0),
+        "discount_reason": order["discount_reason"],
         "actual_received_amount": order["actual_received_amount"],
         "received_difference": int(order["received_difference"] or 0),
         "payment_reference_code": order["payment_reference_code"],

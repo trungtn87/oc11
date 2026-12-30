@@ -45,7 +45,8 @@ def log_event(db, action, invoice_id=None, details=None):
 def order_snapshot(db, order_id):
     order = db.execute(
         """SELECT so.id AS sales_order_id, so.order_code, so.order_time, so.version,
-                  so.total_amount, so.status AS sale_status, so.settlement_status,
+                  so.total_amount, so.discount_amount, so.discount_reason,
+                  so.status AS sale_status, so.settlement_status,
                   so.actual_received_amount, so.paid_at, so.customer_id,
                   COALESCE(f.type, so.settlement_status) AS payment_method
            FROM sales_orders so LEFT JOIN fund_accounts f ON f.id = so.fund_account_id

@@ -834,6 +834,20 @@ export function updateSaleOrder(
   });
 }
 
+export function updateSaleOrderDiscount(
+  id: number,
+  payload: {
+    expected_version?: number;
+    discount_amount: number;
+    discount_reason?: string | null;
+  }
+): Promise<SaleOrder> {
+  return request<SaleOrder>(`/api/sales/orders/${id}/discount`, {
+    method: "PATCH",
+    body: JSON.stringify(payload)
+  });
+}
+
 export function paySaleOrder(
   id: number,
   payload: SalePaymentInput

@@ -1806,6 +1806,14 @@ export function SalesOrdersPage({
                 <Text type="secondary">Tổng phụ thu</Text>
                 <strong>{money(selected.surcharge_total)} đ</strong>
               </div>
+              {(selected.discount_amount ?? 0) > 0 && (
+                <div>
+                  <Text type="secondary">
+                    Giảm giá{selected.discount_reason ? ` (${selected.discount_reason})` : ""}
+                  </Text>
+                  <strong>-{money(selected.discount_amount ?? 0)} đ</strong>
+                </div>
+              )}
               <div>
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>

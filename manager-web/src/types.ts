@@ -936,6 +936,9 @@ export type SaleOrder = {
   fund_account_type: FundAccountType | null;
   settlement_status: "PAID" | "DEBT";
   einvoice_requested: boolean;
+  subtotal_amount?: number;
+  discount_amount?: number;
+  discount_reason?: string | null;
   total_amount: number;
   surcharge_total: number;
   actual_received_amount: number | null;

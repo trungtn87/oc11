@@ -37,6 +37,7 @@ _CASHIER = {
     ("POST", "/api/sales/orders"), ("GET", "/api/sales/orders/{order_id}"),
     ("PUT", "/api/sales/orders/{order_id}"),
     ("POST", "/api/sales/orders/{order_id}/move-table"),
+    ("PATCH", "/api/sales/orders/{order_id}/discount"),
     ("POST", "/api/sales/orders/{order_id}/pay"),
     ("GET", "/api/sales/orders/{order_id}/receipt.png"),
     ("GET", "/api/pos/orders/{order_id}/kitchen-status"),

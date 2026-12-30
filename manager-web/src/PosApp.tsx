@@ -8,8 +8,10 @@ import {
   InputNumber,
   message,
   Modal,
+  Radio,
   Select,
   Tabs,
+  Tag,
   theme
 } from "antd";
 import { AppstoreOutlined, DashboardOutlined, OrderedListOutlined } from "@ant-design/icons";
@@ -38,6 +40,7 @@ import {
   testPosPrinter,
   updatePosSettings,
   updateSaleOrder,
+  updateSaleOrderDiscount,
   voidSaleOrder
 } from "./api";
 import type { PosKitchenStatus } from "./api";
@@ -303,6 +306,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [paymentAccountType, setPaymentAccountType] = useState<FundAccountType>("CASH");
   const [paymentFundAccountId, setPaymentFundAccountId] = useState<number>();
   const [paymentAmount, setPaymentAmount] = useState(0);
+  const [discountOpen, setDiscountOpen] = useState(false);
+  const [discountMode, setDiscountMode] = useState<"AMOUNT" | "PERCENT">("AMOUNT");
+  const [discountInput, setDiscountInput] = useState(0);
+  const [discountReason, setDiscountReason] = useState("");
+  const [discountSaving, setDiscountSaving] = useState(false);
   const [messageApi, contextHolder] = message.useMessage();
   const [navigationModal, navigationModalHolder] = Modal.useModal();
 
@@ -1094,6 +1102,52 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     }
   }
 
+  function openDiscount() {
+    if (!checkoutOrder || busy) return;
+    const currentDiscount = checkoutOrder.discount_amount ?? 0;
+    setDiscountMode("AMOUNT");
+    setDiscountInput(currentDiscount);
+    setDiscountReason(checkoutOrder.discount_reason ?? "");
+    setDiscountOpen(true);
+  }
+
+  async function saveDiscount(overrideAmount?: number, overrideReason?: string | null) {
+    if (!checkoutOrder || discountSaving || busy) return;
+    const subtotal = checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0));
+    const computed = overrideAmount !== undefined
+      ? Math.max(0, Math.round(overrideAmount))
+      : discountMode === "PERCENT"
+        ? Math.round((subtotal * Math.min(100, Math.max(0, Number(discountInput) || 0))) / 100)
+        : Math.max(0, Math.round(Number(discountInput) || 0));
+    if (computed > subtotal) {
+      messageApi.warning("Giảm giá không được vượt quá tổng tiền món.");
+      return;
+    }
+    const reasonText = overrideReason !== undefined
+      ? overrideReason
+      : (discountReason.trim() || null);
+    setDiscountSaving(true);
+    setBusy(true);
+    try {
+      const updated = await updateSaleOrderDiscount(checkoutOrder.id, {
+        expected_version: checkoutOrder.version,
+        discount_amount: computed,
+        discount_reason: computed > 0 ? reasonText : null
+      });
+      setCheckoutOrder(updated);
+      setPaymentAmount(updated.total_amount);
+      setDiscountOpen(false);
+      messageApi.success(computed > 0
+        ? `Đã áp dụng giảm giá ${money(computed)} đ.`
+        : "Đã bỏ giảm giá.");
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không cập nhật được giảm giá.");
+    } finally {
+      setDiscountSaving(false);
+      setBusy(false);
+    }
+  }
+
   async function saveCustomer() {
     if (!customerDraft.name.trim()) {
       messageApi.warning("Nhập tên khách hàng.");
@@ -1801,6 +1855,27 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
               ))}
             </div>
             <div className="pos-checkout-bottom">
+              {(() => {
+                const subtotal = checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0));
+                const discount = checkoutOrder.discount_amount ?? 0;
+                return (
+                  <div className="pos-checkout-discount-row">
+                    <div className="pos-checkout-discount-info">
+                      {discount > 0 && (
+                        <>
+                          <span>Tiền hàng: <b>{money(subtotal)} đ</b></span>
+                          <span className="pos-checkout-discount-amount">
+                            Giảm giá{checkoutOrder.discount_reason ? ` (${checkoutOrder.discount_reason})` : ""}: -{money(discount)} đ
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <Button size="small" disabled={busy} onClick={openDiscount}>
+                      {discount > 0 ? "Sửa giảm giá" : "Giảm giá"}
+                    </Button>
+                  </div>
+                );
+              })()}
               <div className="pos-checkout-total"><b>Tổng tiền</b>
                 <strong>{money(checkoutOrder.total_amount)} đ</strong></div>
               <div className="pos-checkout-actions">
@@ -1876,6 +1951,13 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
             <strong>{money(checkoutOrder?.total_amount ?? 0)} đ</strong></div>
           {paymentStep === "CHOICE" && (
             <>
+              <div className="pos-payment-discount-link">
+                <Button type="link" size="small" disabled={busy} onClick={openDiscount}>
+                  {(checkoutOrder?.discount_amount ?? 0) > 0
+                    ? `Giảm -${money(checkoutOrder?.discount_amount ?? 0)} đ · Sửa`
+                    : "Giảm giá"}
+                </Button>
+              </div>
               <div className="pos-payment-method-grid">
                 <button type="button" onClick={() => choosePayment("CASH")}>💵<b>Tiền mặt</b></button>
                 <button type="button" onClick={() => choosePayment("BANK")}>🏦<b>Chuyển khoản</b></button>
@@ -1971,6 +2053,128 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
           )}
         </div>
       </Modal>
+
+      {(() => {
+        const subtotal = checkoutOrder
+          ? (checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0)))
+          : 0;
+        const currentDiscount = checkoutOrder?.discount_amount ?? 0;
+        const previewDiscount = discountMode === "PERCENT"
+          ? Math.round((subtotal * Math.min(100, Math.max(0, Number(discountInput) || 0))) / 100)
+          : Math.min(subtotal, Math.max(0, Math.round(Number(discountInput) || 0)));
+        const rem1k = subtotal % 1000;
+        const rem10k = subtotal % 10000;
+        return (
+          <Modal
+            open={discountOpen}
+            title={`Giảm giá · ${checkoutOrder?.order_code ?? ""}`}
+            width={460}
+            onCancel={() => { if (!discountSaving) setDiscountOpen(false); }}
+            destroyOnClose
+            footer={[
+              currentDiscount > 0 && (
+                <Button key="clear" danger disabled={discountSaving}
+                  onClick={() => void saveDiscount(0, null)}>
+                  Bỏ giảm giá
+                </Button>
+              ),
+              <Button key="cancel" disabled={discountSaving} onClick={() => setDiscountOpen(false)}>
+                Hủy bỏ
+              </Button>,
+              <Button key="ok" type="primary" loading={discountSaving}
+                onClick={() => void saveDiscount()}>
+                Đồng ý
+              </Button>
+            ]}
+          >
+            <div className="pos-discount-form">
+              <div className="pos-discount-radio-row">
+                <label>Khuyến mại theo</label>
+                <Radio.Group
+                  value={discountMode}
+                  disabled={discountSaving}
+                  onChange={(event) => {
+                    const next = event.target.value as "AMOUNT" | "PERCENT";
+                    setDiscountMode(next);
+                    setDiscountInput(0);
+                  }}
+                >
+                  <Radio value="AMOUNT">Số tiền</Radio>
+                  <Radio value="PERCENT">Phần trăm</Radio>
+                </Radio.Group>
+              </div>
+              <div className="pos-discount-input-stack">
+                <div className="pos-discount-input-line">
+                  <label htmlFor="pos-discount-value">
+                    {discountMode === "AMOUNT" ? "Số tiền (đ)" : "Phần trăm (%)"}
+                  </label>
+                  <InputNumber<number>
+                    id="pos-discount-value"
+                    autoFocus
+                    min={0}
+                    max={discountMode === "PERCENT" ? 100 : subtotal}
+                    precision={discountMode === "AMOUNT" ? 0 : 2}
+                    value={discountInput}
+                    disabled={discountSaving}
+                    onChange={(value) => setDiscountInput(Number(value ?? 0))}
+                  />
+                </div>
+                {discountMode === "AMOUNT" && (rem1k > 0 || rem10k > 0) && (
+                  <div className="pos-discount-chips">
+                    {rem1k > 0 && (
+                      <Button size="small" disabled={discountSaving} onClick={() => {
+                        setDiscountMode("AMOUNT");
+                        setDiscountInput(rem1k);
+                        if (!discountReason.trim()) setDiscountReason("Làm tròn");
+                      }}>
+                        Làm tròn {money(subtotal - rem1k)} (-{money(rem1k)} đ)
+                      </Button>
+                    )}
+                    {rem10k > 0 && rem10k !== rem1k && (
+                      <Button size="small" disabled={discountSaving} onClick={() => {
+                        setDiscountMode("AMOUNT");
+                        setDiscountInput(rem10k);
+                        if (!discountReason.trim()) setDiscountReason("Làm tròn");
+                      }}>
+                        Làm tròn {money(subtotal - rem10k)} (-{money(rem10k)} đ)
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="pos-discount-input-stack">
+                <div className="pos-discount-row">
+                  <label htmlFor="pos-discount-reason">Lý do</label>
+                  <Input
+                    id="pos-discount-reason"
+                    maxLength={200}
+                    placeholder="Ví dụ: Làm tròn, Khách quen..."
+                    value={discountReason}
+                    disabled={discountSaving}
+                    onChange={(event) => setDiscountReason(event.target.value)}
+                  />
+                </div>
+                <div className="pos-discount-chips">
+                  {["Làm tròn", "Khách quen", "Ưu đãi"].map((label) => (
+                    <Tag key={label} style={{ cursor: "pointer" }}
+                      onClick={() => { if (!discountSaving) setDiscountReason(label); }}>
+                      {label}
+                    </Tag>
+                  ))}
+                </div>
+              </div>
+              <div className="pos-discount-summary">
+                <div><span>Thành tiền</span><b>{money(subtotal)} đ</b></div>
+                <div><span>Giảm giá</span><span className="pos-checkout-discount-amount">-{money(previewDiscount)} đ</span></div>
+                <div className="pos-discount-summary-total">
+                  <b>Còn phải thu</b>
+                  <strong>{money(Math.max(0, subtotal - previewDiscount))} đ</strong>
+                </div>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

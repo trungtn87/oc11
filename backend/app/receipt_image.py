@@ -206,6 +206,9 @@ def render(order: "SaleOrderOutput") -> bytes:
             y = pair(y, "Phụ thu " + extra.name, plain_money(extra.amount))
     elif order.surcharges:
         y = pair(y, "Phụ thu", plain_money(sum(e.amount for e in order.surcharges)))
+    if order.discount_amount > 0:
+        label = f"Giảm giá ({order.discount_reason})" if order.discount_reason else "Giảm giá"
+        y = pair(y, label, "-" + plain_money(order.discount_amount))
     y += 18
     box(32, y, 896, 90, INK, 14)
     write(54, y + 19, 387, "Tổng thanh toán", 33, True, "white")

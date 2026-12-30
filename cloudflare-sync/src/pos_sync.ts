@@ -227,6 +227,10 @@ async function applySaleOrderOp(
   let rowsWrittenEst = 10; // header + oplog + applied + hash
   const stmts: D1PreparedStatement[] = [];
   const affectedItemIds = new Set<number>();
+  const orderCols = await getValidTableColumns(db, "sales_orders");
+  const hasDiscountCols = orderCols.has("discount_amount") && orderCols.has("discount_reason");
+  const discountAmount = Math.max(0, Number(p.discount_amount ?? 0));
+  const discountReason = p.discount_reason ? String(p.discount_reason) : null;
 
   if (existing) {
     stmts.push(
@@ -239,7 +243,9 @@ async function applySaleOrderOp(
             payment_reference_code = ?, paid_at = ?, note = ?,
             void_reason = ?, voided_at = ?, order_type = ?, table_id = ?,
             guest_count = ?, kitchen_sent_at = ?, settlement_status = ?,
-            stock_processed_at = ?, version = ?, sync_uid = ?,
+            stock_processed_at = ?, version = ?, sync_uid = ?,${
+              hasDiscountCols ? "\n            discount_amount = ?, discount_reason = ?," : ""
+            }
             row_version = row_version + 1, updated_at = CURRENT_TIMESTAMP
            WHERE id = ?`,
         )
@@ -266,6 +272,7 @@ async function applySaleOrderOp(
           p.stock_processed_at ?? null,
           Math.max(incomingVersion, existing.version + 1),
           op.entity_uid,
+          ...(hasDiscountCols ? [discountAmount, discountReason] : []),
           existing.id,
         ),
     );
@@ -279,8 +286,11 @@ async function applySaleOrderOp(
             received_difference, payment_reference_code, paid_at, note,
             void_reason, voided_at, order_type, table_id, guest_count,
             kitchen_sent_at, settlement_status, stock_processed_at,
-            version, sync_uid, row_version, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+            version, sync_uid,${hasDiscountCols ? " discount_amount, discount_reason," : ""}
+            row_version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,${
+            hasDiscountCols ? " ?, ?," : ""
+          } 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
         )
         .bind(
           orderCode,
@@ -305,6 +315,7 @@ async function applySaleOrderOp(
           p.stock_processed_at ?? null,
           incomingVersion,
           op.entity_uid,
+          ...(hasDiscountCols ? [discountAmount, discountReason] : []),
         ),
     );
   }

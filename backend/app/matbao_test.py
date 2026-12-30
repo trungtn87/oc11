@@ -146,7 +146,7 @@ def preview_sale(body: OrderSelection, session=Depends(current)):
             raise HTTPException(409, "Mẫu 2C26MTT chỉ dùng trong năm 2026.")
         sale = paid_sale(db, body)
         ref = "OC11" + secrets.token_hex(8).upper()
-        payload = mb.payload(ref, day, sale.payment, sale.lines)
+        payload = mb.payload(ref, day, sale.payment, sale.lines, sale.discount, sale.discount_reason)
         # Rotate the reference on a new local preview. Other tabs cannot send an old confirmation.
         db.execute("""INSERT INTO matbao_demo_runs(account,ref,day,phase,sales_order_id,order_version,
                         order_code,received,payload) VALUES(?,?,?,'READY',?,?,?,?,?)

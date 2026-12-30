@@ -19,7 +19,7 @@ type Run = Summary & {
   received?: number | null; tax_status: number | null; tax_code: string | null;
   payload: {
     NMua_Ten: string; HTTToan: string; TgTTTBSo: number;
-    DSHHDVu: { THHDVu: string; DVTinh: string; SLuong: number; DGia: number; TgTien: number }[];
+    DSHHDVu: { TChat?: number; THHDVu: string; DVTinh: string; SLuong: number; DGia: number; TgTien: number }[];
   };
 };
 const price = (n: number) => n.toLocaleString("vi-VN") + " đ";
@@ -179,7 +179,9 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
           <div className="matbao-lines"><table>
             <thead><tr><th>Món và phụ thu</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead>
             <tbody>{run.payload.DSHHDVu.map((item, i) => <tr key={i}><td>{item.THHDVu}</td>
-              <td>{item.SLuong.toLocaleString("vi-VN", { maximumFractionDigits: 6 })} {item.DVTinh}</td><td>{price(item.DGia)}</td><td>{price(item.TgTien)}</td></tr>)}</tbody>
+              <td>{item.TChat === 3 ? "—" : `${item.SLuong.toLocaleString("vi-VN", { maximumFractionDigits: 6 })} ${item.DVTinh}`}</td>
+              <td>{item.TChat === 3 ? "" : price(item.DGia)}</td>
+              <td>{item.TChat === 3 ? `-${price(item.TgTien)}` : price(item.TgTien)}</td></tr>)}</tbody>
             <tfoot><tr><th colSpan={3}>Tổng thanh toán</th><th>{price(run.payload.TgTTTBSo)}</th></tr></tfoot>
           </table></div>
           {run.phase === "READY" ? <Button type="primary" disabled={busy || !session.remaining || !session.valid_year}

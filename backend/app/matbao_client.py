@@ -61,7 +61,8 @@ def vnd_words(total: int) -> str:
     return " ".join(parts).capitalize() + " đồng"
 
 
-def payload(ref: str, day: str, payment: str, lines: list[Line]):
+def payload(ref: str, day: str, payment: str, lines: list[Line],
+            discount: int = 0, discount_reason: str | None = None):
     items = []
     for i, line in enumerate(lines, 1):
         qty = Decimal(str(line.quantity))
@@ -72,13 +73,25 @@ def payload(ref: str, day: str, payment: str, lines: list[Line]):
         items.append(dict(TChat=1, STT=i, MHHDVu=f"OC11TEST{i}", THHDVu=line.name,
                           DVTinh=line.unit, SLuong=line.quantity, DGia=line.price, ThTienChuaCK=amount,
                           TLCKhau=0, STCKhau=0, ThTien=amount, TSuat=-2, TThue=0, TgTien=amount))
-    total = sum(x["TgTien"] for x in items)
+    gross_total = sum(x["TgTien"] for x in items)
+    if discount < 0 or discount >= gross_total:
+        raise HTTPException(422, "Giảm giá không hợp lệ cho hóa đơn điện tử.")
+    if discount > 0:
+        label = "Chiết khấu thương mại"
+        if discount_reason and discount_reason.strip():
+            label += " · " + discount_reason.strip()
+        items.append(dict(
+            TChat=3, STT=len(items) + 1, MHHDVu="", THHDVu=label[:500],
+            DVTinh="", SLuong=0, DGia=0, ThTienChuaCK=0,
+            TLCKhau=0, STCKhau=0, ThTien=discount, TSuat=-2, TThue=0, TgTien=discount,
+        ))
+    net_total = gross_total - discount
     return dict(KHMSHDon="2", KHHDon=SERIES, MaTraCuu=ref, MTChieu=ref,
                 KTraMTChieuTrung=1, KTraMaTraCuuTrung=0, NLap=day+"T00:00:00",
                 LoaiHDon=1, TCHDon=0, LoaiTraHang=0, DVTTe=704, TGia=1, HTTToan=payment,
                 NMua_Ten="Khách lẻ mẫu OC11 DEMO", GChu="OC11 DEMO - Hóa đơn thử",
-                DSHHDVu=items, TTCKTMai=0, TGTKhac=0, TgThTien=total, TgTThue=0,
-                TgTTTBSo=total, TgTTTBChu=vnd_words(total))
+                DSHHDVu=items, TTCKTMai=discount, TGTKhac=0, TgThTien=net_total, TgTThue=0,
+                TgTTTBSo=net_total, TgTTTBChu=vnd_words(net_total))
 
 
 def invalid():
@@ -182,6 +195,12 @@ def verify_lines(root, expected):
     if len(lines) != len(expected):
         raise invalid()
     for line, item in zip(lines, expected):
+        if item.get("TChat") == 3:
+            if line.findtext("{*}TChat") != "3" or line.findtext("{*}THHDVu") != item["THHDVu"]:
+                raise invalid()
+            if Decimal(line.findtext("{*}ThTien")) != Decimal(str(item["ThTien"])):
+                raise invalid()
+            continue
         for field in ("THHDVu", "DVTinh"):
             if line.findtext("{*}" + field) != item[field]:
                 raise invalid()
