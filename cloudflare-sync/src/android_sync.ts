@@ -1,9 +1,10 @@
-import { purchaseHash, sha256Hex, stocktakeFingerprint } from "./hash";
+import { purchaseHash, randomHex, sha256Hex, stocktakeFingerprint, transferHash } from "./hash";
 import { getStoreId, jsonResponse, readJsonBody } from "./http";
 import { businessDayFromTimestamp, dayKeyYmd, normalizeVietnamTime, unixSeconds, vietnamNow } from "./time";
 import {
   ApiError,
   type Env,
+  type MarketTransferInput,
   type PurchaseReceiptInput,
   type StocktakeBatchInput,
   type SyncDevice,
@@ -38,18 +39,26 @@ async function nextCodeWithPrefix(
   return `${prefix}${String(row?.next_num ?? 1).padStart(3, "0")}`;
 }
 
-async function nextFundReferenceCode(db: D1Database, timestamp: string): Promise<string> {
+async function nextFundReferenceCodeByDirection(
+  db: D1Database,
+  direction: "IN" | "OUT",
+  timestamp: string,
+): Promise<string> {
   const dayKey = dayKeyYmd(timestamp);
-  const prefix = `PC-${dayKey}-`;
+  const prefix = `${direction === "IN" ? "PT" : "PC"}-${dayKey}-`;
   const row = await db
     .prepare(
       `SELECT COALESCE(MAX(CAST(substr(reference_code, ?) AS INTEGER)), 0) + 1 AS next_num
        FROM fund_transactions
-       WHERE direction = 'OUT' AND reference_code LIKE ?`,
+       WHERE direction = ? AND reference_code LIKE ?`,
     )
-    .bind(prefix.length + 1, `${prefix}%`)
+    .bind(prefix.length + 1, direction, `${prefix}%`)
     .first<{ next_num: number }>();
   return `${prefix}${String(row?.next_num ?? 1).padStart(3, "0")}`;
+}
+
+async function nextFundReferenceCode(db: D1Database, timestamp: string): Promise<string> {
+  return nextFundReferenceCodeByDirection(db, "OUT", timestamp);
 }
 
 export async function handleAndroidPair(request: Request, env: Env): Promise<Response> {
@@ -799,7 +808,16 @@ export async function handleAndroidStocktake(
     adjustment_time: recordedAt,
     payload: doc,
     payload_hash: digest,
-    items_resolved: prepared,
+    items_resolved: prepared.map((r) => ({
+      item_id: r.itemId,
+      itemId: r.itemId,
+      system_quantity: r.currentQty,
+      currentQty: r.currentQty,
+      actual_quantity: r.actualQty,
+      actualQty: r.actualQty,
+      quantity_delta: r.delta,
+      delta: r.delta,
+    })),
     source_device_id: device.device_id,
   };
   stmts.push(
@@ -813,6 +831,223 @@ export async function handleAndroidStocktake(
     env.DB.prepare(
       `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
        VALUES (?, ?, 'ANDROID_STOCKTAKE_CREATE', ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
+    ).bind(syncId, device.device_id, digest, syncId, JSON.stringify(resultPayload)),
+  );
+
+  await env.DB.batch(stmts);
+  return {
+    response: jsonResponse(resultPayload, 200, { "X-OC11-PC": storeId }),
+    receivedCount: 1,
+  };
+}
+
+function validateTransferPayload(raw: Record<string, unknown>): MarketTransferInput {
+  const clientSyncId = cleanText(raw.client_sync_id as string | null);
+  if (!clientSyncId || clientSyncId.length < 8 || clientSyncId.length > 80) {
+    throw new ApiError(422, "Thiếu mã đồng bộ hợp lệ.");
+  }
+  const fromId = Number(raw.from_fund_account_id);
+  const toId = Number(raw.to_fund_account_id);
+  const amount = Number(raw.amount);
+  if (!Number.isInteger(fromId) || fromId <= 0 || !Number.isInteger(toId) || toId <= 0) {
+    throw new ApiError(422, "Quỹ chuyển hoặc quỹ nhận không hợp lệ.");
+  }
+  if (fromId === toId) {
+    throw new ApiError(422, "Không thể chuyển tiền trong cùng một quỹ.");
+  }
+  if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_MONEY) {
+    throw new ApiError(422, "Số tiền chuyển không hợp lệ.");
+  }
+  const normalizedTime = normalizeVietnamTime(String(raw.transaction_time ?? ""));
+  if (!normalizedTime) {
+    throw new ApiError(422, "Thời gian chuyển tiền không hợp lệ.");
+  }
+  return {
+    client_sync_id: clientSyncId,
+    from_fund_account_id: fromId,
+    to_fund_account_id: toId,
+    amount,
+    transaction_time: normalizedTime,
+    description: cleanText(raw.description as string | null) ?? "Chuyển tiền đi chợ từ Android",
+    note: cleanText(raw.note as string | null),
+  };
+}
+
+export async function handleAndroidTransfer(
+  operation: "check" | "send",
+  request: Request,
+  env: Env,
+  device: SyncDevice,
+): Promise<{ response: Response; receivedCount: number }> {
+  const storeId = await getStoreId(env.DB);
+  const raw = await readJsonBody<Record<string, unknown>>(request);
+  const doc = validateTransferPayload(raw);
+  const syncId = doc.client_sync_id;
+  const digest = await transferHash(doc);
+
+  const existing = await env.DB.prepare(
+    "SELECT payload_hash, result_json FROM fund_transaction_requests WHERE client_sync_id = ? LIMIT 1",
+  )
+    .bind(syncId)
+    .first<{ payload_hash: string; result_json: string }>();
+
+  if (existing) {
+    let savedCodes = "";
+    try {
+      const parsed = JSON.parse(existing.result_json) as { reference_codes?: string[] };
+      savedCodes = (parsed.reference_codes ?? []).join(", ");
+    } catch {
+      savedCodes = "";
+    }
+    if (existing.payload_hash !== digest) {
+      throw new ApiError(409, {
+        code: "SYNC_ID_REUSED",
+        server_code: savedCodes,
+        message: `Đối chiếu ${savedCodes} trên hệ thống. Phiếu chuyển khác nội dung hoặc thiếu dấu kiểm tra.`,
+      });
+    }
+    return {
+      response: jsonResponse(
+        { received: true, client_sync_id: syncId, code: savedCodes },
+        200,
+        { "X-OC11-PC": storeId },
+      ),
+      receivedCount: 1,
+    };
+  }
+
+  if (operation === "check") {
+    return {
+      response: jsonResponse({ received: false, client_sync_id: syncId }, 200, {
+        "X-OC11-PC": storeId,
+      }),
+      receivedCount: 0,
+    };
+  }
+
+  const [sourceAcc, destAcc] = await Promise.all([
+    env.DB.prepare(
+      "SELECT id, name, type, current_balance, is_active FROM fund_accounts WHERE id = ?",
+    )
+      .bind(doc.from_fund_account_id)
+      .first<{ id: number; name: string; type: string; current_balance: number; is_active: number }>(),
+    env.DB.prepare(
+      "SELECT id, name, type, current_balance, is_active FROM fund_accounts WHERE id = ?",
+    )
+      .bind(doc.to_fund_account_id)
+      .first<{ id: number; name: string; type: string; current_balance: number; is_active: number }>(),
+  ]);
+
+  if (!sourceAcc) throw new ApiError(404, "Không tìm thấy quỹ chuyển.");
+  if (!destAcc) throw new ApiError(404, "Không tìm thấy quỹ nhận.");
+  if (!sourceAcc.is_active) throw new ApiError(409, `Quỹ ${sourceAcc.name} đang ngừng sử dụng.`);
+  if (!destAcc.is_active) throw new ApiError(409, `Quỹ ${destAcc.name} đang ngừng sử dụng.`);
+  if (sourceAcc.type !== "CASH" || destAcc.type !== "CASH") {
+    throw new ApiError(422, "Chỉ hỗ trợ chuyển giữa hai quỹ tiền mặt.");
+  }
+  if (Number(sourceAcc.current_balance) < doc.amount) {
+    throw new ApiError(409, `Số dư ${sourceAcc.name} không đủ.`);
+  }
+
+  const txDay = businessDayFromTimestamp(doc.transaction_time);
+  const groupId = `TRF-${randomHex(6).toUpperCase()}`;
+  const outRef = await nextFundReferenceCodeByDirection(env.DB, "OUT", doc.transaction_time);
+  const inRef = await nextFundReferenceCodeByDirection(env.DB, "IN", doc.transaction_time);
+  const code = `${outRef}, ${inRef}`;
+  const description = doc.description ?? "Chuyển tiền đi chợ từ Android";
+  const note = doc.note ?? null;
+  const outUid = `${syncId}:out`;
+  const inUid = `${syncId}:in`;
+
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `INSERT INTO fund_transactions (
+        fund_account_id, transaction_time, business_day, transaction_type, category_id,
+        direction, amount, reference_code, group_id, description, note,
+        sync_uid, row_version, created_at, is_void
+      ) VALUES (?, ?, ?, 'TRANSFER', NULL, 'OUT', ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, 0)`,
+    ).bind(doc.from_fund_account_id, doc.transaction_time, txDay, doc.amount, outRef, groupId, description, note, outUid),
+    env.DB.prepare(
+      `INSERT INTO fund_transactions (
+        fund_account_id, transaction_time, business_day, transaction_type, category_id,
+        direction, amount, reference_code, group_id, description, note,
+        sync_uid, row_version, created_at, is_void
+      ) VALUES (?, ?, ?, 'TRANSFER', NULL, 'IN', ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, 0)`,
+    ).bind(doc.to_fund_account_id, doc.transaction_time, txDay, doc.amount, inRef, groupId, description, note, inUid),
+    env.DB.prepare(
+      "UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?",
+    ).bind(doc.amount, doc.from_fund_account_id),
+    env.DB.prepare(
+      "UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?",
+    ).bind(doc.amount, doc.to_fund_account_id),
+    env.DB.prepare(
+      `INSERT INTO fund_transaction_requests (client_sync_id, payload_hash, result_json)
+       VALUES (?, ?, ?)`,
+    ).bind(
+      syncId,
+      digest,
+      JSON.stringify({
+        created_ids: [],
+        reference_codes: [outRef, inRef],
+      }),
+    ),
+  ];
+
+  const closedDay = await env.DB.prepare(
+    `SELECT r.id FROM daily_reconciliations r
+     WHERE r.business_day = ?
+       AND NOT EXISTS (SELECT 1 FROM daily_reopenings o WHERE o.reconciliation_id = r.id)
+     ORDER BY r.id DESC LIMIT 1`,
+  )
+    .bind(txDay)
+    .first<{ id: number }>();
+
+  if (closedDay) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO closed_day_overrides (business_day, entity_type, entity_id, reason)
+         VALUES (?, 'FUND_TRANSACTION_CREATE', ?, 'ANDROID_SYNC_LATE_ARRIVAL')`,
+      ).bind(txDay, outRef),
+    );
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO sync_conflicts (
+          conflict_type, entity_type, entity_ref, device_id, client_sync_id,
+          local_payload_json, server_state_json
+        ) VALUES ('LATE_OP_ON_CLOSED_DAY', 'FUND_TRANSACTION', ?, ?, ?, ?, ?)`,
+      ).bind(
+        outRef,
+        device.device_id,
+        syncId,
+        JSON.stringify(doc),
+        JSON.stringify({ business_day: txDay, reconciliation_id: closedDay.id }),
+      ),
+    );
+  }
+
+  const oplogPayload = {
+    client_sync_id: syncId,
+    payload: doc,
+    payload_hash: digest,
+    group_id: groupId,
+    out_reference: outRef,
+    in_reference: inRef,
+    business_day: txDay,
+    code,
+    source_device_id: device.device_id,
+    received_at: vietnamNow(),
+  };
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json)
+       VALUES (?, ?, 'FUND_TRANSACTION', 'ANDROID_TRANSFER_CREATE', ?, ?)`,
+    ).bind(syncId, device.device_id, syncId, JSON.stringify(oplogPayload)),
+  );
+  const resultPayload = { received: true, client_sync_id: syncId, code };
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO sync_applied_ops (client_sync_id, device_id, op_type, payload_hash, server_seq, result_json)
+       VALUES (?, ?, 'ANDROID_TRANSFER_CREATE', ?, (SELECT server_seq FROM sync_oplog WHERE client_sync_id = ?), ?)`,
     ).bind(syncId, device.device_id, digest, syncId, JSON.stringify(resultPayload)),
   );
 

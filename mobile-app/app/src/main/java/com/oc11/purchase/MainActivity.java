@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
     private LinearLayout pendingList;
     private LinearLayout receiptList;
     private LinearLayout stocktakeList;
+    private LinearLayout transferList;
     private Button syncButton, retryScan;
     private final Set<String> expandedReceiptDays = new HashSet<>();
     private Map<Integer, String> receiptSuppliers;
@@ -194,6 +195,13 @@ public class MainActivity extends Activity {
         quickActions.addView(stockWrap, stockActionLp);
         root.setClipChildren(false);
         root.addView(quickActions);
+        root.addView(spacer(10));
+        Button transferButton = button("Chuyển tiền đi chợ");
+        transferButton.setOnClickListener(v -> {
+            if (canStartForm()) showMarketTransferForm(null);
+        });
+        root.addView(transferButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(spacer(16));
 
         LinearLayout status = card();
@@ -266,12 +274,18 @@ public class MainActivity extends Activity {
         root.addView(spacer(12));
         stocktakeList = vertical();
         root.addView(stocktakeList);
+        root.addView(spacer(20));
+        root.addView(text("Chuyển tiền đi chợ", 20, true));
+        root.addView(spacer(12));
+        transferList = vertical();
+        root.addView(transferList);
         ui.setContentView(ui.scroll(root));
     }
 
     private void refreshHome() {
         int pending = store.pendingCount();
         int pendingStock = store.pendingStocktakeCount();
+        int pendingTransfer = store.pendingTransferCount();
         int actionStock = store.actionNeededStocktakeCount();
         String updated = store.getCacheUpdatedAt("items");
         SharedPreferences pc = SyncRun.prefs(this);
@@ -290,7 +304,9 @@ public class MainActivity extends Activity {
                 + pc.getString("summary", "Mở Cài đặt → Kết nối Android trên PC."));
         if (busy) watchSync.run();
         pendingText.setText("Chờ đồng bộ: " + pending + " phiếu nhập · " +
-                pendingStock + " phiếu kiểm" + (actionStock > 0 ? " (" + actionStock + " lỗi)" : ""));
+                pendingStock + " phiếu kiểm"
+                + (pendingTransfer > 0 ? " · " + pendingTransfer + " chuyển tiền" : "")
+                + (actionStock > 0 ? " (" + actionStock + " lỗi)" : ""));
         if (stocktakeActionBadge != null) {
             if (pendingStock > 0) {
                 stocktakeActionBadge.setVisibility(View.VISIBLE);
@@ -305,6 +321,7 @@ public class MainActivity extends Activity {
 
         refreshPendingSection();
         refreshStocktakeList();
+        refreshTransferList();
         refreshReceiptList();
     }
 
@@ -530,13 +547,18 @@ public class MainActivity extends Activity {
         pendingList.removeAllViews();
         List<LocalStore.PendingStocktake> pendingStocktakes = store.listUnsyncedStocktakes();
         List<LocalStore.PendingReceipt> pendingReceipts = store.listUnsynced();
-        if (pendingStocktakes.isEmpty() && pendingReceipts.isEmpty()) {
+        List<LocalStore.PendingTransfer> pendingTransfers = store.listUnsyncedTransfers();
+        if (pendingStocktakes.isEmpty() && pendingReceipts.isEmpty() && pendingTransfers.isEmpty()) {
             pendingSection.setVisibility(View.GONE);
             return;
         }
         pendingSection.setVisibility(View.VISIBLE);
         Map<Integer, JSONObject> invMap = StocktakeHelper.inventoryMap(
                 LocalStore.asArray(store.getCache("inventory")));
+
+        for (LocalStore.PendingTransfer row : pendingTransfers) {
+            pendingList.addView(buildTransferCard(row, true));
+        }
 
         // Show conflicts/recounts first so urgent 409 items are immediately visible.
         pendingStocktakes.sort((a, b) -> {
@@ -718,6 +740,293 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void refreshTransferList() {
+        if (transferList == null) return;
+        transferList.removeAllViews();
+        List<LocalStore.PendingTransfer> rows = new ArrayList<>();
+        for (LocalStore.PendingTransfer row : store.listTransfers()) {
+            if (row.synced == LocalStore.RECEIVED || row.synced == LocalStore.REVIEWED) {
+                rows.add(row);
+            }
+        }
+        if (rows.isEmpty()) {
+            transferList.addView(ui.emptyState(
+                    store.pendingTransferCount() > 0
+                            ? "Các phiếu chuyển đang chờ nằm ở mục Cần đồng bộ phía trên"
+                            : "Chưa có giao dịch chuyển tiền đi chợ",
+                    "Bấm Chuyển tiền đi chợ để chuyển tiền mặt từ Quỹ quán sang Quỹ đi chợ."));
+            return;
+        }
+        int shown = 0;
+        for (LocalStore.PendingTransfer row : rows) {
+            if (shown++ >= 20) break;
+            transferList.addView(buildTransferCard(row, false));
+        }
+    }
+
+    private LinearLayout buildTransferCard(LocalStore.PendingTransfer row, boolean compact) {
+        boolean isConflict = row.synced == LocalStore.CONFLICT;
+        LinearLayout c = compact ? ui.column() : card();
+        if (compact) {
+            c.setBackground(ui.shape(
+                    isConflict ? StocktakeHelper.CONFLICT_SURFACE : StocktakeHelper.PENDING_SURFACE,
+                    14,
+                    isConflict ? StocktakeHelper.CONFLICT_BORDER : StocktakeHelper.PENDING_BORDER,
+                    isConflict ? 2 : 1));
+            c.setPadding(dp(13), dp(11), dp(13), dp(11));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(10);
+            c.setLayoutParams(lp);
+        }
+
+        JSONObject payload = new JSONObject();
+        try { payload = new JSONObject(row.payload); } catch (Exception ignored) {}
+        JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
+        int fromId = payload.optInt("from_fund_account_id", 0);
+        int toId = payload.optInt("to_fund_account_id", MarketTransferHelper.MARKET_CASH_ID);
+        long amount = payload.optLong("amount", 0);
+        String txTime = payload.optString("transaction_time", row.createdAt);
+        String note = payload.isNull("note") ? "" : payload.optString("note", "").trim();
+
+        LinearLayout head = ui.row();
+        head.addView(text("Chuyển tiền đi chợ", compact ? 15.5f : 16, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView amtView = text(MONEY.format(amount) + " đ", compact ? 16 : 18, true);
+        amtView.setTextColor(AppUi.GREEN);
+        head.addView(amtView);
+        c.addView(head);
+        c.addView(spacer(4));
+        c.addView(ui.muted(receiptFundLabel(funds, fromId, "CASH")
+                + " → " + receiptFundLabel(funds, toId, "CASH")));
+        c.addView(ui.muted(formatReceiptTime(txTime)
+                + (row.serverCode == null ? "" : " · " + row.serverCode)));
+        if (!note.isEmpty()) {
+            c.addView(spacer(2));
+            c.addView(ui.muted("Ghi chú: " + note));
+        }
+        c.addView(spacer(8));
+        c.addView(syncBadge(row.synced, row.error));
+        if (row.error != null) {
+            c.addView(spacer(6));
+            TextView err = text(row.error, 12.5f, false);
+            err.setTextColor(AppUi.ERROR);
+            c.addView(err);
+        }
+        if (isConflict) {
+            Button confirm = button("Đối chiếu phiếu");
+            String code = row.serverCode;
+            boolean missingCode = code == null || code.trim().isEmpty();
+            confirm.setOnClickListener(v -> {
+                EditText input = new EditText(this);
+                input.setHint("Nhập mã chứng từ trên PC");
+                input.setSingleLine(true);
+                AlertDialog.Builder dialog = ui.dialog("Đã kiểm tra chứng từ trên PC?")
+                        .setMessage("Chỉ xác nhận nếu đã kiểm tra và xử lý chênh lệch. Phiếu sẽ được giữ trong lịch sử, không gửi lại.")
+                        .setNegativeButton("Hủy", null)
+                        .setPositiveButton("Đã đối chiếu", (d, w) -> {
+                            if (missingCode || code.equalsIgnoreCase(input.getText().toString().trim())) {
+                                store.reviewedTransfer(row.id, code);
+                                refreshHome();
+                            } else Toast.makeText(this, "Mã chứng từ không khớp.", Toast.LENGTH_LONG).show();
+                        });
+                if (!missingCode) dialog.setView(input);
+                ui.show(dialog);
+            });
+            c.addView(confirm);
+        } else if (row.synced == LocalStore.READY) {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setPadding(0, dp(10), 0, 0);
+            Button edit = button("Sửa");
+            edit.setOnClickListener(v -> { if (canStartForm()) showMarketTransferForm(row); });
+            Button delete = ui.button("Xóa", AppUi.BUTTON_DANGER);
+            delete.setOnClickListener(v -> confirmDeleteTransfer(row.id));
+            actions.addView(edit, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            deleteLp.setMargins(dp(8), 0, 0, 0);
+            actions.addView(delete, deleteLp);
+            c.addView(actions);
+        }
+        return c;
+    }
+
+    private void confirmDeleteTransfer(long id) {
+        AlertDialog confirmation = ui.show(ui.dialog("Xóa phiếu chuyển tiền chưa đồng bộ?")
+                .setMessage("Phiếu lưu trên điện thoại sẽ bị xóa. Dữ liệu đã đồng bộ không bị tác động.")
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Xóa", (d, w) -> {
+                    store.deleteUnsyncedTransfer(id);
+                    refreshHome();
+                }));
+        ui.styleButton(confirmation.getButton(AlertDialog.BUTTON_POSITIVE), AppUi.BUTTON_DANGER);
+    }
+
+    private void showMarketTransferForm(LocalStore.PendingTransfer editing) {
+        JSONArray funds = LocalStore.asArray(store.getCache("fund_accounts"));
+        if (funds.length() == 0) {
+            ui.show(ui.dialog("Chưa có dữ liệu nền")
+                    .setMessage("Hãy bấm Đồng bộ một lần để tải danh sách quỹ và số dư.")
+                    .setPositiveButton("Đã hiểu", null));
+            return;
+        }
+        JSONObject source = MarketTransferHelper.shopCashAccount(funds);
+        JSONObject destination = MarketTransferHelper.marketCashAccount(funds);
+        JSONObject existing = null;
+        if (editing != null) {
+            try { existing = new JSONObject(editing.payload); } catch (Exception ignored) {}
+        }
+
+        LinearLayout form = ui.page();
+        LinearLayout route = card();
+        String sourceName = source == null ? "Chưa xác định Quỹ quán" : source.optString("name");
+        String destName = destination == null ? "Chưa có Quỹ đi chợ" : destination.optString("name");
+        long pendingOut = source == null ? 0L : MarketTransferHelper.pendingOutgoingAmount(
+                store.listUnsyncedTransfers(), source.optInt("id"), editing == null ? 0L : editing.id);
+        boolean hasSourceBal = MarketTransferHelper.hasBalance(source);
+        boolean hasDestBal = MarketTransferHelper.hasBalance(destination);
+        long availableSourceBal = hasSourceBal ? MarketTransferHelper.balanceOf(source) - pendingOut : 0L;
+
+        LinearLayout routeRow = ui.row();
+        LinearLayout fromCol = vertical();
+        fromCol.addView(ui.muted("Chuyển từ"));
+        fromCol.addView(text(sourceName, 16, true));
+        if (hasSourceBal) {
+            fromCol.addView(ui.muted("Số dư: " + MONEY.format(MarketTransferHelper.balanceOf(source)) + " đ"
+                    + (pendingOut > 0 ? "\nChờ gửi: -" + MONEY.format(pendingOut) + " đ" : "")));
+        } else {
+            fromCol.addView(ui.muted("Bấm Đồng bộ để cập nhật số dư"));
+        }
+        TextView arrow = text("  →  ", 18, true);
+        arrow.setTextColor(AppUi.GREEN);
+        LinearLayout toCol = vertical();
+        toCol.addView(ui.muted("Chuyển đến"));
+        toCol.addView(text(destName, 16, true));
+        if (hasDestBal) {
+            toCol.addView(ui.muted("Số dư: " + MONEY.format(MarketTransferHelper.balanceOf(destination)) + " đ"));
+        }
+        routeRow.addView(fromCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        routeRow.addView(arrow);
+        routeRow.addView(toCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        route.addView(routeRow);
+        form.addView(route);
+
+        if (source == null || destination == null) {
+            TextView warn = text("Hãy kiểm tra Quỹ quán và Quỹ đi chợ (ID 3) đang hoạt động trên Web quản lý.", 13, true);
+            warn.setTextColor(AppUi.ERROR);
+            form.addView(spacer(6));
+            form.addView(warn);
+        }
+
+        form.addView(spacer(12));
+        EditText amountInput = new EditText(this);
+        amountInput.setHint("Nhập số tiền (đ)");
+        amountInput.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+        if (existing != null && existing.optLong("amount", 0) > 0) {
+            amountInput.setText(String.valueOf(existing.optLong("amount")));
+        }
+        ui.field(form, "Số tiền chuyển (đ)", amountInput);
+
+        TextView formattedPreview = text("0 đ", 16, true);
+        formattedPreview.setTextColor(AppUi.GREEN);
+        form.addView(formattedPreview);
+        form.addView(spacer(8));
+
+        LinearLayout quickRow = ui.row();
+        long[] quickAmounts = new long[]{500_000L, 1_000_000L, 2_000_000L};
+        String[] quickLabels = new String[]{"500.000", "1.000.000", "2.000.000"};
+        for (int i = 0; i < quickAmounts.length; i++) {
+            long val = quickAmounts[i];
+            Button q = button(quickLabels[i]);
+            q.setTextSize(13);
+            q.setOnClickListener(v -> amountInput.setText(String.valueOf(val)));
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) qlp.setMarginStart(dp(8));
+            quickRow.addView(q, qlp);
+        }
+        form.addView(quickRow);
+        form.addView(spacer(12));
+
+        EditText noteInput = new EditText(this);
+        noteInput.setHint("Tùy chọn");
+        noteInput.setSingleLine(true);
+        if (existing != null && !existing.isNull("note")) {
+            noteInput.setText(existing.optString("note", ""));
+        }
+        ui.field(form, "Ghi chú", noteInput);
+        form.addView(ui.muted("Khi đồng bộ sẽ tự ghi phiếu chi ở Quỹ quán và phiếu thu ở Quỹ đi chợ."));
+
+        Runnable updatePreview = () -> {
+            Long parsed = MarketTransferHelper.parsePositiveVnd(amountInput.getText().toString());
+            if (parsed == null) {
+                formattedPreview.setText("0 đ");
+                formattedPreview.setTextColor(AppUi.MUTED);
+            } else {
+                formattedPreview.setText(MONEY.format(parsed) + " đ");
+                formattedPreview.setTextColor(hasSourceBal && parsed > availableSourceBal ? AppUi.ERROR : AppUi.GREEN);
+            }
+        };
+        amountInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { updatePreview.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        updatePreview.run();
+
+        JSONObject finalExisting = existing;
+        AlertDialog dialog = ui.dialog(editing == null ? "Chuyển tiền đi chợ" : "Sửa chuyển tiền đi chợ")
+                .setView(ui.scroll(form))
+                .setNegativeButton("Đóng", null)
+                .setPositiveButton("Xác nhận chuyển", null)
+                .create();
+
+        dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                if (source == null || destination == null) {
+                    throw new Exception("Không xác định được Quỹ quán hoặc Quỹ đi chợ.");
+                }
+                Long amount = MarketTransferHelper.parsePositiveVnd(amountInput.getText().toString());
+                if (amount == null) {
+                    throw new Exception("Nhập số tiền chuyển hợp lệ (VND).");
+                }
+                if (hasSourceBal && amount > availableSourceBal) {
+                    throw new Exception("Số dư " + sourceName + " khả dụng không đủ (" + MONEY.format(Math.max(0, availableSourceBal)) + " đ).");
+                }
+                String syncId = finalExisting != null && finalExisting.has("client_sync_id")
+                        ? finalExisting.getString("client_sync_id")
+                        : UUID.randomUUID().toString();
+                String txTime = finalExisting != null && finalExisting.has("transaction_time") && editing != null
+                        ? finalExisting.getString("transaction_time")
+                        : nowIso();
+                JSONObject payload = MarketTransferHelper.buildPayload(
+                        syncId,
+                        source.optInt("id"),
+                        destination.optInt("id"),
+                        amount,
+                        txTime,
+                        noteInput.getText().toString());
+                if (editing == null) store.saveTransfer(payload, nowIso());
+                else store.updateTransfer(editing.id, payload);
+                dialog.dismiss();
+                refreshHome();
+                Toast.makeText(
+                        this,
+                        "Đã lưu chuyển " + MONEY.format(amount) + " đ. Bấm Đồng bộ để gửi lên hệ thống.",
+                        Toast.LENGTH_SHORT
+                ).show();
+            } catch (Exception ex) {
+                Toast.makeText(this, ex.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }));
+        dialog.show();
+        ui.styleDialog(dialog);
+    }
+
     private void showSettings() {
         LinearLayout form = ui.page();
         form.addView(text("Tùy chỉnh tổng quan", 18, true));
@@ -880,7 +1189,7 @@ public class MainActivity extends Activity {
                         .setMessage("Đã dừng kết nối. Kiểm tra đúng quán/máy gốc và dữ liệu trước khi ghép lại.")
                         .setNegativeButton("Đóng", null)
                         .setPositiveButton("Ghép lại", (d,w) -> {
-                            if (store.pendingCount() + store.pendingStocktakeCount() > 0) {
+                            if (store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() > 0) {
                                 Toast.makeText(this, "Còn phiếu chờ. Hãy kết nối lại đúng máy cũ.", Toast.LENGTH_LONG).show();
                                 return;
                             }

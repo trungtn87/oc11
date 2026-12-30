@@ -29,7 +29,7 @@ final class SyncRun {
     private final boolean loadOnly;
     private ApiClient api;
     private LocalStore store;
-    private int purchases, counts;
+    private int purchases, counts, transfers;
     private boolean loading;
     private String step = "", outcome = "", problem = "", issue = "";
     private String failure = "";
@@ -95,7 +95,7 @@ final class SyncRun {
         String name = qr.optString("name", "Quán Ốc 11");
         boolean changed = (!old.isEmpty() && !pc.equals(old))
                 || (old.isEmpty() && needsSnapshot(false, pc, store.getCache("snapshot_pin")));
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang kho/máy khác.");
         String token = (pc.equals(old) && "cloud".equals(prefs.getString("mode", "")))
                 ? prefs.getString("token", random(32))
@@ -115,7 +115,7 @@ final class SyncRun {
             Thread.sleep(1500);
             result = api.call("pair", body, null);
         }
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang kho/máy khác.");
         if (!prefs.edit()
                 .putString("mode", "cloud")
@@ -141,7 +141,7 @@ final class SyncRun {
         String name = qr.getString("name");
         boolean changed = (!old.isEmpty() && !pin.equals(old))
                 || (old.isEmpty() && needsSnapshot(false, pin, store.getCache("snapshot_pin")));
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
         String token = pin.equals(old) ? prefs.getString("token", random(32)) : random(32);
         api = new ApiClient(pin, token, run);
@@ -172,7 +172,7 @@ final class SyncRun {
             Thread.sleep(1500);
             result = api.call("pair", body, null);
         }
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
         // Persist approval first. A failed download or process death must leave a retryable pairing.
         if (!prefs.edit().putString("mode", "lan").remove("cloud_url")
@@ -253,9 +253,46 @@ final class SyncRun {
         return ids;
     }
 
+    private boolean sendTransfer(long id, int state, String raw) throws Exception {
+        if (state != LocalStore.READY && state != LocalStore.UNCERTAIN) return false;
+        JSONObject body = new JSONObject(raw);
+        String key = body.getString("client_sync_id");
+        if (!store.claimTransfer(id, raw)) return false;
+        try {
+            if (state == LocalStore.UNCERTAIN) {
+                stage("Đối chiếu chuyển tiền");
+                JSONObject found = api.call("transfer/check", body, null);
+                if (!key.equals(found.getString("client_sync_id"))) throw new IOException();
+                if (found.getBoolean("received")) {
+                    if (found.getString("code").isEmpty()) throw new IOException();
+                    store.finishTransfer(id, LocalStore.RECEIVED, found.getString("code"), null);
+                    transfers++;
+                    return true;
+                }
+            }
+            stage("Gửi chuyển tiền đi chợ");
+            JSONObject reply = api.call("transfer/send", body, null);
+            if (!reply.getBoolean("received") || !key.equals(reply.getString("client_sync_id"))
+                    || reply.getString("code").isEmpty()) throw new IOException();
+            store.finishTransfer(id, LocalStore.RECEIVED, reply.getString("code"), null);
+            transfers++;
+            return true;
+        } catch (ApiClient.Problem err) {
+            if (err.status != 409 && err.status != 422 && err.status != 404 && err.status != 400) throw err;
+            int next = "SYNC_ID_REUSED".equals(err.reason) ? LocalStore.CONFLICT : LocalStore.READY;
+            store.finishTransfer(id, next, err.code.isEmpty() ? null : err.code, err.getMessage());
+            issue = step + " HTTP " + err.status;
+            return false;
+        }
+    }
+
     private void transfer() throws Exception {
         boolean refreshFirst = needsSnapshot(prefs, store);
         if (!refreshFirst && !loadOnly && !loading) {
+            // Send market-cash transfers first so funds are available for purchases in the same sync run.
+            for (LocalStore.PendingTransfer row : store.listUnsyncedTransfers()) {
+                sendTransfer(row.id, row.synced, row.payload);
+            }
             java.util.Set<Integer> syncedPurchaseItems = new java.util.HashSet<>();
             for (LocalStore.PendingReceipt row : store.listUnsynced()) {
                 if (send(true, row.id, row.synced, row.payload)) {
@@ -335,7 +372,8 @@ final class SyncRun {
                             ? err.getMessage() : "Lỗi tại bước " + step + ". Dữ liệu cũ được giữ nguyên.";
             if (loading) outcome = "Chưa tải được dữ liệu mới. Vẫn giữ dữ liệu cũ.";
         } finally {
-            String received = "PC đã nhận " + purchases + " phiếu nhập, " + counts + " phiếu kiểm.";
+            String received = "PC đã nhận " + purchases + " phiếu nhập, " + counts + " phiếu kiểm"
+                    + (transfers > 0 ? ", " + transfers + " chuyển tiền" : "") + ".";
             String stamp = now();
             String pc = api == null ? "—" : api.pc.substring(0, 8);
             String record = stamp + " · " + run + " · PC " + pc + "\n" + step + " · "
@@ -343,12 +381,12 @@ final class SyncRun {
                     + " " + failure + " " + issue + "\n" + received;
             String[] history = (record + "\n\n" + prefs.getString("history", "")).trim().split("\n\n");
             String last = prefs.getString("last", "");
-            if (purchases + counts > 0) last = stamp + " · " + received;
+            if (purchases + counts + transfers > 0) last = stamp + " · " + received;
             if (!issue.isEmpty() && !issue.endsWith("thử lại")) outcome += "\n" + issue;
             String summary = stamp + " · " + run.substring(0, 6) + "\n"
-                    + (purchases + counts > 0 ? received + "\n" : "")
+                    + (purchases + counts + transfers > 0 ? received + "\n" : "")
                     + outcome + (problem.isEmpty() ? "" : "\n" + problem)
-                    + (purchases + counts == 0 && !last.isEmpty() ? "\nLần gửi trước · " + last : "");
+                    + (purchases + counts + transfers == 0 && !last.isEmpty() ? "\nLần gửi trước · " + last : "");
             prefs.edit().putString("last", last).putBoolean("reload", loading)
                     .putBoolean("failed", !problem.isEmpty()).putString("summary", summary)
                     .putString("history", android.text.TextUtils.join("\n\n",

@@ -652,6 +652,7 @@ def create_stock_adjustment(
         )
         record(connection, "STOCK_ADJUST", "STOCK", adjustment_id, code=adjustment_code,
                item_id=payload.item_id, system=system_quantity, actual=actual_quantity, reason=reason)
+        enqueue_stock_adjustment(connection, adjustment_id)
         connection.commit()
 
         created = connection.execute(
@@ -663,7 +664,6 @@ def create_stock_adjustment(
             (adjustment_id,),
         ).fetchone()
 
-        enqueue_stock_adjustment(connection, adjustment_id)
         output = StockAdjustmentOutput(
             id=adjustment_id,
             adjustment_code=adjustment_code,

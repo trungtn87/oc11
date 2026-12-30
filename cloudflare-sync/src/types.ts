@@ -69,6 +69,16 @@ export interface StocktakeBatchInput {
   items: StocktakeLineInput[];
 }
 
+export interface MarketTransferInput {
+  client_sync_id: string;
+  from_fund_account_id: number;
+  to_fund_account_id: number;
+  amount: number;
+  transaction_time: string;
+  description?: string | null;
+  note?: string | null;
+}
+
 export interface PosPushOperation {
   client_sync_id: string;
   op_type: string;

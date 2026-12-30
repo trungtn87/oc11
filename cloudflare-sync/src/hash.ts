@@ -1,4 +1,4 @@
-import type { PurchaseReceiptInput, StocktakeBatchInput } from "./types";
+import type { MarketTransferInput, PurchaseReceiptInput, StocktakeBatchInput } from "./types";
 
 const encoder = new TextEncoder();
 
@@ -229,5 +229,26 @@ export async function stocktakeFingerprint(payload: StocktakeBatchInput): Promis
     ensureAscii: false,
     floatKeys: STOCKTAKE_FLOAT_KEYS,
   });
+  return sha256Hex(encoded);
+}
+
+/**
+ * Matches backend/app/sync_data.py:transfer_hash() byte-for-byte.
+ */
+export async function transferHash(payload: MarketTransferInput): Promise<string> {
+  const cleanText = (v: string | null | undefined): string | null => {
+    if (v === null || v === undefined) return null;
+    const t = v.trim();
+    return t.length > 0 ? t : null;
+  };
+  const normalized = {
+    amount: Math.trunc(payload.amount),
+    description: cleanText(payload.description) ?? "Chuyển tiền đi chợ từ Android",
+    from_fund_account_id: Math.trunc(payload.from_fund_account_id),
+    note: cleanText(payload.note),
+    to_fund_account_id: Math.trunc(payload.to_fund_account_id),
+    transaction_time: payload.transaction_time.trim(),
+  };
+  const encoded = canonicalJson(normalized, { ensureAscii: false });
   return sha256Hex(encoded);
 }
