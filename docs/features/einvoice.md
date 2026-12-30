@@ -1,6 +1,26 @@
 # Hóa đơn điện tử V2 và thử nghiệm Mắt Bão
 
-OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+OC11 lưu hồ sơ yêu cầu để quán xử lý thủ công. Trạng thái **Chờ phát hành** chỉ xác nhận đã lưu bản nháp. Sau khi xem trước và xác nhận, quản lý có thể gửi chi tiết hàng bán sang Mắt Bão DEMO (2D). Trước khi xuất bên ngoài, cần đối chiếu với hệ thống đang phát hành để tránh xuất trùng.
+
+## Giai đoạn 2D · Thử Mắt Bão từ đơn bán đã thu tiền
+
+Trên máy thu ngân, đăng nhập bằng tài khoản quản lý rồi vào **Bán hàng → Hóa đơn điện tử → Thử Mắt Bão từ đơn bán**. Nút ở Cài đặt vẫn chạy bài thử 2C bằng dữ liệu cố định. Luồng 2D không yêu cầu tạo hồ sơ HĐĐT hoặc bật nhận yêu cầu hóa đơn. Chỉ hỗ trợ Mắt Bão DEMO, hóa đơn bán hàng từ máy tính tiền mẫu 2, ký hiệu C26MTT.
+
+1. Dùng tài khoản API DEMO ở mục IV trong [tài liệu Mắt Bão](https://matbao.in/thong-tin-api). Ưu tiên dùng bản sao dữ liệu để thử. Không nhập tài khoản chính thức.
+2. Tìm mã trong 500 đơn gần nhất đã thu tiền mặt hoặc chuyển khoản. Đơn phải chốt, hết nợ và tổng dương. Bấm **Xem trước đơn bán**. OC11 đọc dữ liệu tại máy. Chưa gửi đơn sang Mắt Bão ở bước này.
+3. Kiểm tra số lượng, đơn giá, tên món và tùy chọn, từng dòng phụ thu và cách thanh toán. Dùng tổng món cộng phụ thu. Nếu thực thu khác tổng đơn, màn hình hiện cảnh báo. Chưa hỗ trợ dòng 0 đồng, lượng quá 6 chữ số thập phân hoặc chi tiết không khớp tổng.
+4. DEMO là môi trường dùng chung. Người mua luôn là khách mẫu. OC11 giữ mã đơn, hồ sơ khách, ghi chú và thông tin quỹ tại máy. Tên món, tùy chọn, tên phụ thu, đơn vị, số lượng, giá, tổng tiền, cách thanh toán và mã tham chiếu ngẫu nhiên sẽ gửi sang DEMO. Nếu có thông tin riêng trong tên các dòng, hãy dừng ở bước xem trước.
+5. Bấm **Phát hành thử 2C26MTT** và kiểm tra lại mã đơn, số tiền trước khi chọn **Xác nhận phát hành thử**. Thao tác này dùng một số DEMO. Ngày lập theo ngày thử tại Việt Nam. Sau năm 2026 chỉ tra cứu lượt cũ. Xem trước lại nếu đổi ngày hoặc đơn đã sửa.
+6. Bấm **Tra trạng thái**. Có số hóa đơn vẫn có thể đang ở trạng thái 3 (chưa gửi) hoặc 5 (chờ phản hồi). Trạng thái 4 là kết quả mô phỏng trên DEMO. Bấm **Tải XML** hoặc **Tải PDF**. OC11 đối chiếu mẫu, ký hiệu, số, ngày, cách thanh toán, tổng và các dòng trong XML trước khi cho tải.
+
+**Khôi phục sau mất kết nối.** Đăng nhập lại đúng tài khoản DEMO, chọn đơn → **Mở lượt đã gửi** hoặc chọn trong 30 lượt gần đây, sau đó tra trạng thái. Hệ thống chỉ gửi phát hành một lần cho mỗi đơn trong cùng cơ sở dữ liệu. Khi chưa rõ kết quả, đối chiếu mã tham chiếu tại [cổng DEMO](https://demo.matbao.in/). Không tạo đơn khác để gửi lại. Lượt đã gửi giữ nguyên nội dung lúc xác nhận dù sau đó có sửa đơn. Không cập nhật đơn, kho, quỹ, doanh thu hay trạng thái hồ sơ hóa đơn thật.
+
+### API nội bộ và kiểm thử 2D
+
+- Dùng tiền tố `/api/einvoice/matbao-test`, cùng xác thực quản lý cục bộ và khóa phiên như 2C. `POST /login?orders=true` tách lịch sử và quyền gọi API của hai chế độ. `GET /orders` tải lại danh sách đơn.
+- `POST /order-runs` chỉ nhận `order_id` và `order_version`. Máy chủ tự lập nội dung từ dữ liệu đã lưu khi bán. Xem trước mới thay mã của lượt chưa gửi. `POST /runs/{ref}/issue` cần `confirm` bằng `2C26MTT` và `confirm_order_id` đúng đơn. Máy chủ kiểm tra lại mẫu, số còn lại, phiên bản, dữ liệu đơn và nội dung đã duyệt trước khi ghi nhận lượt gửi. Các API đọc, tra trạng thái và tải tệp như 2C.
+- SQLite phiên bản 19 bổ sung dữ liệu liên kết đơn và nội dung xem trước vào `matbao_demo_runs`. Chỉ mục duy nhất theo đơn ngăn hai cửa sổ cùng phát hành. Lịch sử 2C cũ không gắn đơn.
+- Kiểm thử ngoại tuyến bằng `python -m pytest backend/tests/test_matbao.py`. Trong thư mục `manager-web`, chạy `npm run build` rồi `npx playwright test matbao-orders matbao-test`.
 
 ## Giai đoạn 2C · Thử trực tiếp Mắt Bão DEMO
 
