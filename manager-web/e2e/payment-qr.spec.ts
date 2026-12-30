@@ -227,8 +227,6 @@ for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
       }
       return b1.height > 0 && b2.height > 0 && b3.height > 0;
     }).toBe(true);
-    const [b1, b3] = await Promise.all([cashBtn.boundingBox(), debtBtn.boundingBox()]);
-    expect(b1 && b3).toBeTruthy();
 
     const checkbox = dialog.getByRole("checkbox", { name: "Xuất hóa đơn điện tử" });
     if (mode === "off" || mode === "unavailable") {
@@ -237,9 +235,12 @@ for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
       await expect(checkbox).toBeVisible();
       await expect(checkbox).not.toBeChecked();
       await expect.poll(async () => {
-        const cbBox = await checkbox.boundingBox();
-        const bottom = Math.max(b1!.y + b1!.height, b3!.y + b3!.height);
-        return Boolean(cbBox && cbBox.y > bottom - 4);
+        const [cbBox, cashBox, debtBox] = await Promise.all([
+          checkbox.boundingBox(), cashBtn.boundingBox(), debtBtn.boundingBox(),
+        ]);
+        if (!cbBox || !cashBox || !debtBox) return false;
+        const bottom = Math.max(cashBox.y + cashBox.height, debtBox.y + debtBox.height);
+        return cbBox.y > bottom - 4;
       }).toBe(true);
       await checkbox.check();
       if (mode === "unchecked") await checkbox.uncheck();
