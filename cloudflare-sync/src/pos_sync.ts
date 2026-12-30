@@ -366,24 +366,42 @@ async function applySaleOrderOp(
         const s = rawS as Record<string, unknown>;
         const lineIdx = Number(s.item_line_index ?? 0);
         const lineIdSubquery = `(SELECT id FROM sales_order_items WHERE sales_order_id = ${orderIdExpr} ORDER BY id LIMIT 1 OFFSET ?)`;
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO sales_order_item_surcharges (
-                sales_order_item_id, preset_id, label, unit_price, quantity, line_total
-              ) VALUES (${lineIdSubquery}, ?, ?, ?, ?, ?)`,
-            )
-            .bind(
-              orderCode,
-              Math.max(0, lineIdx),
-              s.preset_id ?? null,
-              String(s.label ?? ""),
-              Number(s.unit_price ?? 0),
-              Number(s.quantity ?? 1),
-              Number(s.line_total ?? 0),
-            ),
-        );
-        rowsWrittenEst += 2;
+        if (surCols.has("name") && surCols.has("amount")) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO sales_order_item_surcharges (
+                  sales_order_item_id, name, amount
+                ) VALUES (${lineIdSubquery}, ?, ?)`,
+              )
+              .bind(
+                orderCode,
+                Math.max(0, lineIdx),
+                String(s.name ?? s.label ?? ""),
+                Number(s.amount ?? s.line_total ?? 0),
+              ),
+          );
+          rowsWrittenEst += 2;
+        } else if (surCols.has("label") && surCols.has("line_total")) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO sales_order_item_surcharges (
+                  sales_order_item_id, preset_id, label, unit_price, quantity, line_total
+                ) VALUES (${lineIdSubquery}, ?, ?, ?, ?, ?)`,
+              )
+              .bind(
+                orderCode,
+                Math.max(0, lineIdx),
+                s.preset_id ?? null,
+                String(s.label ?? s.name ?? ""),
+                Number(s.unit_price ?? s.amount ?? 0),
+                Number(s.quantity ?? 1),
+                Number(s.line_total ?? s.amount ?? 0),
+              ),
+          );
+          rowsWrittenEst += 2;
+        }
       }
     }
   }

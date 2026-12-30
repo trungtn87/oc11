@@ -562,3 +562,57 @@ def test_pull_android_transfer_event_updates_balances_idempotently(tmp_path: Pat
         assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE transaction_type = 'TRANSFER'").fetchone()[0] == 2
         assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'VOUCHER_CREATE'").fetchone()[0] == 1
+
+
+def test_pay_order_with_item_surcharges_and_einvoice_enqueues_cloud_sync(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.main import app
+    from backend.tests.test_einvoice import enable
+    from backend.tests.test_sales import seed_sale_data
+
+    db_path = tmp_path / "test_surcharge_sync.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        ids = seed_sale_data(db_path)
+        enable(client)
+        with connect() as db, db:
+            db.execute(
+                "INSERT INTO app_meta(key, value) VALUES "
+                "('cloud_sync_enabled', '1'), "
+                "('cloud_sync_url', 'https://oc11-sync-api.test.workers.dev'), "
+                "('cloud_sync_token', '" + ("a" * 64) + "')"
+            )
+        created = client.post("/api/sales/orders", json={
+            "items": [{
+                "menu_item_id": ids["menu_item_id"],
+                "quantity": 1,
+                "surcharges": [{"name": "Thêm sốt", "amount": 60000}],
+            }],
+        })
+        assert created.status_code == 201, created.text
+        order_id = created.json()["id"]
+
+        paid = client.post(f"/api/sales/orders/{order_id}/pay", json={
+            "payment_method": "CASH",
+            "fund_account_id": ids["fund_account_id"],
+            "actual_received_amount": created.json()["total_amount"],
+            "request_einvoice": True,
+        })
+        assert paid.status_code == 200, paid.text
+        assert paid.json()["einvoice_requested"] is True
+
+        preview = client.get(f"/api/einvoice/orders/{order_id}/preview").json()
+        assert preview["invoice"]["status"] == "DRAFT"
+        assert preview["customer"]["name"] == "Khách lẻ"
+
+    with connect() as db:
+        outbox_rows = db.execute(
+            "SELECT op_type, payload_json FROM sync_outbox WHERE op_type = 'SALE_ORDER_SYNC' ORDER BY id DESC"
+        ).fetchall()
+        assert outbox_rows
+        payload = json.loads(outbox_rows[0]["payload_json"])
+        assert payload["surcharges"] == [
+            {"item_line_index": 0, "name": "Thêm sốt", "amount": 60000}
+        ]
