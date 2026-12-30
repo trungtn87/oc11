@@ -226,14 +226,14 @@ def enqueue_sale_order(db: sqlite3.Connection, order_id: int) -> str | None:
                 f"SELECT * FROM sales_order_item_surcharges WHERE sales_order_item_id IN ({placeholders}) ORDER BY id",
                 tuple(item_index_by_id.keys()),
             ):
+                keys = set(s.keys())
+                name = s["name"] if "name" in keys else (s["label"] if "label" in keys else "")
+                amount = int(s["amount"]) if "amount" in keys else (int(s["line_total"]) if "line_total" in keys else 0)
                 surcharges.append(
                     {
                         "item_line_index": item_index_by_id[int(s["sales_order_item_id"])],
-                        "preset_id": s["preset_id"],
-                        "label": s["label"],
-                        "unit_price": int(s["unit_price"]),
-                        "quantity": float(s["quantity"]),
-                        "line_total": int(s["line_total"]),
+                        "name": str(name or ""),
+                        "amount": amount,
                     }
                 )
         except sqlite3.OperationalError:
