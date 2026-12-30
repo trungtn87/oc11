@@ -12,7 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictInt
 
 from . import matbao_client as mb
+from .audit import record as audit_record
+from .backup import request_backup
+from .business_time import vietnam_now
 from .database import connect
+from .einvoice_policy import log_event
 from .sandbox_orders import OrderSelection, paid_sale
 
 router = APIRouter(prefix="/matbao-test")
@@ -175,6 +179,43 @@ def read(ref: str, session=Depends(current)):
         return view(load(db, session, ref))
 
 
+def sync_issued_invoice(db, row, number, invoice_id, tax_status, tax_code) -> bool:
+    if row["sales_order_id"] is None or not number or tax_status != 4:
+        return False
+    draft = db.execute(
+        """SELECT id FROM electronic_invoices
+            WHERE sales_order_id=? AND status='DRAFT' AND issued_at IS NULL
+            ORDER BY id DESC LIMIT 1""",
+        (row["sales_order_id"],),
+    ).fetchone()
+    if not draft:
+        return False
+    updated = db.execute(
+        """UPDATE electronic_invoices
+              SET status='ISSUED', provider='MATBAO', environment='DEMO',
+                  template_code='2', invoice_series=?, invoice_number=?,
+                  external_id=?, lookup_code=?, tax_authority_code=?,
+                  tax_status=4, issued_at=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status='DRAFT' AND issued_at IS NULL""",
+        (
+            mb.SERIES, str(number), invoice_id, row["ref"], tax_code,
+            vietnam_now(), draft["id"],
+        ),
+    )
+    if updated.rowcount != 1:
+        return False
+    log_event(db, "ISSUED", draft["id"], {
+        "order_id": row["sales_order_id"], "environment": "DEMO",
+        "invoice_series": mb.SERIES, "invoice_number": str(number),
+        "tax_authority_code": tax_code, "lookup_code": row["ref"],
+    })
+    audit_record(
+        db, "EINVOICE_ISSUED", "EINVOICE", draft["id"],
+        code=f"{mb.SERIES}-{number}", environment="DEMO",
+    )
+    return True
+
+
 def record(session, ref, result):
     status, code = result.get("maTThaiHDon"), result.get("mccqt") or None
     if status is not None and (type(status) is not int or status not in range(1, 10)):
@@ -191,7 +232,15 @@ def record(session, ref, result):
         db.execute("""UPDATE matbao_demo_runs SET phase=?, invoice_id=?, number=?,
                       tax_status=coalesce(?,tax_status), tax_code=coalesce(?,tax_code) WHERE id=?""",
                    ("NUMBERED" if number else "DRAFT", result["maSoHDon"], number, status, code, row["id"]))
-        return view(load(db, session, ref))
+        updated_row = load(db, session, ref)
+        synced = sync_issued_invoice(
+            db, updated_row, number, result["maSoHDon"],
+            updated_row["tax_status"], updated_row["tax_code"],
+        )
+        output = view(updated_row)
+    if synced:
+        request_backup(reason="einvoice-issued")
+    return output
 
 
 class Confirmation(BaseModel):

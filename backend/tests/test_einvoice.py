@@ -227,16 +227,19 @@ def test_einvoice_draft_created_once_after_paid_sale_and_preview(tmp_path, monke
         assert rows == [("DRAFT", None)]
 
 
-def test_order_without_customer_cannot_be_requested(tmp_path, monkeypatch):
+def test_order_without_customer_defaults_to_walk_in_buyer(tmp_path, monkeypatch):
     db_path = tmp_path / "oc11.db"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))
     with local_client() as client:
         enable(client)
         ids = seed_sale_data(db_path)
         order = _create_paid_order(client, ids)
-        assert client.post(f"/api/einvoice/orders/{order['id']}/request").status_code == 422
+        created = client.post(f"/api/einvoice/orders/{order['id']}/request")
+        assert created.status_code == 201, created.text
         preview = client.get(f"/api/einvoice/orders/{order['id']}/preview").json()
         assert preview["customer"]["id"] is None
+        assert preview["customer"]["name"] == "Khách lẻ"
+        assert preview["customer"]["type"] == "PERSON"
         assert preview["can_publish"] is False
 
 
@@ -454,3 +457,73 @@ def test_disabled_between_checkout_and_confirmation(shop):
     assert _database_snapshot(path) == before
     assert client.post(url, json={"fund_account_id": ids["fund_account_id"]}).status_code == 200
     assert client.get("/api/einvoice/records").json()["total"] == 0
+
+
+def test_quick_pos_tick_and_web_buyer_update_for_cash_bank_and_debt(shop):
+    client, path, ids = shop
+    bank = client.post("/api/fund-accounts", json={"name": "Vietcombank", "type": "BANK"}).json()["id"]
+    customer = client.post("/api/pos/customers", json={"name": "Khách nợ A"}).json()
+
+    created = {}
+    for method in ("CASH", "BANK", "DEBT"):
+        oid = new_order(client, ids)
+        body = {"payment_method": method, "request_einvoice": True}
+        if method == "DEBT":
+            body["customer_id"] = customer["id"]
+        else:
+            body["fund_account_id"] = bank if method == "BANK" else ids["fund_account_id"]
+        res = client.post(f"/api/sales/orders/{oid}/pay", json=body)
+        assert res.status_code == 200, res.text
+        created[method] = oid
+
+    rows = {r["sales_order_id"]: r for r in client.get("/api/einvoice/records").json()["rows"]}
+    assert rows[created["CASH"]]["buyer"] == "Khách lẻ"
+    assert rows[created["CASH"]]["settlement_status"] == "PAID"
+    assert rows[created["BANK"]]["buyer"] == "Khách lẻ"
+    assert rows[created["BANK"]]["settlement_status"] == "PAID"
+    assert rows[created["DEBT"]]["buyer"] == "Khách nợ A"
+    assert rows[created["DEBT"]]["settlement_status"] == "DEBT"
+
+    debt_preview = client.get(f"/api/einvoice/orders/{created['DEBT']}/preview").json()
+    assert debt_preview["current_settlement_status"] == "DEBT"
+    assert any("ghi nợ" in w.lower() for w in debt_preview["warnings"])
+
+    cash_invoice_id = rows[created["CASH"]]["id"]
+    bad = client.put(f"/api/einvoice/records/{cash_invoice_id}/buyer", json={
+        "customer_type": "ORGANIZATION", "name": "Công ty Thiếu MST"
+    })
+    assert bad.status_code == 422
+
+    updated = client.put(f"/api/einvoice/records/{cash_invoice_id}/buyer", json={
+        "customer_type": "ORGANIZATION", "name": "Công ty TNHH Ốc 11",
+        "tax_code": "0101234567", "address": "Cao Bằng", "email": "kt@oc11.vn",
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["customer"]["tax_code"] == "0101234567"
+
+    preview_after = client.get(f"/api/einvoice/orders/{created['CASH']}/preview").json()
+    assert preview_after["customer"]["name"] == "Công ty TNHH Ốc 11"
+    assert preview_after["customer"]["type"] == "ORGANIZATION"
+    assert preview_after["customer"]["tax_code"] == "0101234567"
+
+    # Collect the debt and confirm the records queue unlocks it.
+    paid_debt = client.post(f"/api/sales/orders/{created['DEBT']}/pay", json={
+        "fund_account_id": ids["fund_account_id"]
+    })
+    assert paid_debt.status_code == 200, paid_debt.text
+    rows_after = {r["sales_order_id"]: r for r in client.get("/api/einvoice/records").json()["rows"]}
+    assert rows_after[created["DEBT"]]["settlement_status"] == "PAID"
+
+    # Cancelled/issued drafts reject buyer edits with 409.
+    assert client.post(f"/api/sales/orders/{created['CASH']}/void").status_code == 200
+    assert client.put(f"/api/einvoice/records/{cash_invoice_id}/buyer", json={
+        "customer_type": "PERSON", "name": "Không sửa được"
+    }).status_code == 409
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE electronic_invoices SET status='ISSUED', issued_at='2026-12-30T10:00:00' WHERE id=?",
+            (rows[created["BANK"]]["id"],),
+        )
+    assert client.put(f"/api/einvoice/records/{rows[created['BANK']]['id']}/buyer", json={
+        "customer_type": "PERSON", "name": "Không sửa được"
+    }).status_code == 409

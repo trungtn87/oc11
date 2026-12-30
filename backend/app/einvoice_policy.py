@@ -85,6 +85,13 @@ def order_snapshot(db, order_id):
     }
 
 
+DEFAULT_WALKIN_BUYER = {
+    "id": None, "type": "PERSON", "name": "Khách lẻ",
+    "phone": None, "tax_code": None, "address": None,
+    "email": None, "contact_name": None,
+}
+
+
 def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None):
     settings = ensure_einvoice_enabled(db)
     data = order_snapshot(db, order_id)
@@ -96,7 +103,7 @@ def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=Non
         fields = buyer.model_dump()
         data["customer"] = {"id": None, "type": fields.pop("customer_type"), **fields}
     elif not data["customer"]["id"]:
-        raise HTTPException(422, "Cần nhập thông tin người nhận hóa đơn.")
+        data["customer"] = dict(DEFAULT_WALKIN_BUYER)
     profile = db.execute(
         "SELECT * FROM einvoice_connections WHERE id=?", (settings["connection_id"],),
     ).fetchone()

@@ -48,19 +48,22 @@ Trên máy thu ngân, đăng nhập **Quản lý → Cài đặt → Kết nối
 
 ## Thu ngân
 
-1. Chọn tiền mặt, chuyển khoản hoặc ghi nợ như trước. Khi ghi nợ, chọn khách chịu nợ trước khi xác nhận.
-2. Nếu công tắc tắt hoặc không lấy được cấu hình, ô **Xuất HĐĐT** ẩn. Khi bật, ô này mặc định bỏ chọn. Thanh toán thường không cần chờ cấu hình, xác thực người mua hay tạo hồ sơ.
-3. Nếu khách yêu cầu, tích **Xuất HĐĐT**. Tìm khách để điền sẵn hoặc nhập riêng. Đối với doanh nghiệp, nhập tên, MST và địa chỉ. Thông tin này không thay đổi khách chịu nợ.
-4. Chọn **Kiểm tra thông tin**. Xem lại món, phụ thu, số tiền và người nhận trước khi xác nhận. Nếu quản lý vừa tắt chức năng, máy chủ trả 409 và giữ nguyên đơn. Quay lại và bỏ tích nếu muốn thanh toán thường.
-5. Nếu cần lập nháp sau khi chốt, vào **Bán hàng → Hóa đơn điện tử → Tạo yêu cầu từ đơn đã chốt**. Danh sách chọn lấy tối đa 500 đơn gần nhất và loại các đơn đã có hồ sơ.
+1. Trên màn hình chọn phương thức thanh toán, 3 nút **Tiền mặt · Chuyển khoản · Ghi nợ** nằm cùng 1 dòng ngang.
+2. Nếu công tắc HĐĐT tắt hoặc không lấy được cấu hình, ô **Xuất hóa đơn điện tử** ẩn. Khi bật, ô này nằm ngay bên dưới 3 nút và mặc định bỏ chọn. Thanh toán thường không cần chờ cấu hình hay tạo hồ sơ.
+3. Nếu khách yêu cầu xuất hóa đơn, tích **Xuất hóa đơn điện tử** ngay trên màn hình chọn phương thức (hỗ trợ cả **Tiền mặt**, **Chuyển khoản** và **Ghi nợ**), sau đó bấm phương thức và xác nhận như bình thường. Không cần nhập tên/MST khách hàng trên POS.
+4. Với đơn **Tiền mặt** / **Chuyển khoản** không chọn khách, hồ sơ chờ mặc định là **Khách lẻ**. Với đơn **Ghi nợ**, hồ sơ chờ lưu tên khách nợ và gắn cảnh báo **Chưa thu nợ** cho tới khi thu đủ tiền. Nếu quản lý vừa tắt chức năng, máy chủ trả 409 và giữ nguyên đơn.
+5. Nếu cần lập nháp sau khi chốt, vào **Bán hàng → Hóa đơn điện tử → Tạo yêu cầu từ đơn đã chốt** (có thể để trống người mua để mặc định **Khách lẻ**).
 
 ## Tra cứu và dữ liệu
 
-- Vào **Bán hàng → Hóa đơn điện tử** để tìm theo đơn bán, tên khách, MST, số hóa đơn, ngày tạo theo giờ Việt Nam, trạng thái hoặc nhà cung cấp. Mở **Chi tiết** để xem bản chụp hoặc mở đơn bán gốc. Khi tắt vẫn tra cứu được.
+- Vào **Bán hàng → Hóa đơn điện tử** để tìm theo đơn bán, tên khách, MST, số hóa đơn, ngày tạo theo giờ Việt Nam, trạng thái hoặc nhà cung cấp. Mở **Xử lý** để xem bản chụp, bấm **Sửa người mua** (bổ sung tên công ty, MST, địa chỉ, email cho hồ sơ `DRAFT` qua `PUT /api/einvoice/records/{id}/buyer`) hoặc **Mở đơn bán gốc**. Khi tắt vẫn tra cứu được.
+- Với đơn đã thu đủ tiền mặt hoặc chuyển khoản, bấm **Phát hành DEMO** ngay tại dòng hồ sơ (hoặc **Phát hành Mắt Bão DEMO** trong modal chi tiết) để mở cửa sổ Mắt Bão DEMO với đúng đơn đã chọn sẵn. Đơn đang ghi nợ bị khóa phát hành cho tới khi thu đủ.
+- Khi Mắt Bão DEMO xác nhận đã cấp số và cơ quan thuế tiếp nhận (`tax_status = 4`), OC11 tự động cập nhật hồ sơ `DRAFT` tương ứng trong `electronic_invoices` sang `ISSUED` kèm `provider='MATBAO'`, `environment='DEMO'`, `template_code='2'`, `invoice_series`, `invoice_number`, `external_id`, `lookup_code`, `tax_authority_code`, `tax_status=4`, `issued_at`. Thao tác đồng bộ đảm bảo không ghi trùng khi tra trạng thái nhiều lần. Đơn không có hồ sơ `DRAFT` sẽ không tự tạo bản ghi mới.
+- **SQLite phiên bản 20** bổ sung 5 cột trên `electronic_invoices` (`environment`, `tax_authority_code`, `tax_status`, `lookup_code`, `template_code`). Hóa đơn có `environment = 'DEMO'` **không khóa** sửa/xóa đơn bán thật; hóa đơn chính thức (`PRODUCTION` hoặc hồ sơ cũ chưa gắn `environment`) vẫn khóa như trước.
 - Bán hàng, kho, quỹ và công nợ vẫn dùng nghiệp vụ hiện có. Nếu có yêu cầu, OC11 lưu bản chụp trong cùng giao dịch SQLite với chốt đơn. Lỗi lưu nháp làm cả giao dịch quay lại trạng thái trước khi chốt. Mã yêu cầu giúp xử lý lần gửi lại cùng nội dung. Không ghi thêm doanh thu từ bản nháp.
-- Mỗi bản nháp mới trong `electronic_invoices` lưu người bán, người mua, món, phụ thu, tổng tiền, phương thức thanh toán và cấu hình tại thời điểm lập. Đổi nhà cung cấp không chuyển hồ sơ cũ. Sửa đơn gắn cờ cần kiểm tra, hủy đơn hủy nháp. Thu nợ không tạo thêm yêu cầu. Vẫn khóa sửa và xóa đơn đã có ngày phát hành trong OC11.
+- Mỗi bản nháp mới trong `electronic_invoices` lưu người bán, người mua, món, phụ thu, tổng tiền, phương thức thanh toán và cấu hình tại thời điểm lập. Đổi nhà cung cấp không chuyển hồ sơ cũ. Sửa đơn gắn cờ cần kiểm tra, hủy đơn hủy nháp. Thu nợ không tạo thêm yêu cầu.
 - `einvoice_integration_settings` lưu lựa chọn chung, `einvoice_connections` lưu cấu hình và `einvoice_logs` lưu sự kiện cục bộ. Sao lưu thư mục dữ liệu trước khi nâng cấp. Database cũ được bổ sung cột mà không xóa dữ liệu. Hồ sơ cũ thiếu bản chụp hiển thị cảnh báo và dùng dữ liệu đơn hiện tại để tham khảo. Không tự chọn kết nối từ tên nhà cung cấp mặc định của phiên bản cũ.
-- Với đơn bán thật, giai đoạn sau mới xử lý thuế từng dòng, xác thực nhà cung cấp, đối chiếu kết quả, phát hành và tải hóa đơn. Cần kiểm thử riêng trên môi trường thử nghiệm trước khi chuyển nguồn phát hành.
+- Với đơn bán thật, giai đoạn sau mới kết nối tài khoản chính thức Mắt Bão, xử lý thuế từng dòng (nếu cần), phát hành và tải hóa đơn. Cần kiểm thử riêng trên môi trường thử nghiệm trước khi chuyển nguồn phát hành.
 
 ## Kiểm thử
 

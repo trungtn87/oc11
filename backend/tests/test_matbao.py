@@ -88,8 +88,16 @@ def preview(c):
 
 
 def snapshot():
+    excluded = (
+        'INSERT INTO "matbao_demo_runs"',
+        'INSERT INTO "electronic_invoices"',
+        'INSERT INTO "einvoice_logs"',
+        'INSERT INTO "audit_log"',
+        "INSERT INTO \"sqlite_sequence\" VALUES('einvoice_logs',",
+        "INSERT INTO \"sqlite_sequence\" VALUES('audit_log',",
+    )
     with database.connect() as db:
-        return [s for s in db.iterdump() if not s.startswith('INSERT INTO "matbao_demo_runs"')]
+        return [s for s in db.iterdump() if not s.startswith(excluded)]
 
 
 def test_demo_only_once_and_no_business_changes(shop):
@@ -165,7 +173,7 @@ def test_auth_and_origin(shop):
     assert c.post(ROOT + "/login", json=LOGIN).status_code == 502
 
 
-def make_order(c, bank=True):
+def make_order(c, bank=True, request_einvoice=True):
     from backend.tests.test_einvoice import enable, seed_sale_data
 
     ids = seed_sale_data(database.get_db_path())
@@ -180,10 +188,13 @@ def make_order(c, bank=True):
     })
     assert response.status_code == 201
     oid = response.json()["id"]
-    paid = c.post(f"/api/sales/orders/{oid}/pay", json={
-        "fund_account_id": ids["fund_account_id"], "actual_received_amount": 234000,
-        "request_einvoice": True, "invoice_buyer": {"name": "PRIVATE-NAME", "phone": "PRIVATE-PHONE"},
-    })
+    payload = {"fund_account_id": ids["fund_account_id"], "actual_received_amount": 234000}
+    if request_einvoice:
+        payload.update({
+            "request_einvoice": True,
+            "invoice_buyer": {"name": "PRIVATE-NAME", "phone": "PRIVATE-PHONE"},
+        })
+    paid = c.post(f"/api/sales/orders/{oid}/pay", json=payload)
     assert paid.status_code == 200
     return {"order_id": oid, "order_version": paid.json()["version"]}
 
@@ -236,6 +247,37 @@ def test_sale_snapshot_is_local_until_explicit_confirmation(shop):
     assert c.post(path + "/refresh").status_code == 502
     p.row["tgTTTBSo"] = 235000
     assert c.post(path + "/refresh").json()["tax_status"] == 4
+    with database.connect() as db:
+        inv = db.execute(
+            """SELECT status, provider, environment, template_code, invoice_series,
+                      invoice_number, external_id, lookup_code, tax_authority_code,
+                      tax_status, issued_at
+                 FROM electronic_invoices WHERE sales_order_id=?""",
+            (choice["order_id"],),
+        ).fetchone()
+        assert inv["status"] == "ISSUED"
+        assert inv["provider"] == "MATBAO"
+        assert inv["environment"] == "DEMO"
+        assert inv["template_code"] == "2"
+        assert inv["invoice_series"] == "C26MTT"
+        assert inv["invoice_number"] == "88"
+        assert inv["external_id"] == "private-id"
+        assert inv["lookup_code"] == run["ref"]
+        assert inv["tax_authority_code"] == "M2-26-TEST"
+        assert inv["tax_status"] == 4
+        assert inv["issued_at"] is not None
+        log_count = db.execute(
+            "SELECT COUNT(*) FROM einvoice_logs WHERE action='ISSUED'"
+        ).fetchone()[0]
+        assert log_count == 1
+    # Refreshing again must be idempotent and never duplicate ISSUED logs.
+    assert c.post(path + "/refresh").json()["tax_status"] == 4
+    with database.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM einvoice_logs WHERE action='ISSUED'").fetchone()[0] == 1
+    # DEMO invoices must never lock edits/deletes on real sales orders.
+    sale_order = c.get(f"/api/sales/orders/{choice['order_id']}").json()
+    assert sale_order["has_einvoice"] is False
+    assert sale_order["can_edit"] is True
     assert c.get(path + "/files/xml").status_code == 502
     lines = "".join("<HHDVu>" + "".join(f"<{key}>{item[key]}</{key}>"
                     for key in ("THHDVu", "DVTinh", "SLuong", "DGia", "ThTien")) + "</HHDVu>"
@@ -306,3 +348,18 @@ def test_order_timeout_recovery_never_sends_again(shop):
 ])
 def test_vnd_words(amount, words):
     assert mb.vnd_words(amount) == words
+
+
+def test_demo_without_draft_does_not_create_electronic_invoice(shop):
+    c, p = shop
+    choice = make_order(c, request_einvoice=False)
+    login(c, orders=True)
+    run = order_run(c, choice)
+    path = ROOT + "/runs/" + run["ref"]
+    assert c.post(path + "/issue", json={**CONFIRM, "confirm_order_id": choice["order_id"]}).status_code == 200
+    assert c.post(path + "/refresh").json()["tax_status"] == 4
+    with database.connect() as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM electronic_invoices WHERE sales_order_id=?",
+            (choice["order_id"],),
+        ).fetchone()[0] == 0

@@ -174,6 +174,12 @@ def records(q: str = Query("", max_length=120), status: str = "", provider: str 
     sql = """
         WITH records AS (
           SELECT i.id, i.sales_order_id, s.order_code, i.created_at, i.status,
+                 i.environment, i.template_code, i.invoice_series,
+                 i.tax_authority_code, i.tax_status, i.lookup_code, i.issued_at,
+                 s.status AS sale_status, s.settlement_status, s.version AS order_version,
+                 s.total_amount AS current_total_amount,
+                 m.ref AS demo_ref, m.phase AS demo_phase, m.number AS demo_number,
+                 m.tax_status AS demo_tax_status, m.tax_code AS demo_tax_code,
                  CASE WHEN i.snapshot IS NULL AND i.issued_at IS NULL THEN '' ELSE i.provider END provider,
                  i.invoice_number, i.needs_review OR i.snapshot IS NULL AS needs_review,
                  COALESCE(json_extract(i.snapshot,'$.total_amount'),s.total_amount) total_amount,
@@ -181,6 +187,7 @@ def records(q: str = Query("", max_length=120), status: str = "", provider: str 
                  COALESCE(json_extract(i.snapshot,'$.customer.tax_code'),'') tax_code
           FROM electronic_invoices i JOIN sales_orders s ON s.id=i.sales_order_id
           LEFT JOIN customers c ON c.id=s.customer_id
+          LEFT JOIN matbao_demo_runs m ON m.sales_order_id=i.sales_order_id
         ) SELECT * FROM records
           WHERE (:status='' OR status=:status) AND (:provider='' OR provider=:provider)
           AND (:day='' OR date(created_at,'+7 hours')=:day)
@@ -230,6 +237,18 @@ def preview_invoice(order_id: int, invoice_id: int | None = None):
         invoice.pop("request_id", None)
         invoice.pop("request_hash", None)
         data = json.loads(snapshot) if snapshot else order_snapshot(db, order_id)
+        sale = db.execute(
+            """SELECT so.status, so.settlement_status, so.version,
+                      COALESCE(f.type, so.settlement_status) AS payment_method
+               FROM sales_orders so LEFT JOIN fund_accounts f ON f.id = so.fund_account_id
+               WHERE so.id=?""",
+            (order_id,),
+        ).fetchone()
+        demo = db.execute(
+            """SELECT ref, day, phase, number, tax_status, tax_code
+               FROM matbao_demo_runs WHERE sales_order_id=?""",
+            (order_id,),
+        ).fetchone()
         warnings = []
         if not _settings(db)["enabled"]:
             warnings.append("HĐĐT đang tạm dừng.")
@@ -237,7 +256,44 @@ def preview_invoice(order_id: int, invoice_id: int | None = None):
             warnings.append("Hồ sơ cũ chưa có bản chụp. Dữ liệu hiển thị từ đơn hiện tại, cần kiểm tra.")
         if invoice.get("needs_review"):
             warnings.append("Đơn đã sửa sau khi lập nháp. Cần đối chiếu với đơn gốc.")
-        return {**data, "invoice": invoice or None, "can_publish": False, "warnings": warnings}
+        if sale and sale["settlement_status"] == "DEBT":
+            warnings.append("Đơn đang ghi nợ. Cần thu đủ tiền mặt hoặc chuyển khoản trước khi phát hành hóa đơn.")
+        return {
+            **data,
+            "current_sale_status": sale["status"] if sale else None,
+            "current_settlement_status": sale["settlement_status"] if sale else None,
+            "current_order_version": sale["version"] if sale else None,
+            "current_payment_method": sale["payment_method"] if sale else None,
+            "demo_run": dict(demo) if demo else None,
+            "invoice": invoice or None,
+            "can_publish": False,
+            "warnings": warnings,
+        }
+
+
+@admin.put("/records/{invoice_id}/buyer")
+def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+        if row["status"] != "DRAFT" or row["issued_at"] is not None:
+            raise HTTPException(409, "Chỉ sửa thông tin người mua cho hồ sơ chờ phát hành.")
+        data = json.loads(row["snapshot"]) if row["snapshot"] else order_snapshot(db, row["sales_order_id"])
+        fields = buyer.model_dump()
+        data["customer"] = {"id": None, "type": fields.pop("customer_type"), **fields}
+        db.execute(
+            """UPDATE electronic_invoices SET snapshot=?, updated_at=CURRENT_TIMESTAMP WHERE id=?""",
+            (json.dumps(data, ensure_ascii=False), invoice_id),
+        )
+        log_event(db, "BUYER_UPDATED", invoice_id, {
+            "order_id": row["sales_order_id"],
+            "customer_type": data["customer"]["type"],
+        })
+        record(db, "EINVOICE_BUYER_UPDATE", "EINVOICE", invoice_id, code=str(row["sales_order_id"]))
+    request_backup(reason="einvoice-buyer-updated")
+    return {"id": invoice_id, "sales_order_id": row["sales_order_id"], "customer": data["customer"]}
 
 
 @admin.post("/orders/{order_id}/request", status_code=201)

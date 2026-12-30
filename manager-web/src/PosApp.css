@@ -1067,14 +1067,17 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
   .pos-table-actions .ant-btn { font-size: 16px; padding: 0 6px; }
 }
 .pos-checkout-payment { display: flex; flex-direction: column; gap: 20px; }
-.pos-payment-method-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.pos-payment-method-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .pos-payment-method-grid button {
   display: flex; align-items: center; justify-content: center; flex-direction: column;
-  gap: 10px; min-height: 104px; border: 1px solid var(--line); border-radius: 8px;
+  gap: 10px; min-height: 104px; padding: 12px 8px; border: 1px solid var(--line); border-radius: 8px;
   color: var(--ink); background: var(--subtle); font-size: 23px; cursor: pointer;
 }
-.pos-payment-method-grid button b { font-size: 18px; }
+.pos-payment-method-grid button b { font-size: 16px; white-space: nowrap; }
 .pos-payment-method-grid button:hover { border-color: var(--accent); background: var(--hover); }
+@media (max-width: 520px) {
+  .pos-payment-method-grid { grid-template-columns: 1fr; }
+}
 .pos-customer-form, .pos-customer-fields, .pos-payment-fields {
   display: flex; flex-direction: column; gap: 10px;
 }
@@ -1235,12 +1238,16 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
 }
 
 .pos-checkout-payment .invoice-choice {
+  display: flex;
+  align-items: center;
   padding: 12px 14px;
+  border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--selected);
   color: var(--accent);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
+  margin-inline-start: 0;
 }
 .pos-checkout-payment.invoice-expanded {
   display: grid;
