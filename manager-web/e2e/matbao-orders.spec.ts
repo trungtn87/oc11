@@ -300,5 +300,5 @@ test("Web queue issues directly in PRODUCTION mode when einvoice.env is ready", 
   await page.getByRole("button", { name: "Xác nhận phát hành", exact: true }).click();
   await expect(page.getByRole("button", { name: "Tra trạng thái", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Tra trạng thái", exact: true }).click();
-  await expect(page.getByText("C26MHS-1142")).toBeVisible();
+  await expect(page.getByText("C26MHS-1142", { exact: true })).toBeVisible();
 });
