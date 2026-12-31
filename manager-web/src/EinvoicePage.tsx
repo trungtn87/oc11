@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Card, Descriptions, Input, Modal, Select, Space, Table, Tag, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, message } from "antd";
+import { CheckCircleOutlined, EditOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import { MatBaoTest } from "./MatBaoTest";
 import { request } from "./api";
 import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
 import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
+import "./EinvoicePage.css";
 
 type DemoRun = {
   ref: string; day: string; phase: "READY" | "UNKNOWN" | "DRAFT" | "NUMBERED";
@@ -24,6 +26,7 @@ type Result = { rows: RecordRow[]; total: number; providers: string[] };
 type CustomerSnapshot = Partial<PosCustomerInput> & { type?: "PERSON" | "ORGANIZATION" };
 type Preview = {
   sales_order_id: number; order_code: string; total_amount: number; warnings: string[];
+  discount_amount?: number; discount_reason?: string | null;
   customer: CustomerSnapshot; seller?: { name: string; address: string; tax_code: string };
   payment_method: string; actual_received_amount: number | null;
   current_sale_status?: string | null; current_settlement_status?: "PAID" | "DEBT" | null;
@@ -39,18 +42,69 @@ type Preview = {
     tax_authority_code?: string | null; tax_status?: number | null; lookup_code?: string | null;
   };
 };
-type Paid = { sales_order_id: number; order_code: string; total_amount: number;
-  invoice_status: string; customer_name: string | null };
+type Paid = {
+  sales_order_id: number; order_code: string; total_amount: number;
+  invoice_status: string; customer_name: string | null;
+};
 
 const labels: Record<string, string> = {
   DRAFT: "Chờ phát hành", CANCELLED: "Đã hủy", ISSUED: "Đã phát hành",
   ADJUSTED: "Đã điều chỉnh", REPLACED: "Đã thay thế"
+};
+const paymentLabels: Record<string, string> = {
+  CASH: "Tiền mặt", BANK: "Chuyển khoản", DEBT: "Ghi nợ"
 };
 const demoPhases: Record<DemoRun["phase"], string> = {
   READY: "Chưa gửi", UNKNOWN: "Chưa rõ kết quả", DRAFT: "Nháp", NUMBERED: "Đã có số"
 };
 const money = (n: number) => n.toLocaleString("vi-VN") + " đ";
 const errorText = (err: unknown) => err instanceof Error ? err.message : "Không tải được dữ liệu.";
+const formatCreatedParts = (raw: string) => {
+  const dt = new Date(raw.replace(" ", "T") + "Z");
+  return {
+    date: dt.toLocaleDateString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      day: "2-digit", month: "2-digit", year: "numeric",
+    }),
+    time: dt.toLocaleTimeString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "2-digit", minute: "2-digit",
+    }),
+  };
+};
+
+const vnDate = (offsetDays = 0) => {
+  const shifted = new Date(Date.now() + 7 * 3600 * 1000 + offsetDays * 86400 * 1000);
+  return shifted.toISOString().slice(0, 10);
+};
+const vnMonthStart = () => vnDate(0).slice(0, 8) + "01";
+const vnPrevMonthRange = () => {
+  const todayIso = vnDate(0);
+  const year = Number(todayIso.slice(0, 4));
+  const month = Number(todayIso.slice(5, 7)); // 1..12
+  const firstPrev = new Date(Date.UTC(year, month - 2, 1));
+  const lastPrev = new Date(Date.UTC(year, month - 1, 0));
+  return {
+    from: firstPrev.toISOString().slice(0, 10),
+    to: lastPrev.toISOString().slice(0, 10),
+  };
+};
+const shortDate = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+};
+
+type DatePreset = "all" | "today" | "yesterday" | "last7" | "last30" | "this_month" | "last_month" | "custom";
+const datePresetOptions: { value: DatePreset; label: string }[] = [
+  { value: "all", label: "Tất cả thời gian" },
+  { value: "today", label: "Hôm nay" },
+  { value: "yesterday", label: "Hôm qua" },
+  { value: "last7", label: "7 ngày qua" },
+  { value: "last30", label: "30 ngày qua" },
+  { value: "this_month", label: "Tháng này" },
+  { value: "last_month", label: "Tháng trước" },
+  { value: "custom", label: "Tùy chọn khoảng ngày" },
+];
 
 function buyerFromSnapshot(customer: CustomerSnapshot): PosCustomerInput {
   return {
@@ -72,9 +126,12 @@ function hasBuyerFields(value: PosCustomerInput) {
 }
 
 export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
-  const [filters, setFilters] = useState({ page: 1, q: "", status: "", provider: "", day: "" });
+  const [filters, setFilters] = useState({ page: 1, q: "", status: "", day_from: "", day_to: "" });
+  const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [result, setResult] = useState<Result>({ rows: [], providers: [], total: 0 });
   const [matBaoOrderId, setMatBaoOrderId] = useState<number | "open">();
+  const [matBaoBatchIds, setMatBaoBatchIds] = useState<number[]>();
+  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -92,6 +149,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     const options = { signal: controller.signal };
     const query = new URLSearchParams({ ...filters, page: String(filters.page) });
     setLoading(true);
+    setSelectedRowKeys([]);
     Promise.all([request<Result>("/api/einvoice/records?" + query, options),
       request<{ enabled: boolean }>("/api/einvoice/availability", options)])
       .then(([data, settings]) => {
@@ -154,15 +212,47 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       });
       api.success("Đã lưu yêu cầu HĐĐT. Chưa phát hành.");
       setOrders(undefined);
-      setFilters({ page: 1, q: "", status: "", provider: "", day: "" });
+      setDatePreset("all");
+      setFilters({ page: 1, q: "", status: "", day_from: "", day_to: "" });
     } catch (err) { api.error(errorText(err)); }
     finally { setSaving(false); }
   }
+  function applyDatePreset(preset: DatePreset) {
+    setDatePreset(preset);
+    if (preset === "all") {
+      setFilters(f => ({ ...f, day_from: "", day_to: "", page: 1 }));
+    } else if (preset === "today") {
+      const today = vnDate(0);
+      setFilters(f => ({ ...f, day_from: today, day_to: today, page: 1 }));
+    } else if (preset === "yesterday") {
+      const y = vnDate(-1);
+      setFilters(f => ({ ...f, day_from: y, day_to: y, page: 1 }));
+    } else if (preset === "last7") {
+      setFilters(f => ({ ...f, day_from: vnDate(-6), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "last30") {
+      setFilters(f => ({ ...f, day_from: vnDate(-29), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "this_month") {
+      setFilters(f => ({ ...f, day_from: vnMonthStart(), day_to: vnDate(0), page: 1 }));
+    } else if (preset === "last_month") {
+      const prev = vnPrevMonthRange();
+      setFilters(f => ({ ...f, day_from: prev.from, day_to: prev.to, page: 1 }));
+    } else {
+      const today = vnDate(0);
+      setFilters(f => ({
+        ...f,
+        day_from: f.day_from || today,
+        day_to: f.day_to || today,
+        page: 1,
+      }));
+    }
+  }
+
   function openMatBao(salesOrderId: number) {
     setPreview(undefined);
     setEditingBuyer(false);
     setMatBaoOrderId(salesOrderId);
   }
+
   const canDemoIssue = (r: RecordRow) =>
     r.status === "DRAFT" && r.sale_status === "PAID" && r.settlement_status === "PAID";
   const previewCanDemoIssue = Boolean(
@@ -170,133 +260,527 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     preview.current_sale_status === "PAID" &&
     preview.current_settlement_status === "PAID"
   );
-  return <Card title="Hóa đơn điện tử">
-    {holder}
-    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-      {error ? <Alert type="error" message={error} /> :
-        <Alert type="info" showIcon message={enabled
-          ? "Đơn tick từ POS nằm ở hàng đợi bên dưới (mặc định Khách lẻ). Mở Xử lý để bổ sung người mua và phát hành trên Mắt Bão DEMO."
-          : "Đang tắt nhận yêu cầu mới. Bạn vẫn có thể tra cứu lịch sử."} />}
-      <Space wrap>
-        <Input.Search key={filters.q} defaultValue={filters.q} allowClear placeholder="Mã đơn, khách, MST, số HĐ" style={{ width: 260 }}
-          maxLength={120} onSearch={q => setFilters({ ...filters, page: 1, q })} />
-        <Select style={{ width: 190 }} value={filters.status}
-          options={[{ value: "", label: "Tất cả trạng thái" }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]}
-          onChange={status => setFilters({ ...filters, page: 1, status })} />
-        <Select style={{ width: 210 }} value={filters.provider}
-          options={[{ value: "", label: "Tất cả nhà cung cấp" }, ...result.providers.map(value => ({ value, label: value }))]}
-          onChange={provider => setFilters({ ...filters, page: 1, provider })} />
-        <label>Ngày tạo <Input type="date" style={{ width: 157 }} value={filters.day}
-          onChange={e => setFilters({ ...filters, day: e.target.value, page: 1 })} /></label>
-        <Button onClick={() => setFilters({ ...filters })}>Tải lại</Button>
-        <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
-        {matBaoOrderId !== undefined && <MatBaoTest fromOrders
-          initialOrderId={typeof matBaoOrderId === "number" ? matBaoOrderId : undefined}
-          onClose={() => { setMatBaoOrderId(undefined); setFilters(f => ({ ...f })); }} />}
-        {enabled && !error && <Button type="primary" onClick={start}>Tạo yêu cầu từ đơn đã chốt</Button>}
-      </Space>
-      <Table<RecordRow> rowKey="id" loading={loading} dataSource={result.rows} size="middle" scroll={{ x: 1120 }}
-        locale={{ emptyText: "Chưa có hồ sơ HĐĐT" }}
-        pagination={{ current: filters.page, total: result.total, pageSize: 25, showSizeChanger: false,
-          onChange: page => setFilters({ ...filters, page }) }}
-        columns={[
-          { title: "Hồ sơ", render: (_, r) => <Button type="link" onClick={() => show(r)}>HĐ-{r.id}</Button> },
-          { title: "Đơn bán", render: (_, r) => <Button type="link" onClick={() => onOpenOrder(r.sales_order_id)}>{r.order_code}</Button> },
-          { title: "Ngày tạo", render: (_, r) => new Date(r.created_at.replace(" ", "T") + "Z").toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) },
-          { title: "Người mua", render: (_, r) => <>{r.buyer || "Khách lẻ"}<br />{r.tax_code}</> },
-          { title: "Tổng tiền", align: "right", render: (_, r) => money(r.total_amount) },
-          { title: "Nhà cung cấp", render: (_, r) => r.provider || "—" },
-          { title: "Trạng thái", render: (_, r) => <Space size={[4, 4]} wrap>
-            <Tag color={r.status === "DRAFT" ? "orange" : r.status === "ISSUED" ? "green" : undefined}>{labels[r.status]}</Tag>
-            {r.status === "ISSUED" && r.environment === "DEMO" && <Tag color="cyan">DEMO</Tag>}
-            {r.settlement_status === "DEBT" && <Tag color="gold">Chưa thu nợ</Tag>}
-            {!!r.needs_review && <Tag color="red">Cần kiểm tra</Tag>}
-            {!(r.status === "ISSUED" && r.environment === "DEMO") && (r.demo_number
-              ? <Tag color="blue">{`DEMO · Số ${r.demo_number}${r.demo_tax_status === 4 ? " · Đã cấp mã" : ""}`}</Tag>
-              : r.demo_phase && <Tag color="blue">{`DEMO · ${demoPhases[r.demo_phase]}`}</Tag>)}
-          </Space> },
-          { title: "Số HĐ", render: (_, r) => [r.invoice_series, r.invoice_number].filter(Boolean).join("-") || "—" },
-          { title: "Thao tác", render: (_, r) => <Space size="small">
-            <Button onClick={() => show(r)}>Xử lý</Button>
-            {canDemoIssue(r) && <Button type="primary" ghost onClick={() => openMatBao(r.sales_order_id)}>Phát hành DEMO</Button>}
-          </Space> }
-        ]} />
-    </Space>
-    <Modal open={!!orders} title="Tạo yêu cầu từ đơn đã chốt" okText="Lưu yêu cầu" cancelText="Đóng"
-      okButtonProps={{ disabled: !orderId }} confirmLoading={saving} onOk={create} onCancel={() => !saving && setOrders(undefined)}>
-      <Select showSearch optionFilterProp="label" style={{ width: "100%", marginBottom: 14 }}
-        placeholder="Chọn trong 500 đơn đã chốt gần nhất" value={orderId} disabled={saving}
-        options={orders?.map(row => ({ value: row.sales_order_id,
-          label: [row.order_code, row.customer_name, money(row.total_amount)].filter(Boolean).join(" · ") }))}
-        onChange={id => { setOrderId(id); setBuyer(emptyBuyer); }} />
-      <Alert type="info" showIcon style={{ marginBottom: 12 }}
-        message="Có thể để trống người mua để lưu mặc định Khách lẻ và bổ sung sau." />
-      <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
-    </Modal>
-    <Modal width={840} open={!!preview} title={preview && `HĐ-${preview.invoice.id} · ${preview.order_code} · ${labels[preview.invoice.status]}`}
-      onCancel={() => { if (!saving) { setPreview(undefined); setEditingBuyer(false); } }}
-      footer={preview ? <Space wrap>
-        <Button onClick={() => onOpenOrder(preview.sales_order_id)} disabled={saving}>Mở đơn bán gốc</Button>
-        {preview.invoice.status === "DRAFT" && (
-          <Button type="primary" disabled={saving || !previewCanDemoIssue}
-            onClick={() => openMatBao(preview.sales_order_id)}>
-            Phát hành Mắt Bão DEMO
-          </Button>
-        )}
-        <Button disabled={saving} onClick={() => { setPreview(undefined); setEditingBuyer(false); }}>Đóng</Button>
-      </Space> : null}>
-      {preview && <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-        {preview.warnings.map(w => <Alert key={w} type="warning" message={w} />)}
-        {preview.demo_run && (
-          <Alert type={preview.demo_run.tax_status === 4 ? "success" : "info"} showIcon
-            message={`Lượt Mắt Bão DEMO · ${preview.demo_run.number ? "Số " + preview.demo_run.number : demoPhases[preview.demo_run.phase]}`}
-            description={[preview.demo_run.ref, preview.demo_run.tax_code && "Mã CQT DEMO: " + preview.demo_run.tax_code].filter(Boolean).join(" · ")} />
-        )}
-        <Descriptions bordered size="small" column={1} items={[
-          { key: "seller", label: "Người bán", children: [preview.seller?.name, preview.seller?.tax_code, preview.seller?.address].filter(Boolean).join(" · ") || "—" },
-          { key: "buyer", label: "Người mua", children: <Space wrap>
-            <span>{[preview.customer.name, preview.customer.tax_code, preview.customer.address,
-              preview.customer.contact_name, preview.customer.phone, preview.customer.email].filter(Boolean).join(" · ") || "Khách lẻ"}</span>
-            {preview.invoice.status === "DRAFT" && !editingBuyer && (
-              <Button size="small" onClick={() => { setEditBuyer(buyerFromSnapshot(preview.customer)); setEditingBuyer(true); }}>
-                Sửa người mua
-              </Button>
+
+  const draftCount = result.rows.filter(r => r.status === "DRAFT").length;
+  const issuedCount = result.rows.filter(r => r.status === "ISSUED").length;
+  const selectedRows = result.rows.filter(r => selectedRowKeys.includes(r.id) && canDemoIssue(r));
+  const selectedTotal = selectedRows.reduce((sum, r) => sum + r.total_amount, 0);
+
+  const renderModalTitle = (data: Preview) => {
+    const methodKey = data.current_payment_method ?? data.payment_method;
+    return (
+      <div className="einv-modal-header">
+        <div className="einv-modal-title-left">
+          <span className="einv-modal-id">HĐ-{data.invoice.id}</span>
+          <Tag color="blue">{data.order_code}</Tag>
+          <Tag color={data.invoice.status === "DRAFT" ? "orange" : data.invoice.status === "ISSUED" ? "green" : undefined}>
+            {labels[data.invoice.status] ?? data.invoice.status}
+          </Tag>
+          {data.invoice.environment === "DEMO" && <Tag color="cyan">DEMO</Tag>}
+        </div>
+        <div className="einv-modal-title-right">
+          {paymentLabels[methodKey] && <Tag>{paymentLabels[methodKey]}</Tag>}
+          <span className="einv-modal-total">{money(data.total_amount)}</span>
+        </div>
+      </div>
+    );
+  };
+
+  const goodsTotal = preview
+    ? preview.items.reduce((sum, item) => sum + item.line_total + item.surcharge_total, 0)
+    : 0;
+  const discountAmount = preview?.discount_amount ?? 0;
+  const receivedDiff =
+    preview && preview.actual_received_amount != null
+      ? preview.actual_received_amount - preview.total_amount
+      : 0;
+
+  return (
+    <Card className="einv-card">
+      {holder}
+      <div className="einv-page">
+        <header className="einv-header">
+          <div className="einv-title-block">
+            <div className="einv-title-row">
+              <h2>Hóa đơn điện tử</h2>
+              <Tag color={enabled ? "green" : undefined}>
+                {enabled ? "Đang nhận từ POS" : "Tạm dừng nhận mới"}
+              </Tag>
+            </div>
+            <p className="einv-subtitle">
+              {enabled
+                ? "Đơn tick xuất HĐĐT từ POS tự vào hàng đợi (mặc định Khách lẻ). Mở Xử lý để cập nhật người mua và phát hành."
+                : "Đang tắt nhận yêu cầu mới. Bạn vẫn có thể tra cứu lịch sử hóa đơn."}
+            </p>
+          </div>
+          <div className="einv-header-actions">
+            <Button aria-label="Tải lại" icon={<ReloadOutlined aria-hidden="true" />} onClick={() => setFilters({ ...filters })}>Tải lại</Button>
+            <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
+            {enabled && !error && (
+              <Button type="primary" onClick={start}>Thêm từ đơn đã bán</Button>
             )}
-          </Space> },
-          { key: "profile", label: "Cấu hình khi lập", children: [preview.connection?.name, preview.connection?.provider,
-            preview.connection?.template, preview.connection?.invoice_series].filter(Boolean).join(" · ") || "—" },
-          { key: "pay", label: "Thanh toán", children: ({ CASH: "Tiền mặt", BANK: "Chuyển khoản", DEBT: "Ghi nợ" } as Record<string,string>)[preview.current_payment_method ?? preview.payment_method] || "—" },
-          { key: "number", label: "Hóa đơn", children: [
-            preview.invoice.environment === "DEMO" ? "DEMO" : null,
-            preview.invoice.template_code && ("Mẫu " + preview.invoice.template_code),
-            preview.invoice.invoice_series,
-            preview.invoice.invoice_number && ("Số " + preview.invoice.invoice_number),
-            preview.invoice.issued_at,
-            preview.invoice.tax_authority_code && ("Mã CQT: " + preview.invoice.tax_authority_code),
-          ].filter(Boolean).join(" · ") || "—" }
-        ]} />
-        {editingBuyer && preview.invoice.status === "DRAFT" && (
-          <Card size="small" title="Cập nhật thông tin người mua">
-            <Space direction="vertical" size="small" style={{ width: "100%" }}>
-              <InvoiceBuyer value={editBuyer} onChange={setEditBuyer} disabled={saving} />
-              <Space>
-                <Button type="primary" loading={saving} onClick={() => void saveBuyer()}>Lưu người mua</Button>
-                <Button disabled={saving} onClick={() => setEditingBuyer(false)}>Hủy</Button>
-              </Space>
-            </Space>
-          </Card>
+          </div>
+        </header>
+
+        {error && <Alert type="error" showIcon message={error} />}
+
+        <div className="einv-stats">
+          <div className="einv-stat-card is-total">
+            <span className="einv-stat-label">Tổng hồ sơ</span>
+            <span className="einv-stat-value">{result.total}</span>
+          </div>
+          <div className="einv-stat-card is-draft">
+            <span className="einv-stat-label">Chờ phát hành</span>
+            <span className="einv-stat-value">{draftCount}</span>
+          </div>
+          <div className="einv-stat-card is-issued">
+            <span className="einv-stat-label">Đã phát hành</span>
+            <span className="einv-stat-value">{issuedCount}</span>
+          </div>
+        </div>
+
+        <div className="einv-filters">
+          <Input.Search
+            key={filters.q}
+            defaultValue={filters.q}
+            allowClear
+            placeholder="Mã đơn, khách, MST, số HĐ"
+            style={{ width: 250 }}
+            maxLength={120}
+            onSearch={q => setFilters({ ...filters, page: 1, q })}
+          />
+          <Select
+            style={{ width: 170 }}
+            value={filters.status}
+            options={[{ value: "", label: "Tất cả trạng thái" }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]}
+            onChange={status => setFilters({ ...filters, page: 1, status })}
+          />
+          <Select<DatePreset>
+            aria-label="Khung thời gian"
+            style={{ width: 185 }}
+            value={datePreset}
+            options={datePresetOptions}
+            onChange={applyDatePreset}
+          />
+          {datePreset === "custom" && (
+            <div className="einv-date-range">
+              <span>Từ</span>
+              <Input
+                type="date"
+                aria-label="Từ ngày"
+                style={{ width: 136 }}
+                value={filters.day_from}
+                onChange={e => setFilters({ ...filters, day_from: e.target.value, page: 1 })}
+              />
+              <span>–</span>
+              <Input
+                type="date"
+                aria-label="Đến ngày"
+                style={{ width: 136 }}
+                value={filters.day_to}
+                onChange={e => setFilters({ ...filters, day_to: e.target.value, page: 1 })}
+              />
+            </div>
+          )}
+          {datePreset !== "all" && datePreset !== "custom" && filters.day_from && (
+            <span className="einv-range-hint">
+              {filters.day_from === filters.day_to
+                ? shortDate(filters.day_from)
+                : `${shortDate(filters.day_from)} – ${shortDate(filters.day_to)}`}
+            </span>
+          )}
+        </div>
+
+        {selectedRows.length > 0 && (
+          <div className="einv-batch-bar">
+            <span>
+              Đã chọn <b>{selectedRows.length}</b> hóa đơn · Tổng <b>{money(selectedTotal)}</b>
+            </span>
+            <div className="einv-batch-actions">
+              <Button size="small" onClick={() => setSelectedRowKeys([])}>Bỏ chọn</Button>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => setMatBaoBatchIds(selectedRows.map(r => r.sales_order_id))}
+              >
+                Phát hành DEMO ({selectedRows.length} hóa đơn)
+              </Button>
+            </div>
+          </div>
         )}
-        <Table rowKey="id" size="small" dataSource={preview.items} pagination={false}
-          columns={[
-            { title: "Món", render: (_, r) => <>{r.item_name_snapshot} {r.option_name_snapshot}
-              {r.surcharges.map((s, i) => <div key={i}>{s.name} +{money(s.amount)}</div>)}</> },
-            { title: "SL", render: (_, r) => r.quantity + " " + r.unit_name_snapshot },
-            { title: "Đơn giá", render: (_, r) => money(r.unit_price) },
-            { title: "Thành tiền", render: (_, r) => money(r.line_total + r.surcharge_total) }
-          ]} />
-        {preview.order_surcharges.map((s, i) => <div key={i}>{s.name} +{money(s.amount)}</div>)}
-        <strong>Tổng đơn {money(preview.total_amount)}</strong>
-      </Space>}
-    </Modal>
-  </Card>;
+
+        <div className="einv-table-card">
+          <Table<RecordRow>
+            className="einv-table"
+            rowKey="id"
+            loading={loading}
+            dataSource={result.rows}
+            size="middle"
+            scroll={{ x: 880 }}
+            rowSelection={{
+              columnWidth: 34,
+              selectedRowKeys,
+              onChange: (keys) => setSelectedRowKeys(keys as number[]),
+              getCheckboxProps: (r) => ({ disabled: !canDemoIssue(r) }),
+            }}
+            locale={{ emptyText: "Chưa có hồ sơ HĐĐT" }}
+            pagination={{
+              current: filters.page,
+              total: result.total,
+              pageSize: 25,
+              showSizeChanger: false,
+              onChange: page => setFilters({ ...filters, page }),
+            }}
+            columns={[
+              {
+                title: "Hồ sơ",
+                width: 52,
+                className: "einv-col-nowrap",
+                render: (_, r) => <Button type="link" size="small" style={{ padding: 0 }} onClick={() => show(r)}>HĐ-{r.id}</Button>,
+              },
+              {
+                title: "Đơn bán",
+                width: 76,
+                className: "einv-col-nowrap",
+                render: (_, r) => <Button type="link" size="small" style={{ padding: 0 }} onClick={() => onOpenOrder(r.sales_order_id)}>{r.order_code}</Button>,
+              },
+              {
+                title: "Ngày tạo",
+                width: 80,
+                className: "einv-col-nowrap",
+                render: (_, r) => {
+                  const { date, time } = formatCreatedParts(r.created_at);
+                  return (
+                    <>
+                      <div>{date}</div>
+                      <div className="einv-date-time">{time}</div>
+                    </>
+                  );
+                },
+              },
+              {
+                title: "Người mua",
+                className: "einv-col-buyer",
+                render: (_, r) => r.tax_code
+                  ? <>{r.buyer || "Khách lẻ"}<div className="einv-buyer-tax">{r.tax_code}</div></>
+                  : (r.buyer || "Khách lẻ"),
+              },
+              {
+                title: "Tổng tiền",
+                align: "right",
+                width: 90,
+                className: "einv-col-nowrap",
+                render: (_, r) => <span className="einv-money">{money(r.total_amount)}</span>,
+              },
+              {
+                title: "Trạng thái",
+                width: 152,
+                render: (_, r) => (
+                  <Space size={[4, 4]} wrap>
+                    <Tag color={r.status === "DRAFT" ? "orange" : r.status === "ISSUED" ? "green" : undefined} style={{ marginInlineEnd: 0 }}>
+                      {labels[r.status]}
+                    </Tag>
+                    {r.status === "ISSUED" && r.environment === "DEMO" && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>DEMO</Tag>}
+                    {r.settlement_status === "DEBT" && <Tag color="gold" style={{ marginInlineEnd: 0 }}>Chưa thu nợ</Tag>}
+                    {!!r.needs_review && <Tag color="red" style={{ marginInlineEnd: 0 }}>Cần kiểm tra</Tag>}
+                    {!(r.status === "ISSUED" && r.environment === "DEMO") && (r.demo_number
+                      ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{`DEMO · Số ${r.demo_number}${r.demo_tax_status === 4 ? " · Đã cấp mã" : ""}`}</Tag>
+                      : r.demo_phase && <Tag color="blue" style={{ marginInlineEnd: 0 }}>{`DEMO · ${demoPhases[r.demo_phase]}`}</Tag>)}
+                  </Space>
+                ),
+              },
+              {
+                title: "Số HĐ",
+                width: 80,
+                className: "einv-col-nowrap",
+                render: (_, r) => {
+                  const formatted = [r.invoice_series, r.invoice_number].filter(Boolean).join("-");
+                  return formatted ? <span className="einv-mono">{formatted}</span> : "—";
+                },
+              },
+              {
+                title: "Thao tác",
+                width: 154,
+                className: "einv-col-actions einv-col-nowrap",
+                render: (_, r) => (
+                  <Space size={4}>
+                    <Button size="small" onClick={() => show(r)}>Xử lý</Button>
+                    {canDemoIssue(r) && (
+                      <Button size="small" type="primary" ghost onClick={() => openMatBao(r.sales_order_id)}>
+                        Phát hành DEMO
+                      </Button>
+                    )}
+                  </Space>
+                ),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      {matBaoOrderId !== undefined && (
+        <MatBaoTest
+          fromOrders
+          initialOrderId={typeof matBaoOrderId === "number" ? matBaoOrderId : undefined}
+          onClose={() => { setMatBaoOrderId(undefined); setFilters(f => ({ ...f })); }}
+        />
+      )}
+
+      {matBaoBatchIds && matBaoBatchIds.length > 0 && (
+        <MatBaoTest
+          fromOrders
+          batchOrderIds={matBaoBatchIds}
+          onClose={() => {
+            setMatBaoBatchIds(undefined);
+            setSelectedRowKeys([]);
+            setFilters(f => ({ ...f }));
+          }}
+        />
+      )}
+
+      <Modal
+        open={!!orders}
+        title="Thêm từ đơn đã bán"
+        okText="Lưu yêu cầu"
+        cancelText="Đóng"
+        okButtonProps={{ disabled: !orderId }}
+        confirmLoading={saving}
+        onOk={create}
+        onCancel={() => !saving && setOrders(undefined)}
+      >
+        <Select
+          showSearch
+          optionFilterProp="label"
+          style={{ width: "100%", marginBottom: 14 }}
+          placeholder="Chọn trong 500 đơn đã chốt gần nhất"
+          value={orderId}
+          disabled={saving}
+          options={orders?.map(row => ({
+            value: row.sales_order_id,
+            label: [row.order_code, row.customer_name, money(row.total_amount)].filter(Boolean).join(" · "),
+          }))}
+          onChange={id => { setOrderId(id); setBuyer(emptyBuyer); }}
+        />
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Có thể để trống người mua để lưu mặc định Khách lẻ và bổ sung sau."
+        />
+        <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
+      </Modal>
+
+      <Modal
+        className="einv-detail-modal"
+        width={920}
+        open={!!preview}
+        title={preview ? renderModalTitle(preview) : null}
+        onCancel={() => { if (!saving) { setPreview(undefined); setEditingBuyer(false); } }}
+        footer={preview ? (
+          <div className="einv-modal-footer">
+            <Button onClick={() => onOpenOrder(preview.sales_order_id)} disabled={saving}>
+              Mở đơn bán gốc
+            </Button>
+            <div className="einv-modal-footer-right">
+              <Button disabled={saving} onClick={() => { setPreview(undefined); setEditingBuyer(false); }}>
+                Đóng
+              </Button>
+              {preview.invoice.status === "DRAFT" && (
+                <Button
+                  type="primary"
+                  disabled={saving || !previewCanDemoIssue}
+                  onClick={() => openMatBao(preview.sales_order_id)}
+                >
+                  Phát hành Mắt Bão DEMO
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : null}
+      >
+        {preview && (() => {
+          const methodKey = preview.current_payment_method ?? preview.payment_method;
+          const invoiceNumberText = [
+            preview.invoice.template_code && `Mẫu ${preview.invoice.template_code}`,
+            preview.invoice.invoice_series,
+            preview.invoice.invoice_number && `Số ${preview.invoice.invoice_number}`,
+          ].filter(Boolean).join(" · ");
+          const cqtCode = preview.invoice.tax_authority_code || preview.demo_run?.tax_code || null;
+          const cqtIsDemo = !preview.invoice.tax_authority_code && Boolean(preview.demo_run?.tax_code);
+          const buyerContacts = [
+            preview.customer.contact_name,
+            preview.customer.phone,
+            preview.customer.email,
+          ].filter(Boolean);
+          const buyerHeadline = [
+            preview.customer.name || "Khách lẻ",
+            preview.customer.tax_code && `MST: ${preview.customer.tax_code}`,
+          ].filter(Boolean).join(" · ");
+          const profileSummary = [
+            preview.connection?.name,
+            preview.connection?.provider,
+            preview.connection?.template,
+            preview.connection?.invoice_series,
+          ].filter(Boolean).join(" · ");
+
+          return (
+            <div className="einv-modal-body">
+              {preview.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
+
+              {preview.demo_run && (
+                <div className={`einv-demo-banner${preview.demo_run.tax_status === 4 ? " is-success" : ""}`}>
+                  <div className="einv-demo-title">
+                    {preview.demo_run.tax_status === 4 ? <CheckCircleOutlined /> : <SyncOutlined />}
+                    <span>
+                      Lượt Mắt Bão DEMO · {preview.demo_run.number ? `Số ${preview.demo_run.number}` : demoPhases[preview.demo_run.phase]}
+                    </span>
+                  </div>
+                  <div className="einv-demo-meta">
+                    <span className="einv-code-pill">{preview.demo_run.ref}</span>
+                    {preview.demo_run.tax_code && (
+                      <span className="einv-code-pill">Mã CQT DEMO: {preview.demo_run.tax_code}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <section className="einv-party-card einv-buyer-card">
+                <div className="einv-party-header">
+                  <span className="einv-party-label">Người mua hàng</span>
+                  {preview.invoice.status === "DRAFT" && !editingBuyer && (
+                    <Button
+                      size="small"
+                      aria-label="Sửa người mua"
+                      icon={<EditOutlined aria-hidden="true" />}
+                      onClick={() => { setEditBuyer(buyerFromSnapshot(preview.customer)); setEditingBuyer(true); }}
+                    >
+                      Sửa người mua
+                    </Button>
+                  )}
+                </div>
+                {editingBuyer && preview.invoice.status === "DRAFT" ? (
+                  <Space direction="vertical" size="small" style={{ width: "100%" }}>
+                    <InvoiceBuyer value={editBuyer} onChange={setEditBuyer} disabled={saving} />
+                    <Space>
+                      <Button type="primary" size="small" loading={saving} onClick={() => void saveBuyer()}>
+                        Lưu người mua
+                      </Button>
+                      <Button size="small" disabled={saving} onClick={() => setEditingBuyer(false)}>
+                        Hủy
+                      </Button>
+                    </Space>
+                  </Space>
+                ) : (
+                  <>
+                    <div className="einv-party-name">{buyerHeadline}</div>
+                    {preview.customer.address && (
+                      <div className="einv-party-detail">{preview.customer.address}</div>
+                    )}
+                    {buyerContacts.length > 0 && (
+                      <div className="einv-party-contact">
+                        {buyerContacts.map((val, idx) => <span key={idx}>{val}</span>)}
+                      </div>
+                    )}
+                    {profileSummary && (
+                      <div className="einv-party-contact">Cấu hình khi lập: {profileSummary}</div>
+                    )}
+                  </>
+                )}
+              </section>
+
+              <div className="einv-meta-strip">
+                <div className="einv-meta-cell">
+                  <span className="einv-meta-label">Thanh toán</span>
+                  <span className="einv-meta-value">{paymentLabels[methodKey] || "—"}</span>
+                </div>
+                <div className="einv-meta-cell">
+                  <span className="einv-meta-label">Số hóa đơn</span>
+                  <span className={`einv-meta-value${invoiceNumberText ? " einv-mono" : " is-muted"}`}>
+                    {invoiceNumberText || "Chưa cấp số"}
+                  </span>
+                </div>
+                <div className="einv-meta-cell">
+                  <span className="einv-meta-label">{cqtIsDemo ? "Mã CQT (DEMO)" : "Mã CQT"}</span>
+                  <span className={`einv-meta-value${cqtCode ? " einv-mono" : " is-muted"}`}>
+                    {cqtCode || "Chưa có"}
+                  </span>
+                </div>
+                <div className="einv-meta-cell">
+                  <span className="einv-meta-label">Ngày phát hành</span>
+                  <span className={`einv-meta-value${preview.invoice.issued_at ? "" : " is-muted"}`}>
+                    {preview.invoice.issued_at || "Chưa phát hành"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="einv-items-wrap">
+                <table className="einv-items-table">
+                  <thead>
+                    <tr>
+                      <th className="is-center" style={{ width: 48 }}>STT</th>
+                      <th>Tên hàng hóa, dịch vụ</th>
+                      <th className="is-right" style={{ width: 92 }}>SL</th>
+                      <th className="is-right" style={{ width: 118 }}>Đơn giá</th>
+                      <th className="is-right" style={{ width: 128 }}>Thành tiền</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.items.map((item, idx) => (
+                      <tr key={item.id}>
+                        <td className="is-center">{idx + 1}</td>
+                        <td>
+                          <div>
+                            <span className="einv-item-name">{item.item_name_snapshot}</span>
+                            {item.option_name_snapshot && (
+                              <span className="einv-item-option">· {item.option_name_snapshot}</span>
+                            )}
+                          </div>
+                          {item.surcharges.map((s, i) => (
+                            <div key={i} className="einv-item-extra">+ {s.name} ({money(s.amount)})</div>
+                          ))}
+                        </td>
+                        <td className="is-right">{item.quantity} {item.unit_name_snapshot}</td>
+                        <td className="is-right">{money(item.unit_price)}</td>
+                        <td className="is-right"><strong>{money(item.line_total + item.surcharge_total)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="einv-summary-wrap">
+                <div className="einv-summary">
+                  <div className="einv-summary-row">
+                    <span>Tiền hàng</span>
+                    <strong>{money(goodsTotal)}</strong>
+                  </div>
+                  {preview.order_surcharges.map((s, i) => (
+                    <div key={i} className="einv-summary-row">
+                      <span>Phụ thu · {s.name}</span>
+                      <strong>+{money(s.amount)}</strong>
+                    </div>
+                  ))}
+                  {discountAmount > 0 && (
+                    <div className="einv-summary-row is-discount">
+                      <span>Giảm giá{preview.discount_reason ? ` (${preview.discount_reason})` : ""}</span>
+                      <strong>-{money(discountAmount)}</strong>
+                    </div>
+                  )}
+                  <div className="einv-summary-total">
+                    <span>Tổng thanh toán</span>
+                    <strong>{money(preview.total_amount)}</strong>
+                  </div>
+                  {receivedDiff !== 0 && preview.actual_received_amount != null && (
+                    <div className="einv-summary-note">
+                      Thực thu tại POS: {money(preview.actual_received_amount)} (chênh lệch {receivedDiff > 0 ? "+" : ""}{money(receivedDiff)})
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+    </Card>
+  );
 }

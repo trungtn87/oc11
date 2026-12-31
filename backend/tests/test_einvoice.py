@@ -332,6 +332,10 @@ def test_connections_frozen_snapshot_and_history_when_disabled(shop):
     assert result["providers"] == ["A", "B"]
     assert client.get("/api/einvoice/records?day=2000-01-01").json()["total"] == 0
     assert client.get("/api/einvoice/records?day=invalid").status_code == 422
+    assert client.get("/api/einvoice/records?day_from=2000-01-01&day_to=2099-12-31").json()["total"] == 2
+    assert client.get("/api/einvoice/records?day_from=2099-01-01").json()["total"] == 0
+    assert client.get("/api/einvoice/records?day_to=2000-01-01").json()["total"] == 0
+    assert client.get("/api/einvoice/records?day_from=invalid").status_code == 422
     data = client.get(f"/api/einvoice/orders/{order_id}/preview").json()
     assert data["seller"]["name"] == "Ốc 11"
     assert data["customer"]["name"] == "An"

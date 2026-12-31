@@ -22,13 +22,28 @@ type Run = Summary & {
     DSHHDVu: { TChat?: number; THHDVu: string; DVTinh: string; SLuong: number; DGia: number; TgTien: number }[];
   };
 };
+type BatchRow = {
+  orderId: number;
+  orderCode: string;
+  version: number;
+  totalAmount: number;
+  paymentMethod: "CASH" | "BANK";
+  status: "pending" | "issuing" | "numbered" | "tax_ok" | "skipped" | "error";
+  ref?: string | null;
+  number?: number | null;
+  taxStatus?: number | null;
+  taxCode?: string | null;
+  note?: string;
+};
 const price = (n: number) => n.toLocaleString("vi-VN") + " đ";
 const auth = (session: Session) => ({ "X-OC11-MatBao": session.key });
 
-export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
-  onClose: () => void; fromOrders?: boolean; initialOrderId?: number;
+export function MatBaoTest({ onClose, fromOrders = false, initialOrderId, batchOrderIds }: {
+  onClose: () => void; fromOrders?: boolean; initialOrderId?: number; batchOrderIds?: number[];
 }) {
+  const isBatch = Boolean(fromOrders && batchOrderIds && batchOrderIds.length > 0);
   const [orderId, setOrderId] = useState<number>();
+  const [batchRows, setBatchRows] = useState<BatchRow[]>([]);
   const [mst, setMst] = useState("");
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
@@ -58,7 +73,44 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
     setPassword("");
     const data = await request<Session>(root + (fromOrders ? "/login?orders=true" : "/login"), { method: "POST", body, timeoutMs: 80000 });
     setSession(data);
-    if (fromOrders && initialOrderId && data.orders?.some(o => o.id === initialOrderId)) {
+    if (isBatch && batchOrderIds) {
+      const byId = new Map((data.orders ?? []).map(o => [o.id, o]));
+      const rows: BatchRow[] = batchOrderIds.map(id => {
+        const o = byId.get(id);
+        if (!o) {
+          return {
+            orderId: id,
+            orderCode: `Đơn #${id}`,
+            version: 0,
+            totalAmount: 0,
+            paymentMethod: "CASH",
+            status: "error",
+            note: "Đơn chưa thu đủ tiền mặt/CK hoặc không đủ điều kiện.",
+          };
+        }
+        if (o.ref && o.phase && o.phase !== "READY") {
+          return {
+            orderId: o.id,
+            orderCode: o.order_code,
+            version: o.version,
+            totalAmount: o.total_amount,
+            paymentMethod: o.payment_method,
+            status: "skipped",
+            ref: o.ref,
+            note: `Đã gửi trước đó (${phases[o.phase]})`,
+          };
+        }
+        return {
+          orderId: o.id,
+          orderCode: o.order_code,
+          version: o.version,
+          totalAmount: o.total_amount,
+          paymentMethod: o.payment_method,
+          status: "pending",
+        };
+      });
+      setBatchRows(rows);
+    } else if (fromOrders && initialOrderId && data.orders?.some(o => o.id === initialOrderId)) {
       setOrderId(initialOrderId);
     }
     setMst("");
@@ -92,6 +144,108 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
     if (!order) return;
     if (existing) return load("/runs/" + existing, "GET");
     await load("/order-runs", "POST", JSON.stringify({ order_id: order.id, order_version: order.version }));
+  }
+
+  function updateBatchRow(orderIdValue: number, patch: Partial<BatchRow>) {
+    setBatchRows(prev => prev.map(r => r.orderId === orderIdValue ? { ...r, ...patch } : r));
+  }
+
+  async function runBatchIssue() {
+    if (!session) return;
+    const targets = batchRows.filter(r => r.status === "pending");
+    for (const row of targets) {
+      updateBatchRow(row.orderId, { status: "issuing", note: undefined });
+      try {
+        const preview = await request<Run>(root + "/order-runs", {
+          method: "POST",
+          body: JSON.stringify({ order_id: row.orderId, order_version: row.version }),
+          headers: auth(session),
+          timeoutMs: 80000,
+        });
+        if (preview.phase !== "READY") {
+          updateBatchRow(row.orderId, {
+            status: preview.tax_status === 4 ? "tax_ok" : preview.number ? "numbered" : "skipped",
+            ref: preview.ref,
+            number: preview.number,
+            taxStatus: preview.tax_status,
+            taxCode: preview.tax_code,
+            note: `Đã gửi trước đó (${phases[preview.phase]})`,
+          });
+          continue;
+        }
+        const issued = await request<Run>(root + "/runs/" + preview.ref + "/issue", {
+          method: "POST",
+          body: JSON.stringify({ confirm: "2C26MTT", confirm_order_id: row.orderId }),
+          headers: auth(session),
+          timeoutMs: 80000,
+        });
+        let latest = issued;
+        try {
+          latest = await request<Run>(root + "/runs/" + preview.ref + "/refresh", {
+            method: "POST",
+            headers: auth(session),
+            timeoutMs: 80000,
+          });
+        } catch {
+          // Best-effort refresh; keep issued result so user can refresh again.
+        }
+        updateBatchRow(row.orderId, {
+          status: latest.tax_status === 4 ? "tax_ok" : "numbered",
+          ref: latest.ref,
+          number: latest.number,
+          taxStatus: latest.tax_status,
+          taxCode: latest.tax_code,
+          note: latest.tax_code ? `Mã CQT: ${latest.tax_code}` : undefined,
+        });
+      } catch (e) {
+        updateBatchRow(row.orderId, {
+          status: "error",
+          note: e instanceof Error ? e.message : "Lỗi phát hành",
+        });
+      }
+    }
+  }
+
+  async function refreshBatchStatuses() {
+    if (!session) return;
+    const targets = batchRows.filter(r => r.ref && r.taxStatus !== 4);
+    for (const row of targets) {
+      try {
+        const latest = await request<Run>(root + "/runs/" + row.ref + "/refresh", {
+          method: "POST",
+          headers: auth(session),
+          timeoutMs: 80000,
+        });
+        updateBatchRow(row.orderId, {
+          status: latest.tax_status === 4 ? "tax_ok" : latest.number ? "numbered" : row.status,
+          number: latest.number,
+          taxStatus: latest.tax_status,
+          taxCode: latest.tax_code,
+          note: latest.tax_code ? `Mã CQT: ${latest.tax_code}` : row.note,
+        });
+      } catch (e) {
+        updateBatchRow(row.orderId, {
+          note: e instanceof Error ? e.message : "Chưa tra được trạng thái",
+        });
+      }
+    }
+  }
+
+  function confirmBatchIssue() {
+    const targets = batchRows.filter(r => r.status === "pending");
+    const total = targets.reduce((sum, r) => sum + r.totalAmount, 0);
+    modal.confirm({
+      title: `Phát hành hàng loạt ${targets.length} hóa đơn DEMO 2C26MTT?`,
+      content: (
+        <div>
+          Gửi lần lượt <b>{targets.length}</b> đơn bán ({targets.map(r => r.orderCode).join(", ")}) lên Mắt Bão DEMO dùng chung.
+          <p>Tổng <b>{price(total)}</b> · Dùng <b>{targets.length}</b> số thử.</p>
+        </div>
+      ),
+      okText: "Xác nhận phát hành hàng loạt",
+      cancelText: "Quay lại",
+      onOk: () => perform(runBatchIssue),
+    });
   }
 
   function confirmIssue(item: Run) {
@@ -130,8 +284,33 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
 
-  return <Modal open title={fromOrders ? "Thử Mắt Bão từ đơn bán" : "Mắt Bão DEMO · Hóa đơn máy tính tiền"} width={640} footer={null}
-    onCancel={onClose} closable={!busy} keyboard={!busy} maskClosable={!busy}>
+  const pendingBatchRows = batchRows.filter(r => r.status === "pending");
+  const refreshableBatchRows = batchRows.filter(r => r.ref && r.taxStatus !== 4);
+
+  const renderBatchTag = (row: BatchRow) => {
+    if (row.status === "pending") return <Tag>Chờ phát hành</Tag>;
+    if (row.status === "issuing") return <Tag color="processing">Đang phát hành…</Tag>;
+    if (row.status === "tax_ok") return <Tag color="green">{`Số ${row.number ?? ""} · Đã cấp mã`}</Tag>;
+    if (row.status === "numbered") {
+      const label = row.taxStatus ? (statuses[row.taxStatus] ?? `Trạng thái ${row.taxStatus}`) : "Chờ CQT";
+      return <Tag color="blue">{`Số ${row.number ?? ""} · ${label}`}</Tag>;
+    }
+    if (row.status === "skipped") return <Tag color="gold">Đã gửi trước đó</Tag>;
+    return <Tag color="red">Lỗi</Tag>;
+  };
+
+  return <Modal
+    open
+    title={isBatch ? `Phát hành hàng loạt Mắt Bão DEMO (${batchOrderIds?.length ?? 0} đơn)`
+      : fromOrders ? "Thử Mắt Bão từ đơn bán"
+      : "Mắt Bão DEMO · Hóa đơn máy tính tiền"}
+    width={isBatch ? 720 : 640}
+    footer={null}
+    onCancel={onClose}
+    closable={!busy}
+    keyboard={!busy}
+    maskClosable={!busy}
+  >
     {context}
     <div className="matbao-test">
       <Alert showIcon type="info" message="2C26MTT · Hóa đơn bán hàng thử"
@@ -148,6 +327,54 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId }: {
           disabled={busy} autoComplete="new-password" /></label>
         <Button type="primary" disabled={!mst.trim() || !user.trim() || !password} loading={busy}
           onClick={() => perform(login)}>Kết nối Mắt Bão DEMO</Button>
+      </> : isBatch ? <>
+        <Space wrap>
+          <Tag color="blue">Khi kết nối còn {session.remaining} số</Tag>
+          <Tag>Chờ phát hành: {pendingBatchRows.length}/{batchRows.length}</Tag>
+        </Space>
+        {(!session.valid_year || session.remaining < pendingBatchRows.length) && (
+          <Alert type="warning" showIcon
+            message={!session.valid_year
+              ? "Mẫu 2C26MTT không khả dụng trong năm hiện tại."
+              : `Số lượng mẫu còn lại (${session.remaining}) không đủ cho ${pendingBatchRows.length} đơn đang chờ.`} />
+        )}
+        <div className="matbao-batch-table">
+          <table>
+            <thead>
+              <tr><th>Mã đơn</th><th>Tổng tiền</th><th>Hình thức</th><th>Trạng thái</th></tr>
+            </thead>
+            <tbody>
+              {batchRows.map(row => (
+                <tr key={row.orderId}>
+                  <td><strong>{row.orderCode}</strong></td>
+                  <td>{row.totalAmount > 0 ? price(row.totalAmount) : "—"}</td>
+                  <td>{row.totalAmount > 0 ? (row.paymentMethod === "BANK" ? "CK" : "TM") : "—"}</td>
+                  <td>
+                    {renderBatchTag(row)}
+                    {row.note && <div className="matbao-batch-note">{row.note}</div>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <Space wrap>
+          <Button
+            type="primary"
+            disabled={busy || pendingBatchRows.length === 0 || !session.valid_year || session.remaining < pendingBatchRows.length}
+            loading={busy}
+            onClick={confirmBatchIssue}
+          >
+            {`Phát hành hàng loạt (${pendingBatchRows.length} đơn)`}
+          </Button>
+          {refreshableBatchRows.length > 0 && (
+            <Button disabled={busy} onClick={() => perform(refreshBatchStatuses)}>
+              Tra trạng thái tất cả
+            </Button>
+          )}
+          <Button disabled={busy} onClick={onClose}>Đóng</Button>
+        </Space>
+        {busy && <Typography.Text type="secondary">Đang phát hành lần lượt từng hóa đơn DEMO…</Typography.Text>}
       </> : <>
         <Space wrap>
           <Tag color="blue">Khi kết nối còn {session.remaining} số</Tag>
