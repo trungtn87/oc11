@@ -3,7 +3,7 @@ import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, message }
 import { CheckCircleOutlined, EditOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import { MatBaoTest } from "./MatBaoTest";
 import { request } from "./api";
-import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
+import { DEFAULT_WALKIN_LABEL, InvoiceBuyer, buyerError, defaultWalkinBuyer } from "./InvoiceBuyer";
 import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
 import "./EinvoicePage.css";
 
@@ -125,6 +125,18 @@ function hasBuyerFields(value: PosCustomerInput) {
   );
 }
 
+function isDefaultWalkinBuyer(value: PosCustomerInput) {
+  return (
+    value.customer_type === "PERSON" &&
+    value.name.trim() === DEFAULT_WALKIN_LABEL &&
+    !value.tax_code?.trim() &&
+    (value.address ?? "").trim() === DEFAULT_WALKIN_LABEL &&
+    (value.contact_name ?? "").trim() === DEFAULT_WALKIN_LABEL &&
+    !value.email?.trim() &&
+    !value.phone?.trim()
+  );
+}
+
 export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
   const [filters, setFilters] = useState({ page: 1, q: "", status: "", day_from: "", day_to: "" });
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
@@ -137,10 +149,10 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview>();
   const [editingBuyer, setEditingBuyer] = useState(false);
-  const [editBuyer, setEditBuyer] = useState<PosCustomerInput>(emptyBuyer);
+  const [editBuyer, setEditBuyer] = useState<PosCustomerInput>(defaultWalkinBuyer);
   const [orders, setOrders] = useState<Paid[]>();
   const [orderId, setOrderId] = useState<number>();
-  const [buyer, setBuyer] = useState(emptyBuyer);
+  const [buyer, setBuyer] = useState<PosCustomerInput>(defaultWalkinBuyer);
   const [saving, setSaving] = useState(false);
   const [api, holder] = message.useMessage();
 
@@ -193,13 +205,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     try {
       const data = await request<Paid[]>("/api/einvoice/orders");
       setOrderId(undefined);
-      setBuyer(emptyBuyer);
+      setBuyer(defaultWalkinBuyer);
       setOrders(data.filter(row => row.invoice_status === "NOT_REQUESTED"));
     } catch (err) { api.error(errorText(err)); }
   }
   async function create() {
     if (!orderId) return;
-    const provideBuyer = hasBuyerFields(buyer);
+    const provideBuyer = hasBuyerFields(buyer) && !isDefaultWalkinBuyer(buyer);
     if (provideBuyer) {
       const errText = buyerError(buyer);
       if (errText) { api.warning(errText); return; }
@@ -309,7 +321,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             </div>
             <p className="einv-subtitle">
               {enabled
-                ? "Đơn tick xuất HĐĐT từ POS tự vào hàng đợi (mặc định Khách lẻ). Mở Xử lý để cập nhật người mua và phát hành."
+                ? `Đơn tick xuất HĐĐT từ POS tự vào hàng đợi (mặc định ${DEFAULT_WALKIN_LABEL}). Mở Xử lý để cập nhật người mua và phát hành.`
                 : "Đang tắt nhận yêu cầu mới. Bạn vẫn có thể tra cứu lịch sử hóa đơn."}
             </p>
           </div>
@@ -462,8 +474,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 title: "Người mua",
                 className: "einv-col-buyer",
                 render: (_, r) => r.tax_code
-                  ? <>{r.buyer || "Khách lẻ"}<div className="einv-buyer-tax">{r.tax_code}</div></>
-                  : (r.buyer || "Khách lẻ"),
+                  ? <>{r.buyer || DEFAULT_WALKIN_LABEL}<div className="einv-buyer-tax">{r.tax_code}</div></>
+                  : (r.buyer || DEFAULT_WALKIN_LABEL),
               },
               {
                 title: "Tổng tiền",
@@ -559,13 +571,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             value: row.sales_order_id,
             label: [row.order_code, row.customer_name, money(row.total_amount)].filter(Boolean).join(" · "),
           }))}
-          onChange={id => { setOrderId(id); setBuyer(emptyBuyer); }}
+          onChange={id => { setOrderId(id); setBuyer(defaultWalkinBuyer); }}
         />
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message="Có thể để trống người mua để lưu mặc định Khách lẻ và bổ sung sau."
+          message={`Mặc định là ${DEFAULT_WALKIN_LABEL}. Nhập MST và bấm Tra cứu MST để tự điền thông tin doanh nghiệp.`}
         />
         <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
       </Modal>
@@ -613,7 +625,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             preview.customer.email,
           ].filter(Boolean);
           const buyerHeadline = [
-            preview.customer.name || "Khách lẻ",
+            preview.customer.name || DEFAULT_WALKIN_LABEL,
             preview.customer.tax_code && `MST: ${preview.customer.tax_code}`,
           ].filter(Boolean).join(" · ");
           const profileSummary = [

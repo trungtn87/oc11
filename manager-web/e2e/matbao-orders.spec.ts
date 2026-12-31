@@ -69,8 +69,11 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
   const base = "/api/einvoice/matbao-test";
   const sale = { id: 25, order_code: "BH000025", version: 4, paid_at: "2026-12-30T19:00:00",
     total_amount: 150000, payment_method: "CASH" };
-  let buyer: Record<string, unknown> = { type: "PERSON", name: "Khách lẻ", tax_code: null, address: null,
-    contact_name: null, phone: null, email: null };
+  let buyer: Record<string, unknown> = {
+    type: "PERSON", name: "Bán cho người tiêu dùng", tax_code: null,
+    address: "Bán cho người tiêu dùng", contact_name: "Bán cho người tiêu dùng",
+    phone: null, email: null,
+  };
   let buyerSaved = false;
   await page.route("**/api/**", route => {
     const req = route.request();
@@ -99,13 +102,23 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
         invoice: { id: 1, status: "DRAFT", invoice_series: null, invoice_number: null, issued_at: null },
       } });
     }
+    if (uri.pathname === "/api/einvoice/tax-lookup/4800105746") {
+      return route.fulfill({ json: {
+        tax_code: "4800105746",
+        name: "CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10",
+        address: "Lô 15, MB_TMDV, Tổ dân phố Phan Thanh, Phường Thục Phán, Cao Bằng",
+        status: "NNT đang hoạt động",
+        source: "vietqr",
+        cached: false,
+      } });
+    }
     if (uri.pathname === "/api/einvoice/records/1/buyer" && req.method() === "PUT") {
       const payload = req.postDataJSON();
       expect(payload).toMatchObject({
         customer_type: "ORGANIZATION",
-        name: "Công ty ABC",
-        tax_code: "0101234567",
-        address: "Cao Bằng",
+        name: "CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10",
+        tax_code: "4800105746",
+        address: "Lô 15, MB_TMDV, Tổ dân phố Phan Thanh, Phường Thục Phán, Cao Bằng",
       });
       buyer = { ...payload, type: payload.customer_type };
       buyerSaved = true;
@@ -121,16 +134,20 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await menu.getByText("Bán hàng", { exact: true }).click();
   await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
-  await expect(page.getByRole("cell", { name: "Khách lẻ" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Bán cho người tiêu dùng" })).toBeVisible();
   await button("Xử lý").click();
   await button("Sửa người mua").click();
-  await page.getByRole("radio", { name: "Doanh nghiệp" }).check();
-  await page.getByLabel("Tên đơn vị").fill("Công ty ABC");
-  await page.getByLabel("Mã số thuế").fill("0101234567");
-  await page.getByLabel("Địa chỉ xuất hóa đơn").fill("Cao Bằng");
+  await expect(page.getByLabel("Tên người mua")).toHaveValue("Bán cho người tiêu dùng");
+  await page.getByLabel("Mã số thuế").fill("4800105746");
+  await button("Tra cứu MST").click();
+  await expect(page.getByRole("radio", { name: "Doanh nghiệp" })).toBeChecked();
+  await expect(page.getByLabel("Tên đơn vị")).toHaveValue("CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10");
+  await expect(page.getByLabel("Địa chỉ xuất hóa đơn")).toHaveValue(
+    "Lô 15, MB_TMDV, Tổ dân phố Phan Thanh, Phường Thục Phán, Cao Bằng"
+  );
   await button("Lưu người mua").click();
   await expect.poll(() => buyerSaved).toBe(true);
-  await expect(page.getByText(/Công ty ABC.*0101234567/)).toBeVisible();
+  await expect(page.getByText(/CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10.*4800105746/)).toBeVisible();
   await button("Phát hành Mắt Bão DEMO").click();
   await page.getByLabel("MST DEMO").fill("test");
   await page.getByLabel("Tên đăng nhập API").fill("user");
@@ -159,25 +176,25 @@ test("Web queue supports multi-select batch issuing on Mắt Bão DEMO", async (
             id: 10, sales_order_id: 31, order_code: "BH000031", status: "DRAFT",
             created_at: "2026-12-30 12:00:00", sale_status: "PAID", settlement_status: "PAID",
             order_version: 2, provider: "", invoice_number: null, needs_review: 0,
-            buyer: "Khách lẻ", tax_code: "", total_amount: 150000,
+            buyer: "Bán cho người tiêu dùng", tax_code: "", total_amount: 150000,
           },
           {
             id: 11, sales_order_id: 32, order_code: "BH000032", status: "DRAFT",
             created_at: "2026-12-30 12:10:00", sale_status: "PAID", settlement_status: "PAID",
             order_version: 3, provider: "", invoice_number: null, needs_review: 0,
-            buyer: "Khách lẻ", tax_code: "", total_amount: 200000,
+            buyer: "Bán cho người tiêu dùng", tax_code: "", total_amount: 200000,
           },
           {
             id: 12, sales_order_id: 33, order_code: "BH000033", status: "ISSUED",
             created_at: "2026-12-30 12:20:00", sale_status: "PAID", settlement_status: "PAID",
             order_version: 1, provider: "MATBAO", invoice_series: "C26MTT", invoice_number: "90",
-            environment: "DEMO", needs_review: 0, buyer: "Khách lẻ", tax_code: "", total_amount: 90000,
+            environment: "DEMO", needs_review: 0, buyer: "Bán cho người tiêu dùng", tax_code: "", total_amount: 90000,
           },
           {
             id: 13, sales_order_id: 34, order_code: "BH000034", status: "DRAFT",
             created_at: "2026-12-30 12:30:00", sale_status: "PAID", settlement_status: "DEBT",
             order_version: 1, provider: "", invoice_number: null, needs_review: 0,
-            buyer: "Khách lẻ", tax_code: "", total_amount: 120000,
+            buyer: "Bán cho người tiêu dùng", tax_code: "", total_amount: 120000,
           },
         ],
         total: 4, providers: ["MATBAO"],

@@ -1,8 +1,11 @@
 """Manual invoice requests and non-secret connection profiles. Sandbox runs are local only."""
 import json
+import re
 import sqlite3
+import time
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
@@ -308,6 +311,74 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
         invoice_id = create_draft(db, order_id, buyer)
     request_backup(reason="einvoice-draft-created")
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
+
+
+_TAX_CODE_RE = re.compile(r"^[0-9]{10}(?:-[0-9]{3})?$")
+_TAX_CACHE_TTL = 600.0
+_TAX_CACHE_MAX = 200
+_TAX_CACHE: dict[str, tuple[float, dict]] = {}
+_VIETQR_BUSINESS_URL = "https://api.vietqr.io/v2/business/"
+
+
+def client_for_tax_lookup() -> httpx.Client:
+    return httpx.Client(timeout=8.0, follow_redirects=False)
+
+
+@admin.get("/tax-lookup/{tax_code}")
+def lookup_tax_code(tax_code: str):
+    code = tax_code.strip()
+    if not _TAX_CODE_RE.fullmatch(code):
+        raise HTTPException(
+            422, "Mã số thuế phải gồm 10 chữ số (hoặc 10 chữ số kèm -3 số chi nhánh)."
+        )
+    now = time.monotonic()
+    cached = _TAX_CACHE.get(code)
+    if cached and now - cached[0] < _TAX_CACHE_TTL:
+        return {**cached[1], "cached": True}
+    try:
+        with client_for_tax_lookup() as client:
+            resp = client.get(_VIETQR_BUSINESS_URL + code)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            502, "Không kết nối được dịch vụ tra cứu mã số thuế. Vui lòng thử lại hoặc nhập thủ công."
+        ) from exc
+    if resp.status_code == 404:
+        raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+    if resp.status_code != 200:
+        raise HTTPException(502, "Dịch vụ tra cứu mã số thuế tạm thời không phản hồi hợp lệ.")
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise HTTPException(502, "Dịch vụ tra cứu mã số thuế trả về dữ liệu không hợp lệ.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(502, "Dịch vụ tra cứu mã số thuế trả về dữ liệu không hợp lệ.")
+    data = body.get("data")
+    if body.get("code") != "00" or not isinstance(data, dict):
+        if body.get("code") in ("51", "52") or data is None:
+            raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+        raise HTTPException(502, "Không thể tra cứu mã số thuế lúc này.")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+    result = {
+        "tax_code": str(data.get("id") or code).strip(),
+        "name": name,
+        "address": str(data.get("address") or "").strip(),
+        "international_name": str(data.get("internationalName") or "").strip() or None,
+        "short_name": str(data.get("shortName") or "").strip() or None,
+        "status": str(data.get("status") or "").strip() or None,
+        "source": "vietqr",
+        "cached": False,
+    }
+    if len(_TAX_CACHE) >= _TAX_CACHE_MAX:
+        expired = [k for k, (ts, _) in _TAX_CACHE.items() if now - ts >= _TAX_CACHE_TTL]
+        for k in expired:
+            _TAX_CACHE.pop(k, None)
+        if len(_TAX_CACHE) >= _TAX_CACHE_MAX:
+            oldest = min(_TAX_CACHE, key=lambda k: _TAX_CACHE[k][0])
+            _TAX_CACHE.pop(oldest, None)
+    _TAX_CACHE[code] = (now, result)
+    return result
 
 
 def sandbox_local(request: Request, response: Response):

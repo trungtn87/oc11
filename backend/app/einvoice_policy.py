@@ -87,9 +87,9 @@ def order_snapshot(db, order_id):
 
 
 DEFAULT_WALKIN_BUYER = {
-    "id": None, "type": "PERSON", "name": "Khách lẻ",
-    "phone": None, "tax_code": None, "address": None,
-    "email": None, "contact_name": None,
+    "id": None, "type": "PERSON", "name": "Bán cho người tiêu dùng",
+    "phone": None, "tax_code": None, "address": "Bán cho người tiêu dùng",
+    "email": None, "contact_name": "Bán cho người tiêu dùng",
 }
 
 
