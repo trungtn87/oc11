@@ -314,7 +314,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             </p>
           </div>
           <div className="einv-header-actions">
-            <Button icon={<ReloadOutlined />} onClick={() => setFilters({ ...filters })}>Tải lại</Button>
+            <Button aria-label="Tải lại" icon={<ReloadOutlined aria-hidden="true" />} onClick={() => setFilters({ ...filters })}>Tải lại</Button>
             <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
             {enabled && !error && (
               <Button type="primary" onClick={start}>Thêm từ đơn đã bán</Button>
@@ -650,7 +650,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                   {preview.invoice.status === "DRAFT" && !editingBuyer && (
                     <Button
                       size="small"
-                      icon={<EditOutlined />}
+                      aria-label="Sửa người mua"
+                      icon={<EditOutlined aria-hidden="true" />}
                       onClick={() => { setEditBuyer(buyerFromSnapshot(preview.customer)); setEditingBuyer(true); }}
                     >
                       Sửa người mua
