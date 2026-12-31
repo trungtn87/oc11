@@ -49,7 +49,10 @@ def default_settings() -> dict:
         "tax_ledger_tax_code": "",
         "tax_ledger_address": "",
         "tax_ledger_owner_name": "",
-        "tax_ledger_annual_threshold": 1_000_000_000,
+        "tax_ledger_annual_threshold": 3_000_000_000,
+        "tax_ledger_industry_name": "Dịch vụ ăn uống",
+        "tax_ledger_vat_rate": 3.0,
+        "tax_ledger_pit_rate": 1.5,
         "tax_ledger_grouping": "DAILY",
         "tax_ledger_show_order_selection": True,
     }

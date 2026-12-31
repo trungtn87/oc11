@@ -1763,7 +1763,7 @@ def init_db() -> None:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS tax_ledger_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                book_code TEXT NOT NULL DEFAULT 'S1a-HKD',
+                book_code TEXT NOT NULL DEFAULT 'S2a-HKD',
                 period_start TEXT NOT NULL,
                 period_end TEXT NOT NULL,
                 grouping_mode TEXT NOT NULL CHECK (grouping_mode IN ('DAILY', 'ORDER')),

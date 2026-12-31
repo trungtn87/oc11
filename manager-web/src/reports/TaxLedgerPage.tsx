@@ -6,6 +6,7 @@ import {
   Dropdown,
   Form,
   Input,
+  InputNumber,
   Modal,
   Pagination,
   Progress,
@@ -43,12 +44,30 @@ type LedgerHeader = {
   tax_code: string;
   address: string;
   owner_name: string;
+  industry_name?: string;
+  vat_rate?: number;
+  pit_rate?: number;
   annual_threshold: number;
   default_grouping: GroupingMode;
   show_order_selection: boolean;
 };
 
+type LedgerTax = {
+  industry_name: string;
+  vat_rate: number;
+  pit_rate: number;
+  pit_exempt_annual: number;
+  vat_amount: number;
+  pit_amount: number;
+  total_tax: number;
+  ytd_vat_amount: number;
+  ytd_pit_taxable: number;
+  ytd_pit_amount: number;
+};
+
 type HeaderForm = Omit<LedgerHeader, "annual_threshold"> & { annual_threshold: string };
+
+const formatRate = (rate: number) => rate.toLocaleString("vi-VN", { maximumFractionDigits: 4 });
 
 function parseThreshold(text?: string) {
   const amount = positiveDong(text);
@@ -61,6 +80,9 @@ type LedgerRow = {
   description: string;
   order_count: number;
   amount: number;
+  document_no?: string;
+  einvoice_number?: string;
+  einvoice_count?: number;
   order_id?: number;
   order_code?: string;
   order_time?: string;
@@ -82,6 +104,7 @@ type LedgerSummary = {
   period: { start: string; end: string };
   mode: GroupingMode;
   header: LedgerHeader;
+  tax?: LedgerTax;
   totals: {
     pos_revenue: number;
     ledger_revenue: number;
@@ -123,6 +146,9 @@ type LedgerOrder = {
   decision: DecisionValue;
   reason: string;
   decision_updated_at: string | null;
+  einvoice_series?: string;
+  einvoice_number?: string;
+  einvoice_tax_code?: string;
   items_summary: string;
 };
 
@@ -154,6 +180,7 @@ type SnapshotDetail = SnapshotMeta & {
     rows: LedgerRow[];
     excluded_items: ExcludedItem[];
     ytd?: LedgerSummary["ytd"];
+    tax?: LedgerTax;
   };
 };
 
@@ -206,11 +233,12 @@ function DecisionHistory({ order, onClose }: { order: LedgerOrder; onClose: () =
   );
 }
 
-function S1aSheet({
+function S2aSheet({
   bookCode,
   legalRef,
   period,
   header,
+  tax,
   rows,
   totalAmount,
   excludedAmount,
@@ -222,6 +250,7 @@ function S1aSheet({
   legalRef: string;
   period: { start: string; end: string };
   header: LedgerHeader;
+  tax?: LedgerTax;
   rows: LedgerRow[];
   totalAmount: number;
   excludedAmount: number;
@@ -230,6 +259,14 @@ function S1aSheet({
   mode: GroupingMode;
 }) {
   const periodLabel = `${dateText(period.start)} đến ${dateText(period.end)}`;
+  const vatRate = tax?.vat_rate ?? header.vat_rate ?? 3;
+  const pitRate = tax?.pit_rate ?? header.pit_rate ?? 1.5;
+  const industryName = tax?.industry_name ?? header.industry_name ?? "Dịch vụ ăn uống";
+  const vatAmount = tax?.vat_amount ?? Math.round((totalAmount * vatRate) / 100);
+  const pitAmount = tax?.pit_amount ?? Math.round((totalAmount * pitRate) / 100);
+  const totalTax = tax?.total_tax ?? vatAmount + pitAmount;
+  const showTaxRows = bookCode !== "S1a-HKD" || !!tax;
+
   return (
     <div className="tl-sheet">
       <div className="tl-sheet-top">
@@ -256,6 +293,11 @@ function S1aSheet({
       <div className="tl-sheet-title">
         <h3>SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ</h3>
         <p>Kỳ báo cáo: {periodLabel}</p>
+        {showTaxRows && (
+          <p>
+            Nhóm ngành nghề: {industryName} (GTGT {formatRate(vatRate)}% · TNCN {formatRate(pitRate)}%)
+          </p>
+        )}
       </div>
 
       <div className="tl-sheet-meta">
@@ -266,20 +308,25 @@ function S1aSheet({
       <table className="tl-book-table">
         <thead>
           <tr>
-            <th style={{ width: 120 }}>Ngày tháng</th>
-            <th>Diễn giải</th>
-            <th className="is-amount">Số tiền</th>
+            <th colSpan={2}>Chứng từ</th>
+            <th rowSpan={2}>Diễn giải</th>
+            <th rowSpan={2} className="is-amount">Số tiền</th>
+          </tr>
+          <tr>
+            <th className="is-docno">Số hiệu</th>
+            <th className="is-date">Ngày, tháng</th>
           </tr>
           <tr className="is-codes">
             <th>A</th>
             <th>B</th>
+            <th>C</th>
             <th style={{ textAlign: "center" }}>1</th>
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={3} style={{ textAlign: "center", color: "#6b7280", padding: 20 }}>
+              <td colSpan={4} style={{ textAlign: "center", color: "#6b7280", padding: 20 }}>
                 Không có doanh thu vào sổ trong kỳ đã chọn.
               </td>
             </tr>
@@ -293,6 +340,7 @@ function S1aSheet({
                   if (mode === "DAILY" && onPickDay) onPickDay(row.date);
                 }}
               >
+                <td className="is-docno">{row.document_no || "—"}</td>
                 <td className="is-date">{dateText(row.date)}</td>
                 <td>{row.description}</td>
                 <td className="is-amount">{n(Math.round(row.amount))}</td>
@@ -300,10 +348,29 @@ function S1aSheet({
             ))
           )}
           <tr className="is-total">
-            <td />
+            <td colSpan={2} />
             <td>Tổng cộng</td>
             <td className="is-amount">{n(Math.round(totalAmount))}</td>
           </tr>
+          {showTaxRows && (
+            <>
+              <tr className="is-tax">
+                <td colSpan={2} />
+                <td>Thuế GTGT phải nộp ({formatRate(vatRate)}%)</td>
+                <td className="is-amount">{n(Math.round(vatAmount))}</td>
+              </tr>
+              <tr className="is-tax">
+                <td colSpan={2} />
+                <td>Thuế TNCN phải nộp ({formatRate(pitRate)}%)</td>
+                <td className="is-amount">{n(Math.round(pitAmount))}</td>
+              </tr>
+              <tr className="is-tax-total">
+                <td colSpan={2} />
+                <td>Tổng thuế phải nộp (ước tính kỳ)</td>
+                <td className="is-amount">{n(Math.round(totalTax))}</td>
+              </tr>
+            </>
+          )}
         </tbody>
       </table>
 
@@ -311,7 +378,16 @@ function S1aSheet({
         Đối chiếu POS · Đã loại {n(excludedCount)} đơn · Tổng tiền đã loại {money(excludedAmount)}
       </div>
       <div className="tl-sheet-note">
-        Lưu trữ tối thiểu 05 năm (bản giấy hoặc điện tử). Dùng làm căn cứ lập thông báo doanh thu năm (mẫu 01/TKN-CNKD).
+        Lưu trữ tối thiểu 05 năm (bản giấy hoặc điện tử) theo Thông tư 152/2025/TT-BTC. Dùng làm căn cứ lập tờ khai thuế (mẫu 01/CNKD).
+        {tax && (
+          <>
+            {" "}
+            Lũy kế năm (trừ mức miễn TNCN {money(tax.pit_exempt_annual)}/năm): GTGT ước tính{" "}
+            <strong>{money(tax.ytd_vat_amount)}</strong> · doanh thu tính TNCN{" "}
+            <strong>{money(tax.ytd_pit_taxable)}</strong> · TNCN ước tính{" "}
+            <strong>{money(tax.ytd_pit_amount)}</strong>.
+          </>
+        )}
       </div>
 
       <div className="tl-sheet-sign">
@@ -412,7 +488,13 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             setMode(data.header.default_grouping);
           }
         }
-        settingsForm.setFieldsValue({ ...data.header, annual_threshold: String(data.header.annual_threshold) });
+        settingsForm.setFieldsValue({
+          ...data.header,
+          industry_name: data.header.industry_name ?? "Dịch vụ ăn uống",
+          vat_rate: data.header.vat_rate ?? 3,
+          pit_rate: data.header.pit_rate ?? 1.5,
+          annual_threshold: String(data.header.annual_threshold),
+        });
       })
       .catch((e: Error) => {
         if (!controller.signal.aborted) setSummaryError(e.message);
@@ -493,8 +575,8 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       a.href = url;
       a.download =
         kind === "book"
-          ? `S1a-HKD_${range.start}_${range.end}.csv`
-          : `Doi-chieu-S1a-HKD_${range.start}_${range.end}.csv`;
+          ? `S2a-HKD_${range.start}_${range.end}.csv`
+          : `Doi-chieu-S2a-HKD_${range.start}_${range.end}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (e) {
@@ -547,7 +629,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       });
       setSnapshotModalOpen(false);
       setSnapshotNote("");
-      msg.success("Đã lưu bản chốt sổ S1a-HKD.");
+      msg.success("Đã lưu bản chốt sổ S2a-HKD.");
       reload();
     } catch (e) {
       msg.error(e instanceof Error ? e.message : "Không lưu được bản chốt.");
@@ -575,7 +657,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...values, annual_threshold: annualThreshold }),
       });
-      msg.success("Đã lưu thông tin đầu sổ S1a-HKD.");
+      msg.success("Đã lưu thông tin đầu sổ S2a-HKD.");
       reload();
     } catch (e) {
       msg.error(e instanceof Error ? e.message : "Không lưu được cài đặt.");
@@ -589,17 +671,29 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       title: "Mã đơn",
       dataIndex: "order_code",
       width: 110,
-      render: (code: string, row) => (
-        <div>
-          <strong>{code}</strong>
+      render: (code: string, row) => {
+        const einvRef = row.einvoice_number
+          ? (row.einvoice_series ? `${row.einvoice_series}-${row.einvoice_number}` : row.einvoice_number)
+          : "";
+        return (
           <div>
-            <Button type="link" size="small" onClick={() => setHistoryOrder(row)}>
-              Lịch sử
-            </Button>
+            <strong>{code}</strong>
+            {einvRef && (
+              <div>
+                <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                  HĐĐT: {einvRef}
+                </Tag>
+              </div>
+            )}
+            <div>
+              <Button type="link" size="small" onClick={() => setHistoryOrder(row)}>
+                Lịch sử
+              </Button>
+            </div>
+            <div style={{ fontSize: 12, color: "#6b7280" }}>{dateText(row.order_time)}</div>
           </div>
-          <div style={{ fontSize: 12, color: "#6b7280" }}>{dateText(row.order_time)}</div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: "Bàn / Khách",
@@ -639,7 +733,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
       ),
     },
     {
-      title: "Vào sổ S1a",
+      title: "Vào sổ S2a",
       width: 110,
       align: "center",
       render: (_, row) => (
@@ -705,7 +799,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
     <div className="tl">
       {contextHolder}
       <div className="tl-head">
-        <h2>Sổ kế toán đầu ra (S1a-HKD)</h2>
+        <h2>Sổ kế toán đầu ra (S2a-HKD)</h2>
         <div className="tl-tools">
           <DatePicker.RangePicker
             format="DD/MM/YYYY"
@@ -755,7 +849,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
               items: [
                 {
                   key: "book",
-                  label: "Xuất sổ S1a-HKD (CSV)",
+                  label: "Xuất sổ S2a-HKD (CSV)",
                   onClick: () => downloadCsv("book"),
                 },
                 {
@@ -769,7 +863,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             <Button icon={<DownloadOutlined />}>Xuất CSV</Button>
           </Dropdown>
           <Button type="primary" icon={<PrinterOutlined />} onClick={() => window.print()}>
-            In S1a-HKD
+            In S2a-HKD
           </Button>
         </div>
       </div>
@@ -778,7 +872,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         <Alert
           type="info"
           showIcon
-          message={`Sổ S1a-HKD tính theo ngày lịch từ 00:00. Báo cáo kinh doanh chuyển ngày lúc ${cutoff}, nên số liệu trong ngày có thể khác nhau.`}
+          message={`Sổ S2a-HKD tính theo ngày lịch từ 00:00. Báo cáo kinh doanh chuyển ngày lúc ${cutoff}, nên số liệu trong ngày có thể khác nhau.`}
         />
       )}
       {summaryError && (
@@ -798,9 +892,14 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
           </div>
           <div className="tl-metric is-primary">
-            <small>Doanh thu vào sổ S1a-HKD</small>
+            <small>Doanh thu vào sổ S2a-HKD</small>
             <strong>{money(summary.totals.ledger_revenue)}</strong>
             <span>{n(summary.totals.included_orders)} đơn tính sổ</span>
+            {summary.tax && (
+              <span>
+                Thuế ước tính: GTGT {money(summary.tax.vat_amount)} · TNCN {money(summary.tax.pit_amount)}
+              </span>
+            )}
           </div>
           <div className="tl-metric">
             <small>POS lũy kế năm {summary.ytd.year}</small>
@@ -844,10 +943,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
           items={[
             {
               key: "book",
-              label: "Sổ S1a-HKD",
+              label: "Sổ S2a-HKD",
               children: summaryLoading && !summary ? (
                 <div style={{ padding: 40, textAlign: "center" }}>
-                  <Spin /> Đang tổng hợp sổ S1a-HKD…
+                  <Spin /> Đang tổng hợp sổ S2a-HKD…
                 </div>
               ) : summary ? (
                 <>
@@ -868,11 +967,12 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         : "Hiển thị từng đơn đã ghi vào sổ."}
                     </span>
                   </div>
-                  <S1aSheet
+                  <S2aSheet
                     bookCode={summary.book_code}
                     legalRef={summary.legal_ref}
                     period={summary.period}
                     header={summary.header}
+                    tax={summary.tax}
                     rows={summary.rows}
                     totalAmount={summary.totals.ledger_revenue}
                     excludedAmount={summary.totals.excluded_revenue}
@@ -1017,7 +1117,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
               children: (
                 <div style={{ display: "grid", gap: 20 }}>
                   <div>
-                    <h3 style={{ marginTop: 0 }}>Thông tin đầu sổ S1a-HKD</h3>
+                    <h3 style={{ marginTop: 0 }}>Thông tin đầu sổ S2a-HKD</h3>
                     <Form
                       form={settingsForm}
                       layout="vertical"
@@ -1041,12 +1141,35 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         <Input maxLength={120} />
                       </Form.Item>
                       <Form.Item
+                        label="Nhóm ngành nghề"
+                        name="industry_name"
+                        rules={[{ required: true, whitespace: true, message: "Nhập nhóm ngành nghề" }]}
+                      >
+                        <Input maxLength={120} placeholder="Ví dụ: Dịch vụ ăn uống" />
+                      </Form.Item>
+                      <Space size="middle" wrap>
+                        <Form.Item
+                          label="Thuế suất GTGT (%)"
+                          name="vat_rate"
+                          rules={[{ required: true, type: "number", min: 0, max: 20, message: "0–20%" }]}
+                        >
+                          <InputNumber min={0} max={20} step={0.5} style={{ width: 150 }} />
+                        </Form.Item>
+                        <Form.Item
+                          label="Thuế suất TNCN (%)"
+                          name="pit_rate"
+                          rules={[{ required: true, type: "number", min: 0, max: 20, message: "0–20%" }]}
+                        >
+                          <InputNumber min={0} max={20} step={0.5} style={{ width: 150 }} />
+                        </Form.Item>
+                      </Space>
+                      <Form.Item
                         label="Ngưỡng doanh thu năm theo dõi (đ)"
                         name="annual_threshold"
-                        extra="Theo tổng doanh thu POS từ đầu năm, gồm cả các đơn đã loại. Cảnh báo từ 80% ngưỡng."
+                        extra="Mặc định 3 tỷ đồng (ngưỡng chuyển sang bộ 4 sổ S2b–S2e). Cảnh báo từ 80% ngưỡng theo tổng doanh thu POS từ đầu năm."
                         rules={[{
                           required: true, type: "number", transform: parseThreshold,
-                          message: "Nhập số đồng nguyên từ 1 đến 100.000.000.000, ví dụ 800.000.000.",
+                          message: "Nhập số đồng nguyên từ 1 đến 100.000.000.000, ví dụ 3.000.000.000.",
                         }]}
                       >
                         <DongInput style={{ width: "100%" }} step={100_000_000} />
@@ -1094,7 +1217,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                             v === "DAILY" ? <Tag>Theo ngày</Tag> : <Tag color="blue">Theo đơn</Tag>,
                         },
                         {
-                          title: "Vào sổ S1a-HKD",
+                          title: "Vào sổ S2a-HKD",
                           dataIndex: "ledger_revenue",
                           align: "right",
                           render: (v: number) => <strong>{money(v)}</strong>,
@@ -1138,7 +1261,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         <DecisionHistory order={historyOrder} onClose={() => setHistoryOrder(null)} />
       )}
       <Modal
-        title={`Loại ${Array.isArray(exclusion) ? exclusion.length + " đơn" : exclusion?.order_code ?? ""} khỏi sổ S1a-HKD`}
+        title={`Loại ${Array.isArray(exclusion) ? exclusion.length + " đơn" : exclusion?.order_code ?? ""} khỏi sổ S2a-HKD`}
         open={exclusion !== null}
         onCancel={() => setExclusion(null)}
         onOk={() => exclusion && saveDecision(exclusion, "EXCLUDE", reason)}
@@ -1161,7 +1284,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
 
       {/* Create Snapshot Modal */}
       <Modal
-        title="Chốt kỳ sổ S1a-HKD"
+        title="Chốt kỳ sổ S2a-HKD"
         open={snapshotModalOpen}
         onCancel={() => setSnapshotModalOpen(false)}
         onOk={saveSnapshot}
@@ -1197,7 +1320,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         className="tl-snapshot-modal"
         title={
           viewingSnapshot
-            ? `Bản chốt sổ S1a-HKD (${dateText(viewingSnapshot.period_start)} – ${dateText(viewingSnapshot.period_end)})`
+            ? `Bản chốt sổ ${viewingSnapshot.book_code} (${dateText(viewingSnapshot.period_start)} – ${dateText(viewingSnapshot.period_end)})`
             : "Bản chốt sổ"
         }
         open={viewingSnapshot !== null}
@@ -1213,7 +1336,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
         ]}
       >
         {viewingSnapshot && (
-          <S1aSheet
+          <S2aSheet
             bookCode={viewingSnapshot.book_code}
             legalRef="Ban hành kèm theo Thông tư số 152/2025/TT-BTC"
             period={{
@@ -1221,6 +1344,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
               end: viewingSnapshot.period_end,
             }}
             header={viewingSnapshot.header_info}
+            tax={viewingSnapshot.rows_snapshot.tax}
             rows={viewingSnapshot.rows_snapshot.rows}
             totalAmount={viewingSnapshot.ledger_revenue}
             excludedAmount={viewingSnapshot.excluded_revenue}
