@@ -587,8 +587,65 @@
   gap: 8px;
 }
 
+/* Buyer Form */
+.invoice-buyer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invoice-buyer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.invoice-buyer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.invoice-buyer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+  min-width: 0;
+}
+
+.invoice-buyer-full {
+  grid-column: 1 / -1;
+}
+
+.invoice-tax-note {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.invoice-tax-note.is-success {
+  color: #15803d;
+}
+
+.invoice-tax-note.is-warning {
+  color: #b45309;
+}
+
+.invoice-tax-note.is-error {
+  color: #cf1322;
+}
+
 @media (max-width: 720px) {
   .einv-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .invoice-buyer-grid {
     grid-template-columns: 1fr;
   }
 

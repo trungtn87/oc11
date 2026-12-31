@@ -605,7 +605,7 @@ def test_pay_order_with_item_surcharges_and_einvoice_enqueues_cloud_sync(tmp_pat
 
         preview = client.get(f"/api/einvoice/orders/{order_id}/preview").json()
         assert preview["invoice"]["status"] == "DRAFT"
-        assert preview["customer"]["name"] == "Khách lẻ"
+        assert preview["customer"]["name"] == "Bán cho người tiêu dùng"
 
     with connect() as db:
         outbox_rows = db.execute(

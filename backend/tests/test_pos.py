@@ -670,7 +670,7 @@ def test_pos_invoice_request_is_draft_after_cash_payment(tmp_path, monkeypatch):
         assert paid.json()["has_einvoice"] is False
         assert paid.json()["customer_id"] is None
         preview = client.get(f"/api/einvoice/orders/{order['id']}/preview").json()
-        assert preview["customer"]["name"] == "Khách lẻ"
+        assert preview["customer"]["name"] == "Bán cho người tiêu dùng"
         missing_address = client.post("/api/pos/customers", json={
             "name": "Công ty ABC", "customer_type": "ORGANIZATION",
             "tax_code": "0123456789",

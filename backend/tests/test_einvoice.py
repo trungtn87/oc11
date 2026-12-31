@@ -238,7 +238,9 @@ def test_order_without_customer_defaults_to_walk_in_buyer(tmp_path, monkeypatch)
         assert created.status_code == 201, created.text
         preview = client.get(f"/api/einvoice/orders/{order['id']}/preview").json()
         assert preview["customer"]["id"] is None
-        assert preview["customer"]["name"] == "Khách lẻ"
+        assert preview["customer"]["name"] == "Bán cho người tiêu dùng"
+        assert preview["customer"]["address"] == "Bán cho người tiêu dùng"
+        assert preview["customer"]["contact_name"] == "Bán cho người tiêu dùng"
         assert preview["customer"]["type"] == "PERSON"
         assert preview["can_publish"] is False
 
@@ -481,9 +483,9 @@ def test_quick_pos_tick_and_web_buyer_update_for_cash_bank_and_debt(shop):
         created[method] = oid
 
     rows = {r["sales_order_id"]: r for r in client.get("/api/einvoice/records").json()["rows"]}
-    assert rows[created["CASH"]]["buyer"] == "Khách lẻ"
+    assert rows[created["CASH"]]["buyer"] == "Bán cho người tiêu dùng"
     assert rows[created["CASH"]]["settlement_status"] == "PAID"
-    assert rows[created["BANK"]]["buyer"] == "Khách lẻ"
+    assert rows[created["BANK"]]["buyer"] == "Bán cho người tiêu dùng"
     assert rows[created["BANK"]]["settlement_status"] == "PAID"
     assert rows[created["DEBT"]]["buyer"] == "Khách nợ A"
     assert rows[created["DEBT"]]["settlement_status"] == "DEBT"
@@ -531,3 +533,79 @@ def test_quick_pos_tick_and_web_buyer_update_for_cash_bank_and_debt(shop):
     assert client.put(f"/api/einvoice/records/{rows[created['BANK']]['id']}/buyer", json={
         "customer_type": "PERSON", "name": "Không sửa được"
     }).status_code == 409
+
+
+def test_tax_lookup_success_cache_and_errors(monkeypatch, cashier_client):
+    import httpx
+    from backend.app import einvoice
+
+    monkeypatch.setattr(einvoice, "_TAX_CACHE", {})
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, behavior):
+            self.behavior = behavior
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            calls.append(url)
+            return self.behavior(url)
+
+    def ok_behavior(_url):
+        return FakeResponse(200, {
+            "code": "00",
+            "desc": "Success",
+            "data": {
+                "id": "4800105746",
+                "name": "CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10",
+                "address": "Lô 15, MB_TMDV, Tổ dân phố Phan Thanh, Phường Thục Phán, Cao Bằng",
+                "internationalName": None,
+                "shortName": None,
+                "status": "NNT đang hoạt động",
+            },
+        })
+
+    monkeypatch.setattr(einvoice, "client_for_tax_lookup", lambda: FakeClient(ok_behavior))
+    with local_client() as client:
+        assert client.get("/api/einvoice/tax-lookup/abc").status_code == 422
+        assert client.get("/api/einvoice/tax-lookup/12345").status_code == 422
+        first = client.get("/api/einvoice/tax-lookup/4800105746")
+        assert first.status_code == 200, first.text
+        data = first.json()
+        assert data["tax_code"] == "4800105746"
+        assert data["name"] == "CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10"
+        assert data["address"] == "Lô 15, MB_TMDV, Tổ dân phố Phan Thanh, Phường Thục Phán, Cao Bằng"
+        assert data["source"] == "vietqr"
+        assert data["cached"] is False
+        second = client.get("/api/einvoice/tax-lookup/4800105746")
+        assert second.status_code == 200
+        assert second.json()["cached"] is True
+        assert calls == ["https://api.vietqr.io/v2/business/4800105746"]
+
+        def not_found(_url):
+            return FakeResponse(200, {"code": "51", "desc": "Not found", "data": None})
+
+        monkeypatch.setattr(einvoice, "client_for_tax_lookup", lambda: FakeClient(not_found))
+        assert client.get("/api/einvoice/tax-lookup/0109999999").status_code == 404
+
+        def upstream_down(_url):
+            raise httpx.ConnectError("network down")
+
+        monkeypatch.setattr(einvoice, "client_for_tax_lookup", lambda: FakeClient(upstream_down))
+        assert client.get("/api/einvoice/tax-lookup/0108888888").status_code == 502
+
+    remote = cashier_client(app, client=("192.168.1.42", 50000))
+    assert remote.get("/api/einvoice/tax-lookup/4800105746").status_code == 403
