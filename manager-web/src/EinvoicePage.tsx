@@ -735,7 +735,9 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                     <Button size="small" onClick={() => show(r)}>Xử lý</Button>
                     {directReady && r.status === "DRAFT" && r.lookup_code ? (
                       <Button
+                        key="refresh"
                         size="small"
+                        aria-label="Tra trạng thái"
                         loading={actionInvoiceId === r.id}
                         onClick={() => void refreshDirectRecord(r.id, r.sales_order_id)}
                       >
@@ -743,9 +745,11 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                       </Button>
                     ) : canDemoIssue(r) ? (
                       <Button
+                        key="issue"
                         size="small"
                         type="primary"
                         ghost={!isLiveProd}
+                        aria-label={directReady && isLiveProd ? "Phát hành" : "Phát hành DEMO"}
                         loading={actionInvoiceId === r.id}
                         onClick={() => {
                           if (directReady) {
@@ -926,7 +930,9 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               )}
               {preview.invoice.status === "DRAFT" && directReady && preview.invoice.lookup_code ? (
                 <Button
+                  key="modal-refresh"
                   type="primary"
+                  aria-label="Tra trạng thái CQT"
                   loading={actionInvoiceId === preview.invoice.id}
                   disabled={saving}
                   onClick={() => void refreshDirectRecord(preview.invoice.id, preview.sales_order_id)}
@@ -935,7 +941,9 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 </Button>
               ) : preview.invoice.status === "DRAFT" ? (
                 <Button
+                  key="modal-issue"
                   type="primary"
+                  aria-label={directReady && isLiveProd ? "Phát hành Mắt Bão" : "Phát hành Mắt Bão DEMO"}
                   loading={actionInvoiceId === preview.invoice.id}
                   disabled={saving || !previewCanDemoIssue}
                   onClick={() => {

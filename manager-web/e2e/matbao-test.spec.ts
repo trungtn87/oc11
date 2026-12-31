@@ -100,7 +100,7 @@ test("Settings saves einvoice.env config locally and tests connection", async ({
   await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
   await page.getByRole("tab", { name: "Kết nối HĐĐT" }).click();
   await expect(page.getByText("Cấu hình API Mắt Bão cục bộ (einvoice.env)")).toBeVisible();
-  await page.getByLabel("Chế độ").click();
+  await page.locator(".ant-select-selector").filter({ hasText: "Thử nghiệm (DEMO)" }).click();
   await page.locator(".ant-select-item-option").filter({ hasText: "Chính thức (PRODUCTION)" }).click();
   await page.getByLabel("URL API Mắt Bão").fill("https://api-hddt.matbao.in/api/");
   await page.getByLabel("Ký hiệu").fill("C26MHS");

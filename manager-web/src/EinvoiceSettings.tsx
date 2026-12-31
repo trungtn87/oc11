@@ -193,14 +193,14 @@ function MatBaoEnvCard() {
   if (!envCfg) return null;
 
   return (
-    <Card
-      title="Cấu hình API Mắt Bão cục bộ (einvoice.env)"
-      extra={
-        <Space size={6} wrap>
-          <Tag color={envCfg.mode === "PRODUCTION" ? "green" : "blue"}>
+    <Card title="Cấu hình API Mắt Bão cục bộ (einvoice.env)">
+      {holder}
+      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+        <Space size={8} wrap>
+          <Tag color={envCfg.mode === "PRODUCTION" ? "green" : "blue"} style={{ marginInlineEnd: 0 }}>
             {envCfg.mode === "PRODUCTION" ? "Chính thức" : "Thử nghiệm (DEMO)"}
           </Tag>
-          <Tag color={envCfg.ready ? "green" : "orange"}>
+          <Tag color={envCfg.ready ? "green" : "orange"} style={{ marginInlineEnd: 0 }}>
             {envCfg.ready ? "Đã cấu hình đủ" : "Chưa đủ thông tin"}
           </Tag>
           <Button
@@ -212,10 +212,6 @@ function MatBaoEnvCard() {
             Tải lại từ file
           </Button>
         </Space>
-      }
-    >
-      {holder}
-      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         <Alert
           type="info"
           showIcon
