@@ -122,7 +122,10 @@ def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
     ]
     if tpl.show_table:
         if order.get("order_type") == "DINE_IN":
-            result.extend(_rows("Bàn: " + str(order.get("table_name") or "")
+            table_name = str(order.get("table_name") or "")
+            if kind in ("KITCHEN", "CHECK") and table_name and order.get("is_new_table_after_move"):
+                table_name += " (mới)"
+            result.extend(_rows("Bàn: " + table_name
                                 + "  (" + str(order.get("area_name") or "") + ")"))
         else:
             result.append("MANG VỀ")

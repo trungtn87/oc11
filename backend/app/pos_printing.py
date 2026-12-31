@@ -70,8 +70,13 @@ def reduced_items(current: list[dict], printed_snapshots: list[dict]) -> list[di
     return list(reversed(removed))
 
 
-def reduction_slip(order, items: list[dict], sent_at: str, *, check: bool) -> str:
-    place = " / ".join(v for v in (order["area_name"], order["table_name"]) if v)
+def reduction_slip(
+    order, items: list[dict], sent_at: str, *, check: bool, is_new_table: bool = False,
+) -> str:
+    table_name = order["table_name"]
+    if is_new_table and table_name:
+        table_name = f"{table_name} (mới)"
+    place = " / ".join(v for v in (order["area_name"], table_name) if v)
     lines = [
         "ỐC 11 - GIẢM MÓN", "KIỂM ĐỒ" if check else "BẾP", "=" * 32,
         f"Mã đơn: {order['order_code']}", f"Bàn: {place or 'Mang về'}",
