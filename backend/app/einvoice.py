@@ -14,6 +14,7 @@ from .backup import request_backup
 from .database import connect
 from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
+from .matbao_live import router as matbao_live_router
 from .matbao_test import router as matbao_router
 
 router = APIRouter(prefix="/api/einvoice", tags=["einvoice"])
@@ -391,4 +392,5 @@ def sandbox_local(request: Request, response: Response):
 
 
 admin.include_router(matbao_router, dependencies=[Depends(sandbox_local)])
+admin.include_router(matbao_live_router, dependencies=[Depends(sandbox_local)])
 router.include_router(admin)

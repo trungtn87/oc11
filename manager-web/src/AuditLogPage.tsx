@@ -20,6 +20,7 @@ const settings: Record<string, string> = {
   payments: "Thanh toán", recipes: "Định lượng", printing: "Máy in",
   print_templates: "Mẫu in", kitchen_items: "Món in bếp", einvoice: "Hóa đơn điện tử",
   einvoice_profile: "Kết nối HĐĐT", einvoice_selection: "Chọn kết nối HĐĐT",
+  einvoice_matbao_env: "Cấu hình API Mắt Bão (.env)",
   android_approve: "Duyệt điện thoại", android_revoke: "Ngắt điện thoại",
 };
 

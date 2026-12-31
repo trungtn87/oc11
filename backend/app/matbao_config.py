@@ -1,0 +1,249 @@
+"""Local .env configuration for Mắt Bão e-invoice API.
+
+Settings live in `data/einvoice.env` (or `OC11_EINVOICE_ENV_PATH` override) so
+operators can update URL, mode, template, series, or credentials either from
+Web Admin -> Cài đặt -> Kết nối HĐĐT or by editing the file directly on disk.
+Secrets are never synced to cloud D1 and never returned by public getters.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from typing import Literal
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+
+from .settings import get_data_dir
+
+DEFAULT_DEMO_URL = "https://demo-api-hddt.matbao.in:11443/api/"
+DEFAULT_TEMPLATE_CODE = "2"
+DEFAULT_INVOICE_SERIES = "C26MTT"
+
+_lock = RLock()
+_ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+
+
+def get_env_path() -> Path:
+    override = os.getenv("OC11_EINVOICE_ENV_PATH")
+    if override:
+        return Path(override)
+    return get_data_dir() / "einvoice.env"
+
+
+@dataclass(frozen=True)
+class MatBaoEnvConfig:
+    mode: Literal["DEMO", "PRODUCTION"]
+    api_url: str
+    tax_code: str
+    username: str
+    password: str
+    template_code: str
+    invoice_series: str
+    env_path: str
+    file_exists: bool
+
+    @property
+    def ready(self) -> bool:
+        return bool(
+            _valid_https_url(self.api_url)
+            and self.tax_code
+            and self.username
+            and self.password
+            and self.template_code
+            and self.invoice_series
+        )
+
+
+def _valid_https_url(url: str) -> bool:
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parts = urlsplit(url)
+    return parts.scheme == "https" and bool(parts.netloc) and not parts.query and not parts.fragment
+
+
+def _normalize_api_url(raw: str) -> str:
+    url = raw.strip()
+    if not url:
+        return ""
+    if not url.endswith("/"):
+        url += "/"
+    return url
+
+
+def _reject_control(value: str, label: str, max_len: int) -> str:
+    if len(value) > max_len:
+        raise HTTPException(422, f"{label} quá dài (tối đa {max_len} ký tự).")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise HTTPException(422, f"{label} chứa ký tự điều khiển không hợp lệ.")
+    return value
+
+
+def _parse_value(raw: str) -> str:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        inner = text[1:-1]
+        out: list[str] = []
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner) and inner[i + 1] in ('"', "\\"):
+                out.append(inner[i + 1])
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1]
+    if " #" in text:
+        text = text.split(" #", 1)[0].rstrip()
+    return text
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    content = path.read_text(encoding="utf-8-sig")
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _ENV_LINE_RE.match(stripped)
+        if match:
+            values[match.group(1)] = _parse_value(match.group(2))
+    return values
+
+
+def _format_value(value: str) -> str:
+    if not value:
+        return ""
+    needs_quotes = (
+        value != value.strip()
+        or any(ch.isspace() or ch in ('#', '"', "'", "\\") for ch in value)
+    )
+    if not needs_quotes:
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _lookup(file_values: dict[str, str], key: str, default: str = "") -> str:
+    if key in file_values:
+        return file_values[key].strip()
+    env_val = os.getenv(key)
+    if env_val is not None:
+        return env_val.strip()
+    return default
+
+
+def load_matbao_config() -> MatBaoEnvConfig:
+    with _lock:
+        path = get_env_path()
+        file_exists = path.is_file()
+        raw = _read_env_file(path)
+
+    mode_raw = _lookup(raw, "MATBAO_MODE", "DEMO").upper()
+    mode: Literal["DEMO", "PRODUCTION"] = "PRODUCTION" if mode_raw == "PRODUCTION" else "DEMO"
+    default_url = DEFAULT_DEMO_URL if mode == "DEMO" else ""
+    api_url = _normalize_api_url(_lookup(raw, "MATBAO_API_URL", default_url))
+    tax_code = _lookup(raw, "MATBAO_TAX_CODE")
+    username = _lookup(raw, "MATBAO_API_USER")
+    password = raw["MATBAO_API_PASSWORD"] if "MATBAO_API_PASSWORD" in raw else (os.getenv("MATBAO_API_PASSWORD") or "")
+    template_code = _lookup(raw, "MATBAO_TEMPLATE_CODE", DEFAULT_TEMPLATE_CODE)
+    invoice_series = _lookup(raw, "MATBAO_INVOICE_SERIES", DEFAULT_INVOICE_SERIES)
+
+    return MatBaoEnvConfig(
+        mode=mode,
+        api_url=api_url,
+        tax_code=tax_code,
+        username=username,
+        password=password,
+        template_code=template_code,
+        invoice_series=invoice_series,
+        env_path=str(path),
+        file_exists=file_exists,
+    )
+
+
+def save_matbao_config(
+    *,
+    mode: Literal["DEMO", "PRODUCTION"],
+    api_url: str,
+    tax_code: str,
+    username: str,
+    password: str | None = None,
+    template_code: str,
+    invoice_series: str,
+    clear_password: bool = False,
+) -> MatBaoEnvConfig:
+    if mode not in ("DEMO", "PRODUCTION"):
+        raise HTTPException(422, "Chế độ phải là DEMO hoặc PRODUCTION.")
+    norm_url = _normalize_api_url(_reject_control(api_url.strip(), "URL API", 300))
+    if not _valid_https_url(norm_url):
+        raise HTTPException(422, "URL API phải bắt đầu bằng https:// và không chứa khoảng trắng hay tham số.")
+    clean_tax = _reject_control(tax_code.strip(), "Mã số thuế", 40)
+    clean_user = _reject_control(username.strip(), "Tên đăng nhập API", 256)
+    clean_tpl = _reject_control(template_code.strip(), "Mẫu số hóa đơn", 40)
+    clean_series = _reject_control(invoice_series.strip(), "Ký hiệu hóa đơn", 40)
+    if not clean_tpl:
+        raise HTTPException(422, "Vui lòng nhập Mẫu số hóa đơn (VD: 2).")
+    if not clean_series:
+        raise HTTPException(422, "Vui lòng nhập Ký hiệu hóa đơn (VD: C26MTT hoặc C27MHS).")
+
+    with _lock:
+        current = load_matbao_config()
+        if clear_password:
+            final_password = ""
+        elif password is not None:
+            final_password = _reject_control(password, "Mật khẩu API", 256)
+        else:
+            final_password = current.password
+
+        path = get_env_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            "# Cấu hình API hóa đơn điện tử Mắt Bão (chỉ lưu cục bộ trên máy thu ngân).",
+            "# Có thể sửa trực tiếp file này bằng Notepad hoặc trong Cài đặt -> Kết nối HĐĐT.",
+            "# Thay đổi có hiệu lực ngay, KHÔNG đồng bộ lên cloud và KHÔNG cần sửa code.",
+            "",
+            f"MATBAO_MODE={_format_value(mode)}",
+            f"MATBAO_API_URL={_format_value(norm_url)}",
+            f"MATBAO_TEMPLATE_CODE={_format_value(clean_tpl)}",
+            f"MATBAO_INVOICE_SERIES={_format_value(clean_series)}",
+            f"MATBAO_TAX_CODE={_format_value(clean_tax)}",
+            f"MATBAO_API_USER={_format_value(clean_user)}",
+            f"MATBAO_API_PASSWORD={_format_value(final_password)}",
+            "",
+        ]
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".env.tmp", delete=False
+        ) as handle:
+            temp = Path(handle.name)
+            handle.write("\n".join(lines))
+        try:
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    return load_matbao_config()
+
+
+def public_config(cfg: MatBaoEnvConfig) -> dict:
+    return {
+        "mode": cfg.mode,
+        "api_url": cfg.api_url,
+        "tax_code": cfg.tax_code,
+        "username": cfg.username,
+        "template_code": cfg.template_code,
+        "invoice_series": cfg.invoice_series,
+        "has_password": bool(cfg.password),
+        "ready": cfg.ready,
+        "env_path": cfg.env_path,
+        "file_exists": cfg.file_exists,
+    }

@@ -62,15 +62,18 @@ def vnd_words(total: int) -> str:
 
 
 def payload(ref: str, day: str, payment: str, lines: list[Line],
-            discount: int = 0, discount_reason: str | None = None):
+            discount: int = 0, discount_reason: str | None = None,
+            *, template: str = "2", series: str = SERIES,
+            buyer: dict | None = None, is_demo: bool = True):
     items = []
     for i, line in enumerate(lines, 1):
         qty = Decimal(str(line.quantity))
         if (len(line.name) > 500 or len(line.unit) > 50 or i > 9999
                 or qty >= 10**15 or qty != qty.quantize(Decimal("0.000001"))):
-            raise HTTPException(422, "Tên, đơn vị hoặc số lượng vượt giới hạn của Mắt Bão DEMO.")
+            raise HTTPException(422, "Tên, đơn vị hoặc số lượng vượt giới hạn của Mắt Bão.")
         amount = line.gross
-        items.append(dict(TChat=1, STT=i, MHHDVu=f"OC11TEST{i}", THHDVu=line.name,
+        items.append(dict(TChat=1, STT=i, MHHDVu=(f"OC11TEST{i}" if is_demo else f"OC11{i}"),
+                          THHDVu=line.name,
                           DVTinh=line.unit, SLuong=line.quantity, DGia=line.price, ThTienChuaCK=amount,
                           TLCKhau=0, STCKhau=0, ThTien=amount, TSuat=-2, TThue=0, TgTien=amount))
     gross_total = sum(x["TgTien"] for x in items)
@@ -86,12 +89,28 @@ def payload(ref: str, day: str, payment: str, lines: list[Line],
             TLCKhau=0, STCKhau=0, ThTien=discount, TSuat=-2, TThue=0, TgTien=discount,
         ))
     net_total = gross_total - discount
-    return dict(KHMSHDon="2", KHHDon=SERIES, MaTraCuu=ref, MTChieu=ref,
+    body = dict(KHMSHDon=template, KHHDon=series, MaTraCuu=ref, MTChieu=ref,
                 KTraMTChieuTrung=1, KTraMaTraCuuTrung=0, NLap=day+"T00:00:00",
                 LoaiHDon=1, TCHDon=0, LoaiTraHang=0, DVTTe=704, TGia=1, HTTToan=payment,
-                NMua_Ten="Khách lẻ mẫu OC11 DEMO", GChu="OC11 DEMO - Hóa đơn thử",
                 DSHHDVu=items, TTCKTMai=discount, TGTKhac=0, TgThTien=net_total, TgTThue=0,
                 TgTTTBSo=net_total, TgTTTBChu=vnd_words(net_total))
+    if is_demo:
+        body["NMua_Ten"] = "Khách lẻ mẫu OC11 DEMO"
+        body["GChu"] = "OC11 DEMO - Hóa đơn thử"
+    else:
+        b = buyer or {}
+        body["NMua_Ten"] = str(b.get("name") or "").strip() or "Bán cho người tiêu dùng"
+        for src_key, dst_key in (
+            ("address", "NMua_DChi"),
+            ("tax_code", "NMua_MST"),
+            ("contact_name", "NMua_HVTNMHang"),
+            ("email", "NMua_DCTDTu"),
+            ("phone", "NMua_SDThoai"),
+        ):
+            val = str(b.get(src_key) or "").strip()
+            if val:
+                body[dst_key] = val
+    return body
 
 
 def invalid():
@@ -115,13 +134,13 @@ def client_for_request():
     return httpx.Client(timeout=35, follow_redirects=False)
 
 
-def call(path, body=None, token=None):
+def call(path, body=None, token=None, *, base_url: str = BASE):
     headers = {"Accept-Encoding": "identity"}
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
         with client_for_request() as client:
-            with client.stream("GET" if body is None else "POST", BASE + path,
+            with client.stream("GET" if body is None else "POST", base_url + path,
                                json=body, headers=headers,
                                timeout=100 if path == "invoice/download-invoice" else 35) as res:
                 if res.status_code in (401, 403):
@@ -138,20 +157,22 @@ def call(path, body=None, token=None):
         raise HTTPException(502, "Không đọc được kết quả Mắt Bão DEMO. Hãy tra lại theo mã.") from None
 
 
-def login(credentials):
-    result = call("auth/login", credentials)
+def login(credentials, *, base_url: str = BASE):
+    result = call("auth/login", credentials, base_url=base_url)
     token = result.get("accessToken") if isinstance(result, dict) else None
     if not isinstance(token, str) or not token.isascii() or not token.isprintable() or not token:
         raise invalid()
     return token
 
 
-def remaining(token):
-    rows = call("invoice/templates?year=2026", token=token)
+def remaining(token, *, base_url: str = BASE, template: str = "2", series: str = SERIES,
+              year: str | int | None = None):
+    target_year = str(year or today()[:4])
+    rows = call(f"invoice/templates?year={target_year}", token=token, base_url=base_url)
     if not isinstance(rows, list):
         raise invalid()
     for row in rows:
-        if isinstance(row, dict) and row.get("khmshDon") == "2" and row.get("khhDon") == SERIES:
+        if isinstance(row, dict) and row.get("khmshDon") == template and row.get("khhDon") == series:
             count = row.get("cLai")
             if type(count) is int and count >= 0:
                 return count
@@ -159,8 +180,8 @@ def remaining(token):
     return 0
 
 
-def match(row, ref):
-    if (not isinstance(row, dict) or row.get("khmshDon") != "2" or row.get("khhDon") != SERIES
+def match(row, ref, *, template: str = "2", series: str = SERIES):
+    if (not isinstance(row, dict) or row.get("khmshDon") != template or row.get("khhDon") != series
             or row.get("mtChieu") != ref or row.get("maTraCuu") != ref
             or not isinstance(row.get("maSoHDon"), str) or not 0 < len(row["maSoHDon"]) <= 512
             or type(row.get("shDon")) is not int or row["shDon"] < 0):
@@ -168,23 +189,23 @@ def match(row, ref):
     return row
 
 
-def issue(token, payload):
-    result = call("invoice/create-invoice", [payload], token)
+def issue(token, payload, *, base_url: str = BASE, template: str = "2", series: str = SERIES):
+    result = call("invoice/create-invoice", [payload], token, base_url=base_url)
     if not isinstance(result, list) or len(result) != 1:
         raise invalid()
-    return match(checked(result[0]), payload["MTChieu"])
+    return match(checked(result[0]), payload["MTChieu"], template=template, series=series)
 
 
-def detail(token, ref, total):
+def detail(token, ref, total, *, base_url: str = BASE, template: str = "2", series: str = SERIES):
     result = call("invoice/invoice-detail-batch", {
-        "loai": 1, "mauSo": "2", "kiHieu": SERIES, "danhSach": [ref]
-    }, token)
+        "loai": 1, "mauSo": template, "kiHieu": series, "danhSach": [ref]
+    }, token, base_url=base_url)
     rows = result.get("invoices") if isinstance(result, dict) else None
     if rows == []:
-        raise HTTPException(409, "Chưa tìm thấy mã thử. Chờ rồi tra lại, không phát hành lại.")
+        raise HTTPException(409, "Chưa tìm thấy mã hóa đơn. Chờ rồi tra lại, không phát hành lại.")
     if not isinstance(rows, list) or len(rows) != 1:
         raise invalid()
-    row = match(rows[0], ref)
+    row = match(rows[0], ref, template=template, series=series)
     if "tgTTTBSo" in row and row["tgTTTBSo"] != total:
         raise invalid()
     return row
@@ -209,8 +230,10 @@ def verify_lines(root, expected):
                 raise invalid()
 
 
-def download(token, ref, invoice_id, number, expected, *, from_order):
-    result = call("invoice/download-invoice", {"MaSoHDon": invoice_id, "MaTraCuu": ref}, token)
+def download(token, ref, invoice_id, number, expected, *, from_order,
+             base_url: str = BASE, template: str = "2", series: str = SERIES):
+    result = call("invoice/download-invoice", {"MaSoHDon": invoice_id, "MaTraCuu": ref},
+                  token, base_url=base_url)
     try:
         xml = base64.b64decode(result["data_XML_Base64"], validate=True)
         pdf = base64.b64decode(result["data_PDF_Base64"], validate=True)
@@ -218,7 +241,7 @@ def download(token, ref, invoice_id, number, expected, *, from_order):
             raise invalid()
         root = ElementTree.fromstring(xml)
         info = root.find(".//{*}DLHDon/{*}TTChung")
-        if (info is None or info.findtext("{*}KHMSHDon") != "2" or info.findtext("{*}KHHDon") != SERIES
+        if (info is None or info.findtext("{*}KHMSHDon") != template or info.findtext("{*}KHHDon") != series
                 or int(info.findtext("{*}SHDon")) != number
                 or Decimal(root.findtext(".//{*}TToan/{*}TgTTTBSo")) != expected["TgTTTBSo"]):
             raise invalid()

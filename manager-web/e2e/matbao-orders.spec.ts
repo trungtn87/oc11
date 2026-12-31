@@ -258,3 +258,47 @@ test("Web queue supports multi-select batch issuing on Mắt Bão DEMO", async (
   await expect(page.getByText("Số 101 · Đã cấp mã")).toBeVisible();
   await expect(page.getByText("Số 102 · Đã cấp mã")).toBeVisible();
 });
+
+test("Web queue issues directly in PRODUCTION mode when einvoice.env is ready", async ({ page }) => {
+  let row = {
+    id: 21, sales_order_id: 51, order_code: "BH000051", status: "DRAFT",
+    created_at: "2026-12-31 12:00:00", sale_status: "PAID", settlement_status: "PAID",
+    order_version: 2, provider: "", invoice_series: null as string | null,
+    invoice_number: null as string | null, lookup_code: null as string | null,
+    environment: null as string | null, needs_review: 0,
+    buyer: "Bán cho người tiêu dùng", tax_code: "", total_amount: 180000,
+  };
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const uri = new URL(req.url());
+    if (uri.pathname === "/api/einvoice/availability") return route.fulfill({ json: { enabled: true } });
+    if (uri.pathname === "/api/einvoice/matbao-config") {
+      return route.fulfill({ json: {
+        mode: "PRODUCTION", api_url: "https://api-hddt.matbao.in/api/",
+        template_code: "2", invoice_series: "C26MHS", ready: true,
+      } });
+    }
+    if (uri.pathname === "/api/einvoice/records") {
+      return route.fulfill({ json: { rows: [row], total: 1, providers: ["MATBAO"] } });
+    }
+    if (uri.pathname === "/api/einvoice/records/21/issue" && req.method() === "POST") {
+      row = { ...row, provider: "MATBAO", environment: "PRODUCTION", invoice_series: "C26MHS", invoice_number: "1142", lookup_code: "OC11LIVE21" };
+      return route.fulfill({ json: { id: 21, status: "DRAFT", invoice_series: "C26MHS", invoice_number: "1142", tax_status: 3, tax_authority_code: null, lookup_code: "OC11LIVE21" } });
+    }
+    if (uri.pathname === "/api/einvoice/records/21/refresh" && req.method() === "POST") {
+      row = { ...row, status: "ISSUED" };
+      return route.fulfill({ json: { id: 21, status: "ISSUED", invoice_series: "C26MHS", invoice_number: "1142", tax_status: 4, tax_authority_code: "M2-26-PROD-1142", lookup_code: "OC11LIVE21" } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await openAsManager(page, "/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
+  await expect(page.getByText("Mắt Bão · Chính thức (2/C26MHS)")).toBeVisible();
+  await page.getByRole("button", { name: "Phát hành", exact: true }).click();
+  await page.getByRole("button", { name: "Xác nhận phát hành", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Tra trạng thái", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Tra trạng thái", exact: true }).click();
+  await expect(page.getByText("C26MHS-1142", { exact: true })).toBeVisible();
+});
