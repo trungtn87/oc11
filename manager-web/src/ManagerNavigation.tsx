@@ -38,7 +38,7 @@ const shortNames: Partial<Record<PageKey, string>> = {
   "report-revenue": "Doanh thu",
   "report-profit": "Lợi nhuận",
   "report-kitchen": "Giảm/hủy món",
-  "report-tax-ledger": "Sổ S1a-HKD"
+  "report-tax-ledger": "Sổ S2a-HKD"
 };
 
 export function navigationTitle(key: PageKey) {

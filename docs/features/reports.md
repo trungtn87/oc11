@@ -10,7 +10,7 @@ Nếu chọn **04:00**, một ngày kinh doanh kéo dài từ 04:00 đến ngay 
 
 Chứng từ có sẵn khi nâng cấp giữ ngày cũ. Đổi giờ kết ngày chỉ áp dụng cho chứng từ mới và chứng từ được sửa thời điểm. Khi đổi quỹ hoặc sửa số tiền, phiếu thay thế giữ ngày của phiếu gốc. Các biên bản đã lưu giữ nguyên. Nên đổi giờ sau khi đối chiếu xong ca.
 
-Sổ S1a-HKD và chấm công vẫn theo ngày lịch từ 00:00. Tồn kho vẫn tính theo thời điểm phát sinh thực tế.
+Sổ S2a-HKD và chấm công vẫn theo ngày lịch từ 00:00. Tồn kho vẫn tính theo thời điểm phát sinh thực tế.
 
 ## Giảm hoặc hủy món sau khi gửi bếp
 
@@ -66,15 +66,15 @@ Mặc định xem bảy ngày đến hôm nay. Chọn nhanh hoặc kéo khoảng
 
 Trong **Lợi nhuận → Loại chi vận hành**, kiểm tra các loại chi được tính. Mặc định lấy chi thông thường có phân loại, loại trừ giao dịch gắn với nhập hàng, bán hàng và thanh toán nhà cung cấp. Chọn các loại phù hợp và lưu trên trình duyệt đang dùng. Chi không có loại được cảnh báo. Không tự trừ lại tiền mua hàng, không tự phân bổ chi phí tháng, khấu hao hay thuế. Vận chuyển ghi riêng trên phiếu nhập được trừ một lần, tránh tạo thêm phiếu chi thủ công trùng khoản này.
 
-## Sổ kế toán đầu ra (S1a-HKD)
+## Sổ kế toán đầu ra (S2a-HKD)
 
-Vào **Báo cáo → Sổ S1a-HKD** để lập Sổ doanh thu bán hàng hóa, dịch vụ (Mẫu số S1a-HKD). Sổ dùng ngày lịch của đơn và tính theo giá trị đơn đã chốt bán (`PAID`), kể cả phần còn nợ. Thao tác chọn lọc chỉ ảnh hưởng đến sổ S1a-HKD. Dữ liệu bán hàng, tồn kho, sổ quỹ, chốt ngày và báo cáo doanh thu nội bộ giữ nguyên.
+Vào **Báo cáo → Sổ S2a-HKD** để lập Sổ doanh thu bán hàng hóa, dịch vụ (Mẫu số S2a-HKD, Điều 5 Thông tư 152/2025/TT-BTC) áp dụng cho hộ kinh doanh nộp thuế GTGT và TNCN theo tỷ lệ % trên doanh thu. Sổ dùng ngày lịch của đơn, tự ghép số hóa đơn điện tử thật đã phát hành (`status = 'ISSUED'`, môi trường `PRODUCTION`) nếu có và tính theo giá trị đơn đã chốt bán (`PAID`), kể cả phần còn nợ. Thao tác chọn lọc chỉ ảnh hưởng đến sổ S2a-HKD. Dữ liệu bán hàng, tồn kho, sổ quỹ, chốt ngày và báo cáo doanh thu nội bộ giữ nguyên.
 
-### Ngưỡng doanh thu
+### Ngưỡng doanh thu và thuế suất
 
-Trong **Cài đặt & Lịch sử chốt**, đặt ngưỡng theo dõi năm (mặc định 1.000.000.000 đ). OC11 so sánh ngưỡng với **tổng doanh thu POS từ ngày 01/01 đến ngày cuối kỳ đang xem**, gồm cả đơn đã loại. Từ 80% đến dưới 100% ứng dụng cảnh báo sắp đạt ngưỡng. Từ 100% trở lên ứng dụng báo đã đạt hoặc vượt ngưỡng. Cảnh báo ghi cả ba số lũy kế gồm tổng POS, số vào sổ và số đã loại.
+Trong **Cài đặt & Lịch sử chốt**, cấu hình nhóm ngành nghề (mặc định **Dịch vụ ăn uống**), thuế suất GTGT (mặc định **3%**), thuế suất TNCN (mặc định **1,5%**) và ngưỡng theo dõi năm (mặc định **3.000.000.000 đ**). OC11 so sánh ngưỡng với **tổng doanh thu POS từ ngày 01/01 đến ngày cuối kỳ đang xem**, gồm cả đơn đã loại. Từ 80% đến dưới 100% ứng dụng cảnh báo sắp đạt ngưỡng. Từ 100% trở lên ứng dụng báo đã đạt hoặc vượt ngưỡng (mốc chuyển sang nhóm 4 sổ S2b–S2e). Cảnh báo ghi cả ba số lũy kế gồm tổng POS, số vào sổ và số đã loại.
 
-Ví dụ với ngưỡng 1 tỷ đồng, doanh thu POS 1,1 tỷ đồng và 200 triệu đồng đã loại, sổ ghi 900 triệu đồng. Tỷ lệ theo dõi là 110% và trạng thái là `EXCEEDED`. Chủ quán cần xác nhận ngưỡng và từng trường hợp loại đơn với kế toán. Ứng dụng không tự quyết định nghĩa vụ thuế hay đơn nào được phép loại.
+Ví dụ với ngưỡng 1 tỷ đồng, doanh thu POS 1,1 tỷ đồng và 200 triệu đồng đã loại, sổ ghi 900 triệu đồng. Tỷ lệ theo dõi là 110% và trạng thái là `EXCEEDED`. Số thuế GTGT và TNCN trên sổ là ước tính theo tỷ lệ % cấu hình (ghi chú rõ phần miễn TNCN 500 triệu đ/năm khi theo dõi lũy kế). Chủ quán cần xác nhận ngưỡng, thuế suất và từng trường hợp loại đơn với kế toán. Ứng dụng không tự quyết định nghĩa vụ thuế hay đơn nào được phép loại.
 
 ### Chọn lọc và đối chiếu
 
@@ -82,8 +82,8 @@ Ví dụ với ngưỡng 1 tỷ đồng, doanh thu POS 1,1 tỷ đồng và 200 
 - **Thiếu lý do** lọc các đơn đã loại có lý do trống hoặc ngắn hơn 5 ký tự. Sửa lý do ngay tại dòng đơn rồi bấm dấu tích. Quyết định cũ vẫn có hiệu lực khi chưa bổ sung.
 - **Lịch sử** trên mỗi dòng hiển thị thay đổi mới nhất trước, gồm thời điểm, quyết định và lý do. Khi đưa đơn trở lại sổ, có thể để trống ghi chú. Mỗi thay đổi được lưu cùng giao dịch với quyết định. Với dữ liệu trước nâng cấp, chỉ quyết định cuối cùng còn lưu được đánh dấu **Trước nâng cấp**. Không thể khôi phục các thay đổi đã bị xóa trước đó.
 - Tắt **Hiển thị phần Chọn lọc đơn** chỉ ẩn tab. Muốn sửa lý do hoặc xem lịch sử, bật lại trong **Cài đặt & Lịch sử chốt**. Số đơn và tổng tiền đã loại vẫn hiện trên trang, bản in, cuối CSV đối chiếu và bản chốt.
-- Trong **Sổ S1a-HKD**, chọn **Gộp theo ngày** hoặc **Chi tiết theo đơn**. Dùng **In S1a-HKD** để in A4 dọc và **Xuất CSV** để lấy sổ hoặc bảng đối chiếu từng đơn.
-- Bấm **Chốt sổ** để lưu bản cố định. **Xem / In lại** dùng số liệu tại thời điểm chốt, kể cả khi quyết định hay ngưỡng đã thay đổi sau đó. Nếu cần ghi nhận thay đổi, lập bản chốt mới.
+- Trong **Sổ S2a-HKD**, chọn **Gộp theo ngày** hoặc **Chi tiết theo đơn**. Dùng **In S2a-HKD** để in A4 dọc và **Xuất CSV** để lấy sổ (4 cột theo mẫu S2a-HKD: Số hiệu, Ngày tháng, Diễn giải, Số tiền) hoặc bảng đối chiếu từng đơn (kèm cột Số HĐĐT).
+- Bấm **Chốt sổ** để lưu bản cố định. **Xem / In lại** dùng số liệu và mã mẫu sổ tại thời điểm chốt (giữ nguyên các bản chốt S1a-HKD cũ), kể cả khi quyết định hay ngưỡng đã thay đổi sau đó. Nếu cần ghi nhận thay đổi, lập bản chốt mới.
 
 ## Kiểm thử
 

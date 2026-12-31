@@ -7,11 +7,12 @@ const period = { start: "2026-03-01", end: "2026-03-31" };
 async function openLedger(page: Page, selection = true) {
   const header = {
     business_name: "Ốc 11", tax_code: "", address: "", owner_name: "",
+    industry_name: "Dịch vụ ăn uống", vat_rate: 3, pit_rate: 1.5,
     annual_threshold: 1_000_000_000, default_grouping: "DAILY", show_order_selection: selection,
   };
   const snapshot = {
     id: 9, period_start: period.start, period_end: period.end, grouping_mode: "DAILY",
-    book_code: "S1a-HKD", recorded_at: "2026-03-31T23:00:00", header_info: { ...header },
+    book_code: "S2a-HKD", recorded_at: "2026-03-31T23:00:00", header_info: { ...header },
     excluded_orders: 2, excluded_revenue: 300_000_000, ledger_revenue: 800_000_000,
     rows_snapshot: { rows: [] },
   };
@@ -26,7 +27,13 @@ async function openLedger(page: Page, selection = true) {
     }
     const ratio = 1_100_000_000 / header.annual_threshold;
     if (url.pathname === base + "/summary") return route.fulfill({ json: {
-      header, period, book_code: "S1a-HKD", rows: [],
+      header, period, book_code: "S2a-HKD", rows: [],
+      tax: {
+        industry_name: header.industry_name, vat_rate: header.vat_rate, pit_rate: header.pit_rate,
+        pit_exempt_annual: 500_000_000, vat_amount: 27_000_000, pit_amount: 13_500_000,
+        total_tax: 40_500_000, ytd_vat_amount: 27_000_000, ytd_pit_taxable: 400_000_000,
+        ytd_pit_amount: 6_000_000,
+      },
       warnings: ratio >= 1 ? ["Doanh thu POS đã đạt hoặc vượt ngưỡng."] : [],
       totals: {
         pos_revenue: 1_100_000_000, ledger_revenue: 900_000_000, excluded_revenue: 200_000_000,
@@ -56,8 +63,14 @@ async function openLedger(page: Page, selection = true) {
   await openAsManager(page, "/");
   const menu = page.locator(".main-menu");
   await menu.getByText("Báo cáo", { exact: true }).click();
-  await menu.getByText("Sổ S1a-HKD", { exact: true }).click();
+  await menu.getByText("Sổ S2a-HKD", { exact: true }).click();
   await expect(page.locator(".tl-metrics")).toBeVisible();
+  await expect(page.locator(".tl .tl-book-table th", { hasText: "Số hiệu" })).toBeVisible();
+  await expect(page.locator(".tl .tl-book-table th", { hasText: "Ngày, tháng" })).toBeVisible();
+  await expect(page.locator(".tl .tl-book-table th", { hasText: "Diễn giải" })).toBeVisible();
+  await expect(page.locator(".tl .tl-book-table th", { hasText: "Số tiền" })).toBeVisible();
+  await expect(page.locator(".tl .tl-book-table")).toContainText("Thuế GTGT phải nộp");
+  await expect(page.locator(".tl .tl-book-table")).toContainText("Thuế TNCN phải nộp");
   return writes;
 }
 
@@ -89,6 +102,7 @@ test("annual threshold rejects malformed amounts without submitting the previous
   await expect(ytd).toContainText("100.0%");
   expect(writes).toEqual([{
     business_name: "Ốc 11", tax_code: "", address: "", owner_name: "",
+    industry_name: "Dịch vụ ăn uống", vat_rate: 3, pit_rate: 1.5,
     annual_threshold: 1_100_000_000, default_grouping: "DAILY", show_order_selection: false,
   }]);
 });

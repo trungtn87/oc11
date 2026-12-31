@@ -57,7 +57,7 @@ test("Manager sets the cutoff and keeps the tax ledger on the calendar day", asy
     await menu.getByRole("button", { name: "Báo cáo", expanded: false }).click();
   }
   const tax = page.waitForRequest((req) => req.url().includes("/api/reports/tax-ledger/summary?"));
-  await menu.getByText("Sổ S1a-HKD", { exact: true }).click();
+  await menu.getByText("Sổ S2a-HKD", { exact: true }).click();
   expect(new URL((await tax).url()).searchParams.get("end")).toBe("2026-02-01");
-  await expect(page.getByText(/Sổ S1a-HKD tính theo ngày lịch từ 00:00.*04:00/)).toBeVisible();
+  await expect(page.getByText(/Sổ S2a-HKD tính theo ngày lịch từ 00:00.*04:00/)).toBeVisible();
 });
