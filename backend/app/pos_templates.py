@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .pos_printing import thermal_text
+from .pos_printing import group_kitchen_items, thermal_text
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ def render_kitchen_template(order: dict, items: list[dict], kind: TemplateKind,
     lines = base_header(order, kind, tpl, sent_at=sent_at, batch_number=batch_number)
     lines.append("Món                         SL")
     lines.append("-" * 32)
-    for item in items:
+    for item in group_kitchen_items(items):
         prefix = "[ ] " if kind == "CHECK" else ""
         lines += _rows(prefix + str(item["name"]) + "   x " + quantity(float(item["quantity"])))
         if tpl.show_options and item.get("option"):

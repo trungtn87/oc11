@@ -394,3 +394,41 @@ def test_debt_receipt_includes_hidden_surcharge_totals_and_warns_on_invalid_conf
     assert "Tiền hàng: 10.000 đ" in receipt and "Phụ thu: 5.000 đ" in receipt
     assert "TỔNG THANH TOÁN: 15.000 đ" in receipt
     assert "Giao hàng" not in receipt and "Đá" not in receipt
+
+
+def test_kitchen_check_and_reduction_slips_group_matching_items():
+    from backend.app.pos_printing import reduction_slip
+    from backend.app.pos_templates import default_template, render_kitchen_template
+
+    bread = {
+        "menu_item_id": 16, "menu_item_option_id": None, "name": "Bánh mỳ phô mai",
+        "option": None, "unit": "Cái", "quantity": 1.0, "note": None,
+        "print_to_kitchen": True, "surcharges": [],
+    }
+    dishes = [
+        bread,
+        dict(bread),
+        {**bread, "note": "Giòn"},
+        {**bread, "surcharges": ["Sốt", "Bơ"]},
+        {**bread, "surcharges": ["Bơ", "Sốt"]},
+        {**bread, "menu_item_option_id": 5, "option": "Thêm phô mai"},
+    ]
+    order = {"order_code": "BH000259", "order_type": "DINE_IN", "area_name": "Tầng 1", "table_name": "Bàn 3"}
+    for kind in ("KITCHEN", "CHECK"):
+        tpl = default_template(kind)
+        slip = render_kitchen_template(order, dishes, kind, tpl, sent_at="2027-01-01T16:42:21", batch_number=1)
+        item_lines = [line for line in slip.splitlines() if "Bánh mỳ phô mai" in line]
+        prefix = "[ ] " if kind == "CHECK" else ""
+        assert item_lines == [
+            f"{prefix}Bánh mỳ phô mai   x 2",
+            f"{prefix}Bánh mỳ phô mai   x 1",
+            f"{prefix}Bánh mỳ phô mai   x 2",
+            f"{prefix}Bánh mỳ phô mai   x 1",
+        ]
+    reduced = [{**bread, "quantity": -1.0}, {**bread, "quantity": -1.0}, {**bread, "note": "Giòn", "quantity": -1.0}]
+    red_slip = reduction_slip(order, reduced, "2027-01-01T16:45:00", check=False)
+    assert [line for line in red_slip.splitlines() if "Bánh mỳ phô mai" in line] == [
+        "2 x Bánh mỳ phô mai",
+        "1 x Bánh mỳ phô mai",
+    ]
+    assert bread["quantity"] == 1.0
