@@ -62,7 +62,7 @@ def _settings(db):
         "live_enabled": False, "sandbox_publish_enabled": False,
         "credential_storage": "NOT_CONFIGURED",
         "message": "Chỉ lưu yêu cầu." if row["enabled"] else "HĐĐT đang tạm dừng.",
-        "warning": seller_tax_code_error(
+        "warning": cfg.read_error or seller_tax_code_error(
             cfg.mode, cfg.tax_code, row["company_tax_code"], source_label="Cài đặt HĐĐT"
         ),
     }
@@ -189,6 +189,14 @@ def records(q: str = Query("", max_length=120), status: str = "", provider: str 
           SELECT i.id, i.sales_order_id, s.order_code, i.created_at, i.status,
                  i.environment, i.template_code, i.invoice_series,
                  i.tax_authority_code, i.tax_status, i.lookup_code, i.issued_at,
+                 COALESCE(
+                   NULLIF(i.seller_tax_code, ''),
+                   (SELECT json_extract(l.details, '$.seller_tax_code')
+                      FROM einvoice_logs l
+                     WHERE l.invoice_id = i.id AND l.action = 'ISSUE_SENT'
+                       AND json_extract(l.details, '$.lookup_code') = i.lookup_code
+                     ORDER BY l.id DESC LIMIT 1)
+                 ) AS seller_tax_code,
                  s.status AS sale_status, s.settlement_status, s.version AS order_version,
                  s.total_amount AS current_total_amount,
                  m.ref AS demo_ref, m.phase AS demo_phase, m.number AS demo_number,
@@ -252,6 +260,17 @@ def preview_invoice(order_id: int, invoice_id: int | None = None):
         if invoice_id is not None and not row:
             raise HTTPException(404, "Không tìm thấy hồ sơ.")
         invoice = dict(row) if row else {}
+        if invoice and not (invoice.get("seller_tax_code") or "").strip() and (invoice.get("lookup_code") or "").strip():
+            sent = db.execute(
+                """SELECT json_extract(details, '$.seller_tax_code')
+                     FROM einvoice_logs
+                    WHERE invoice_id=? AND action='ISSUE_SENT'
+                      AND json_extract(details, '$.lookup_code')=?
+                    ORDER BY id DESC LIMIT 1""",
+                (invoice["id"], invoice["lookup_code"]),
+            ).fetchone()
+            if sent and sent[0]:
+                invoice["seller_tax_code"] = sent[0]
         snapshot = invoice.pop("snapshot", None)
         invoice.pop("request_id", None)
         invoice.pop("request_hash", None)
@@ -382,7 +401,7 @@ def record_external_invoice(order_id: int, payload: ExternalInvoice):
                   SET status='ISSUED', provider=?, environment='PRODUCTION', template_code=NULL,
                       invoice_series=?, invoice_number=?, issued_at=?, snapshot=?, needs_review=0,
                       external_id=NULL, lookup_code=NULL, tax_status=NULL, tax_authority_code=NULL,
-                      updated_at=CURRENT_TIMESTAMP
+                      seller_tax_code=NULL, updated_at=CURRENT_TIMESTAMP
                 WHERE id=?""",
             (EXTERNAL_PROVIDER, series, number, day, json.dumps(data, ensure_ascii=False), row["id"]),
         )
@@ -409,7 +428,8 @@ def undo_external_invoice(invoice_id: int):
         db.execute(
             """UPDATE electronic_invoices
                   SET status='DRAFT', provider='', environment=NULL, invoice_series=NULL,
-                      invoice_number=NULL, issued_at=NULL, updated_at=CURRENT_TIMESTAMP
+                      invoice_number=NULL, issued_at=NULL, seller_tax_code=NULL,
+                      updated_at=CURRENT_TIMESTAMP
                 WHERE id=?""", (invoice_id,))
         code = f"{row['invoice_series']}-{row['invoice_number']}"
         log_event(db, "EXTERNAL_REMOVED", invoice_id, {"order_id": row["sales_order_id"], "invoice": code})

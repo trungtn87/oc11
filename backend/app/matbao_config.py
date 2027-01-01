@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
@@ -18,11 +20,17 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+from . import matbao_client as mb
 from .settings import get_data_dir
 
 DEFAULT_DEMO_URL = "https://demo-api-hddt.matbao.in:11443/api/"
 DEFAULT_TEMPLATE_CODE = "2"
 DEFAULT_INVOICE_SERIES = "C26MTT"
+
+
+def default_demo_series() -> str:
+    day = mb.today()
+    return f"C{day[2:4]}MTT" if len(day) >= 4 and day[:4].isdigit() else DEFAULT_INVOICE_SERIES
 
 _lock = RLock()
 _ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
@@ -46,11 +54,14 @@ class MatBaoEnvConfig:
     invoice_series: str
     env_path: str
     file_exists: bool
+    read_error: str | None = None
+    preserved_backup: str | None = None
 
     @property
     def ready(self) -> bool:
         return bool(
-            _valid_https_url(self.api_url)
+            not self.read_error
+            and _valid_https_url(self.api_url)
             and self.tax_code
             and self.username
             and self.password
@@ -161,11 +172,31 @@ def _parse_value(raw: str) -> str:
     return text
 
 
-def _read_env_file(path: Path) -> dict[str, str]:
+def _read_env_file(path: Path) -> tuple[dict[str, str], str | None]:
     values: dict[str, str] = {}
     if not path.is_file():
-        return values
-    content = path.read_text(encoding="utf-8-sig")
+        return values, None
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return values, (
+            "Không đọc được file einvoice.env. Kiểm tra quyền truy cập file rồi thử lại, "
+            "hoặc nhập cấu hình mới và bấm Lưu để ghi đè."
+        )
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw_bytes:
+        return values, (
+            "File einvoice.env đang lưu ở mã hóa UTF-16 hoặc có dữ liệu nhị phân không hợp lệ "
+            "(OC11 yêu cầu UTF-8). Hãy mở file bằng Notepad và lưu lại dạng UTF-8, "
+            "hoặc nhập lại cấu hình và bấm Lưu để ghi đè (file cũ sẽ được sao lưu dự phòng)."
+        )
+    try:
+        content = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return values, (
+            "File einvoice.env không đúng mã hóa UTF-8 (có thể đang lưu dạng ANSI có dấu hoặc UTF-16). "
+            "Hãy mở file bằng Notepad và lưu lại dạng UTF-8, "
+            "hoặc nhập lại cấu hình và bấm Lưu để ghi đè (file cũ sẽ được sao lưu dự phòng)."
+        )
     for line in content.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -173,7 +204,7 @@ def _read_env_file(path: Path) -> dict[str, str]:
         match = _ENV_LINE_RE.match(stripped)
         if match:
             values[match.group(1)] = _parse_value(match.group(2))
-    return values
+    return values, None
 
 
 def _format_value(value: str) -> str:
@@ -202,7 +233,22 @@ def load_matbao_config() -> MatBaoEnvConfig:
     with _lock:
         path = get_env_path()
         file_exists = path.is_file()
-        raw = _read_env_file(path)
+        raw, read_error = _read_env_file(path)
+
+    if read_error:
+        # Never silently fall back to misread values or process env when the file itself is corrupted.
+        return MatBaoEnvConfig(
+            mode="DEMO",
+            api_url=DEFAULT_DEMO_URL,
+            tax_code="",
+            username="",
+            password="",
+            template_code=DEFAULT_TEMPLATE_CODE,
+            invoice_series=default_demo_series(),
+            env_path=str(path),
+            file_exists=file_exists,
+            read_error=read_error,
+        )
 
     mode_raw = _lookup(raw, "MATBAO_MODE", "DEMO").upper()
     mode: Literal["DEMO", "PRODUCTION"] = "PRODUCTION" if mode_raw == "PRODUCTION" else "DEMO"
@@ -212,7 +258,7 @@ def load_matbao_config() -> MatBaoEnvConfig:
     username = _lookup(raw, "MATBAO_API_USER")
     password = raw["MATBAO_API_PASSWORD"] if "MATBAO_API_PASSWORD" in raw else (os.getenv("MATBAO_API_PASSWORD") or "")
     template_code = _lookup(raw, "MATBAO_TEMPLATE_CODE", DEFAULT_TEMPLATE_CODE)
-    invoice_series = _lookup(raw, "MATBAO_INVOICE_SERIES", DEFAULT_INVOICE_SERIES)
+    invoice_series = _lookup(raw, "MATBAO_INVOICE_SERIES", default_demo_series())
 
     return MatBaoEnvConfig(
         mode=mode,
@@ -255,12 +301,15 @@ def save_matbao_config(
     if not clean_series:
         raise HTTPException(422, "Vui lòng nhập Ký hiệu hóa đơn (VD: C26MTT hoặc C27MHS).")
 
+    preserved_name: str | None = None
     with _lock:
         current = load_matbao_config()
         if clear_password:
             final_password = ""
         elif password is not None:
             final_password = _reject_control(password, "Mật khẩu API", 256)
+        elif current.read_error:
+            final_password = ""
         else:
             final_password = current.password
 
@@ -286,11 +335,21 @@ def save_matbao_config(
             temp = Path(handle.name)
             handle.write("\n".join(lines))
         try:
+            if current.read_error and path.is_file():
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                backup_path = path.parent / f"{path.name}.{stamp}.bak"
+                idx = 0
+                while backup_path.exists():
+                    idx += 1
+                    backup_path = path.parent / f"{path.name}.{stamp}-{idx}.bak"
+                shutil.copy2(path, backup_path)
+                preserved_name = backup_path.name
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
 
-    return load_matbao_config()
+    loaded = load_matbao_config()
+    return replace(loaded, preserved_backup=preserved_name) if preserved_name else loaded
 
 
 def public_config(cfg: MatBaoEnvConfig) -> dict:
@@ -305,4 +364,6 @@ def public_config(cfg: MatBaoEnvConfig) -> dict:
         "ready": cfg.ready,
         "env_path": cfg.env_path,
         "file_exists": cfg.file_exists,
+        "read_error": cfg.read_error,
+        "preserved_backup": cfg.preserved_backup,
     }

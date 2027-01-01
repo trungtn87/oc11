@@ -14,7 +14,7 @@ type DemoRun = {
 };
 type RecordRow = {
   id: number; sales_order_id: number; order_code: string; status: string; created_at: string;
-  environment?: string | null; template_code?: string | null; invoice_series?: string | null;
+  environment?: string | null; seller_tax_code?: string | null; template_code?: string | null; invoice_series?: string | null;
   tax_authority_code?: string | null; tax_status?: number | null; lookup_code?: string | null;
   issued_at?: string | null;
   sale_status?: string; settlement_status?: "PAID" | "DEBT"; order_version?: number;
@@ -39,7 +39,7 @@ type Preview = {
   order_surcharges: Pick<SaleSurcharge, "name" | "amount">[];
   invoice: {
     status: string; id: number; provider?: string | null; invoice_series: string | null; invoice_number: string | null;
-    issued_at: string | null; environment?: string | null; template_code?: string | null;
+    issued_at: string | null; environment?: string | null; seller_tax_code?: string | null; template_code?: string | null;
     tax_authority_code?: string | null; tax_status?: number | null; lookup_code?: string | null;
     external_id?: string | null; needs_review?: number;
   };
@@ -67,6 +67,9 @@ type MatBaoEnvStatus = {
   ready: boolean;
   warning?: string | null;
   notice?: string | null;
+  read_error?: string | null;
+  preserved_backup?: string | null;
+  legacy_2c26mtt_active?: boolean;
 };
 type DirectIssueResult = {
   id: number;
@@ -208,7 +211,13 @@ function isConfirmConflict(err: unknown): boolean {
   return /thay đổi|xác nhận lại|cấu hình|tổng tiền|chế độ|mẫu số|ký hiệu|MST/i.test(err.message);
 }
 
-export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
+export function EinvoiceRequestsPage({
+  onOpenOrder,
+  onOpenEinvoiceSettings,
+}: {
+  onOpenOrder: (id: number) => void;
+  onOpenEinvoiceSettings?: () => void;
+}) {
   const [filters, setFilters] = useState({ page: 1, q: "", status: "", day_from: "", day_to: "" });
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [result, setResult] = useState<Result>({ rows: [], providers: [], total: 0 });
@@ -401,6 +410,40 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
 
   const directReady = Boolean(matbaoConfig?.ready);
   const isLiveProd = matbaoConfig?.mode === "PRODUCTION";
+  const legacyDemoActive = !matbaoConfig || matbaoConfig.legacy_2c26mtt_active === true;
+
+  function promptConfigureMatBao() {
+    modal.confirm({
+      title: matbaoConfig?.read_error
+        ? "File einvoice.env đang lỗi mã hóa"
+        : "Chưa cấu hình API Mắt Bão (einvoice.env)",
+      content: (
+        <Space direction="vertical" size={8}>
+          {matbaoConfig?.read_error ? (
+            <div>{matbaoConfig.read_error}</div>
+          ) : (
+            <>
+              <div>
+                Để phát hành hóa đơn thử DEMO mới (với ký hiệu của năm hiện tại, VD: <strong>C27MTT</strong>),
+                hãy vào <strong>Cài đặt → Kết nối HĐĐT</strong> và cấu hình chế độ <strong>DEMO</strong> trong{" "}
+                <code>einvoice.env</code>.
+              </div>
+              <div>
+                Cửa sổ 2C26MTT cũ chỉ dùng để tra cứu và tải các lượt thử năm 2026.
+              </div>
+            </>
+          )}
+        </Space>
+      ),
+      okText: "Mở Cài đặt → Kết nối HĐĐT",
+      cancelText: "Đóng",
+      onOk() {
+        setPreview(undefined);
+        setEditingBuyer(false);
+        onOpenEinvoiceSettings?.();
+      },
+    });
+  }
 
   async function refreshPreviewIfOpen(invoiceId: number, salesOrderId: number) {
     if (!preview || preview.invoice.id !== invoiceId) return;
@@ -529,17 +572,26 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     }
   }
 
-  async function downloadDirectPdf(invoiceId: number, series?: string | null, num?: string | null) {
+  async function downloadDirectFile(
+    invoiceId: number,
+    kind: "pdf" | "xml",
+    series?: string | null,
+    num?: string | null,
+  ) {
     try {
-      const res = await apiFetch(`/api/einvoice/records/${invoiceId}/files/pdf`, {
+      const res = await apiFetch(`/api/einvoice/records/${invoiceId}/files/${kind}`, {
         headers: clientHeaders,
       });
-      if (!res.ok) throw new Error("Không tải được file PDF hóa đơn.");
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        const detail = typeof payload?.detail === "string" ? payload.detail : "";
+        throw new Error(detail || `Không tải được file ${kind.toUpperCase()} hóa đơn.`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `OC11-${series || "HD"}-${num || invoiceId}.pdf`;
+      a.download = `OC11-${series || "HD"}-${num || invoiceId}.${kind}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (err) {
@@ -713,8 +765,10 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           </div>
           <div className="einv-header-actions">
             <Button aria-label="Tải lại" icon={<ReloadOutlined aria-hidden="true" />} onClick={() => setFilters({ ...filters })}>Tải lại</Button>
-            {!directReady && (
-              <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
+            {legacyDemoActive ? (
+              !directReady && <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
+            ) : (
+              <Button onClick={() => setMatBaoOrderId("open")}>Tra cứu lượt thử cũ (2C26MTT)</Button>
             )}
             {!error && <Button onClick={() => setExternal({})}>Nhập hóa đơn MISA</Button>}
             {enabled && !error && (
@@ -724,7 +778,31 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         </header>
 
         {error && <Alert type="error" showIcon message={error} />}
-        {directReady && matbaoConfig?.warning && <Alert type="error" showIcon message={matbaoConfig.warning} />}
+        {matbaoConfig?.read_error && (
+          <Alert
+            type="error"
+            showIcon
+            message="File einvoice.env bị lỗi mã hóa / không đọc được"
+            description={matbaoConfig.read_error}
+            action={onOpenEinvoiceSettings && (
+              <Button size="small" onClick={onOpenEinvoiceSettings}>Mở Cài đặt → Kết nối HĐĐT</Button>
+            )}
+          />
+        )}
+        {!matbaoConfig?.read_error && directReady && matbaoConfig?.warning && (
+          <Alert type="error" showIcon message={matbaoConfig.warning} />
+        )}
+        {!matbaoConfig?.read_error && matbaoConfig && !directReady && !legacyDemoActive && (
+          <Alert
+            type="info"
+            showIcon
+            message="Chưa cấu hình API Mắt Bão (einvoice.env)"
+            description="Để phát hành hóa đơn DEMO hoặc Chính thức trong năm hiện tại, hãy vào Cài đặt → Kết nối HĐĐT để thiết lập einvoice.env."
+            action={onOpenEinvoiceSettings && (
+              <Button size="small" type="primary" onClick={onOpenEinvoiceSettings}>Cấu hình Mắt Bão</Button>
+            )}
+          />
+        )}
         {reconfirmNotice && (
           <Alert
             type="warning"
@@ -824,6 +902,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                         status: "pending",
                       }))
                     );
+                  } else if (!legacyDemoActive) {
+                    promptConfigureMatBao();
                   } else {
                     setMatBaoBatchIds(selectedRows.map(r => r.sales_order_id));
                   }
@@ -963,6 +1043,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                               undefined,
                               r.environment === "DEMO",
                             );
+                          } else if (!legacyDemoActive) {
+                            promptConfigureMatBao();
                           } else {
                             openMatBao(r.sales_order_id);
                           }
@@ -983,6 +1065,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         <MatBaoTest
           fromOrders
           initialOrderId={typeof matBaoOrderId === "number" ? matBaoOrderId : undefined}
+          onOpenSettings={onOpenEinvoiceSettings}
           onClose={() => { setMatBaoOrderId(undefined); setFilters(f => ({ ...f })); }}
         />
       )}
@@ -991,6 +1074,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         <MatBaoTest
           fromOrders
           batchOrderIds={matBaoBatchIds}
+          onOpenSettings={onOpenEinvoiceSettings}
           onClose={() => {
             setMatBaoBatchIds(undefined);
             setSelectedRowKeys([]);
@@ -1175,12 +1259,20 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               )}
               {directReady && preview.invoice.invoice_number && preview.invoice.lookup_code &&
                 (!preview.invoice.environment || preview.invoice.environment === matbaoConfig?.mode) && (
-                <Button
-                  disabled={saving}
-                  onClick={() => void downloadDirectPdf(preview.invoice.id, preview.invoice.invoice_series, preview.invoice.invoice_number)}
-                >
-                  Tải PDF
-                </Button>
+                <>
+                  <Button
+                    disabled={saving}
+                    onClick={() => void downloadDirectFile(preview.invoice.id, "pdf", preview.invoice.invoice_series, preview.invoice.invoice_number)}
+                  >
+                    Tải PDF
+                  </Button>
+                  <Button
+                    disabled={saving}
+                    onClick={() => void downloadDirectFile(preview.invoice.id, "xml", preview.invoice.invoice_series, preview.invoice.invoice_number)}
+                  >
+                    Tải XML
+                  </Button>
+                </>
               )}
               {preview.invoice.status === "DRAFT" && directReady && preview.invoice.lookup_code && !isReplaceableDemoPreview ? (
                 <Button
@@ -1211,6 +1303,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                         preview.seller?.name,
                         preview.invoice.environment === "DEMO",
                       );
+                    } else if (!legacyDemoActive) {
+                      promptConfigureMatBao();
                     } else {
                       openMatBao(preview.sales_order_id);
                     }
@@ -1248,9 +1342,31 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             preview.connection?.invoice_series,
           ].filter(Boolean).join(" · ");
 
+          const accountMismatchMsg = (() => {
+            if (!preview.invoice.lookup_code || !matbaoConfig) return null;
+            const recEnv = (preview.invoice.environment || "").trim();
+            const recMst = (preview.invoice.seller_tax_code || "").trim();
+            const curEnv = matbaoConfig.mode;
+            const curMst = (matbaoConfig.tax_code || "").trim();
+            const envDiff = Boolean(recEnv && curEnv && recEnv !== curEnv);
+            const mstDiff = Boolean(recMst && curMst && recMst !== curMst);
+            if (envDiff && mstDiff) {
+              return `Hồ sơ này đã gửi ở môi trường ${recEnv} bằng tài khoản MST ${recMst} (hiện tại đang cấu hình ${curEnv} · MST ${curMst}). Để tra cứu hoặc tải hóa đơn cũ, hãy đổi lại đúng môi trường và MST ${recMst} trong Cài đặt → Kết nối HĐĐT.`;
+            }
+            if (envDiff) {
+              const mstNote = recMst ? ` (MST ${recMst})` : "";
+              return `Hồ sơ này thuộc môi trường ${recEnv}${mstNote}, khác cấu hình hiện tại (${curEnv}). Đổi lại cấu hình tương ứng trong Cài đặt → Kết nối HĐĐT để tra cứu hoặc tải tệp.`;
+            }
+            if (mstDiff) {
+              return `Hồ sơ này đã gửi bằng tài khoản MST ${recMst}, khác MST hiện tại (${curMst}). Đổi lại tài khoản MST ${recMst} trong Cài đặt → Kết nối HĐĐT để tra cứu, tải XML/PDF hoặc lập lại.`;
+            }
+            return null;
+          })();
+
           return (
             <div className="einv-modal-body">
               {preview.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
+              {accountMismatchMsg && <Alert type="info" showIcon message={accountMismatchMsg} />}
               {((preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code) || isReplaceableDemoPreview) && !!preview.invoice.needs_review && (
                 <div><Button size="small" loading={saving} onClick={() => void resyncDraft()}>Cập nhật theo đơn</Button></div>
               )}

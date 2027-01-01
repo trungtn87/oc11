@@ -81,6 +81,8 @@ def _with_token(cfg: MatBaoEnvConfig, fn):
 
 def _require_ready() -> MatBaoEnvConfig:
     cfg = load_matbao_config()
+    if cfg.read_error:
+        raise HTTPException(409, cfg.read_error)
     if not cfg.ready:
         raise HTTPException(
             409,
@@ -99,13 +101,67 @@ def _check_series_year(cfg: MatBaoEnvConfig, day: str) -> None:
         raise HTTPException(409, error)
 
 
-def _check_environment(cfg: MatBaoEnvConfig, row) -> None:
-    """A reference is only known to the server it was sent to."""
-    if row["environment"] and row["environment"] != cfg.mode:
+def _record_seller_tax_code(db, row) -> str | None:
+    direct = (row["seller_tax_code"] or "").strip() if "seller_tax_code" in row.keys() else ""
+    if direct:
+        return direct
+    ref = (row["lookup_code"] or "").strip()
+    sent = None
+    if ref:
+        sent = db.execute(
+            """SELECT details FROM einvoice_logs
+                WHERE invoice_id=? AND action='ISSUE_SENT'
+                  AND json_extract(details, '$.lookup_code')=?
+                ORDER BY id DESC LIMIT 1""",
+            (row["id"], ref),
+        ).fetchone()
+    if not sent:
+        sent = db.execute(
+            """SELECT details FROM einvoice_logs
+                WHERE invoice_id=? AND action='ISSUE_SENT'
+                  AND json_extract(details, '$.lookup_code') IS NULL
+                ORDER BY id DESC LIMIT 1""",
+            (row["id"],),
+        ).fetchone()
+    if not sent or not sent["details"]:
+        return None
+    try:
+        details = json.loads(sent["details"])
+    except ValueError:
+        return None
+    if not isinstance(details, dict):
+        return None
+    seller = (details.get("seller_tax_code") or "").strip()
+    return seller or None
+
+
+def _check_record_account(db, cfg: MatBaoEnvConfig, row) -> None:
+    """A reference is only known to the environment and seller account it was sent with."""
+    rec_env = (row["environment"] or "").strip()
+    rec_mst = _record_seller_tax_code(db, row)
+    env_diff = bool(rec_env and rec_env != cfg.mode)
+    mst_diff = bool(rec_mst and rec_mst != cfg.tax_code)
+    if env_diff and mst_diff:
         raise HTTPException(
             409,
-            f"Hồ sơ này thuộc môi trường {row['environment']} nhưng cấu hình đang là {cfg.mode}. "
+            f"Hồ sơ này đã gửi ở môi trường {rec_env} bằng MST {rec_mst}, "
+            f"nhưng cấu hình hiện tại là {cfg.mode} (MST {cfg.tax_code}). "
+            f"Đổi lại đúng môi trường {rec_env} và tài khoản MST {rec_mst} trong Cài đặt → Kết nối HĐĐT rồi thử lại.",
+        )
+    if env_diff:
+        mst_note = f" (MST {rec_mst})" if rec_mst else ""
+        raise HTTPException(
+            409,
+            f"Hồ sơ này thuộc môi trường {rec_env}{mst_note} nhưng cấu hình đang là {cfg.mode}. "
             "Đổi lại cấu hình trong Cài đặt → Kết nối HĐĐT rồi thử lại.",
+        )
+    if mst_diff:
+        env_note = f" ({rec_env})" if rec_env else ""
+        raise HTTPException(
+            409,
+            f"Hồ sơ này đã gửi bằng tài khoản MST {rec_mst}{env_note}, "
+            f"nhưng cấu hình hiện tại đang dùng MST {cfg.tax_code}. "
+            f"Đổi lại tài khoản MST {rec_mst} trong Cài đặt → Kết nối HĐĐT rồi thử lại.",
         )
 
 
@@ -125,12 +181,14 @@ def _public(cfg: MatBaoEnvConfig) -> dict:
         **public_config(cfg),
         "seller_name": seller_name,
         "seller_tax_code": seller_tax_code,
+        "legacy_2c26mtt_active": mb.today().startswith("2026-"),
         "warning": (
-            mode_url_error(cfg.mode, cfg.api_url)
+            cfg.read_error
+            or mode_url_error(cfg.mode, cfg.api_url)
             or series_year_error(cfg.invoice_series, mb.today())
             or seller_tax_code_error(cfg.mode, cfg.tax_code, seller_tax_code, source_label="Cài đặt HĐĐT")
         ),
-        "notice": demo_tax_code_note(cfg.mode, cfg.tax_code, seller_tax_code),
+        "notice": None if cfg.read_error else demo_tax_code_note(cfg.mode, cfg.tax_code, seller_tax_code),
     }
 
 
@@ -347,20 +405,21 @@ def write_matbao_config(body: MatBaoConfigInput):
     ]
     if before.password != after.password:
         changed.append("password")
+    if before.read_error and "file_recovered" not in changed:
+        changed.append("file_recovered")
     if changed:
+        details = {
+            "mode": after.mode,
+            "template_code": after.template_code,
+            "invoice_series": after.invoice_series,
+            "fields": changed,
+        }
+        if after.preserved_backup:
+            details["preserved_backup"] = after.preserved_backup
         with connect() as db:
             db.execute("BEGIN IMMEDIATE")
             audit_record(db, "SETTINGS_CHANGE", "SETTINGS", "einvoice_matbao_env", fields=changed)
-            log_event(
-                db,
-                "MATBAO_ENV_SAVED",
-                details={
-                    "mode": after.mode,
-                    "template_code": after.template_code,
-                    "invoice_series": after.invoice_series,
-                    "fields": changed,
-                },
-            )
+            log_event(db, "MATBAO_ENV_SAVED", details=details)
     request_backup(reason="einvoice-matbao-config")
     return _public(after)
 
@@ -395,6 +454,7 @@ def _record_summary(row) -> dict:
         "sales_order_id": row["sales_order_id"],
         "status": row["status"],
         "environment": row["environment"],
+        "seller_tax_code": row["seller_tax_code"] if "seller_tax_code" in row.keys() else None,
         "provider": row["provider"],
         "template_code": row["template_code"],
         "invoice_series": row["invoice_series"],
@@ -414,6 +474,7 @@ def _persist_result(
     template_code: str,
     invoice_series: str,
     lookup_code: str,
+    seller_tax_code: str | None = None,
 ) -> dict:
     status = result.get("maTThaiHDon")
     code = result.get("mccqt") or None
@@ -443,6 +504,10 @@ def _persist_result(
         effective_tax_status = status if status is not None else row["tax_status"]
         effective_tax_code = code if code is not None else row["tax_authority_code"]
         effective_number = number_str if number_str is not None else row["invoice_number"]
+        effective_seller_mst = (
+            (row["seller_tax_code"] if "seller_tax_code" in row.keys() else None)
+            or seller_tax_code
+        )
         should_issue = bool(
             row["status"] == "DRAFT"
             and row["issued_at"] is None
@@ -465,12 +530,13 @@ def _persist_result(
             db.execute(
                 """UPDATE electronic_invoices
                       SET status='ISSUED', provider='MATBAO', environment=?,
-                          template_code=?, invoice_series=?, invoice_number=?,
+                          seller_tax_code=?, template_code=?, invoice_series=?, invoice_number=?,
                           external_id=?, lookup_code=?, tax_status=?,
                           tax_authority_code=?, issued_at=?, updated_at=CURRENT_TIMESTAMP
                     WHERE id=? AND status='DRAFT' AND issued_at IS NULL""",
                 (
                     row["environment"] or env_mode,
+                    effective_seller_mst,
                     row["template_code"] or template_code,
                     row["invoice_series"] or invoice_series,
                     effective_number,
@@ -486,6 +552,7 @@ def _persist_result(
             log_event(db, "ISSUED", invoice_id, {
                 "order_id": row["sales_order_id"],
                 "environment": row["environment"] or env_mode,
+                "seller_tax_code": effective_seller_mst,
                 "invoice_series": row["invoice_series"] or invoice_series,
                 "invoice_number": effective_number,
                 "tax_authority_code": effective_tax_code,
@@ -502,10 +569,12 @@ def _persist_result(
         else:
             db.execute(
                 """UPDATE electronic_invoices
-                      SET external_id=?, invoice_number=?, tax_status=?,
+                      SET seller_tax_code=COALESCE(NULLIF(seller_tax_code,''), ?),
+                          external_id=?, invoice_number=?, tax_status=?,
                           tax_authority_code=?, updated_at=CURRENT_TIMESTAMP
                     WHERE id=?""",
                 (
+                    effective_seller_mst,
                     external_id,
                     effective_number,
                     effective_tax_status,
@@ -516,6 +585,7 @@ def _persist_result(
             log_event(db, "ISSUE_SYNCED", invoice_id, {
                 "order_id": row["sales_order_id"],
                 "environment": row["environment"] or env_mode,
+                "seller_tax_code": effective_seller_mst,
                 "invoice_series": row["invoice_series"] or invoice_series,
                 "lookup_code": row["lookup_code"] or lookup_code,
                 "invoice_number": effective_number,
@@ -532,8 +602,8 @@ def _release(db, invoice_id: int, ref: str, action: str, details: dict) -> None:
     updated = db.execute(
         """UPDATE electronic_invoices
               SET lookup_code=NULL, external_id=NULL, invoice_number=NULL, tax_status=NULL,
-                  tax_authority_code=NULL, environment=NULL, template_code=NULL,
-                  invoice_series=NULL, updated_at=CURRENT_TIMESTAMP
+                  tax_authority_code=NULL, environment=NULL, seller_tax_code=NULL,
+                  template_code=NULL, invoice_series=NULL, updated_at=CURRENT_TIMESTAMP
             WHERE id=? AND status='DRAFT' AND issued_at IS NULL AND lookup_code=?""",
         (invoice_id, ref),
     )
@@ -604,6 +674,7 @@ def issue_record(invoice_id: int, confirm: IssueConfirmation):
             log_event(db, "DEMO_REPLACED", invoice_id, {
                 "order_id": row["sales_order_id"],
                 "environment": "DEMO",
+                "seller_tax_code": _record_seller_tax_code(db, row),
                 "status": row["status"],
                 "template_code": row["template_code"],
                 "invoice_series": row["invoice_series"],
@@ -617,20 +688,20 @@ def issue_record(invoice_id: int, confirm: IssueConfirmation):
             })
             claimed = db.execute(
                 """UPDATE electronic_invoices
-                      SET status='DRAFT', provider='MATBAO', environment=?, template_code=?,
-                          invoice_series=?, lookup_code=?, external_id=NULL, invoice_number=NULL,
-                          tax_status=NULL, tax_authority_code=NULL, issued_at=NULL,
-                          updated_at=CURRENT_TIMESTAMP
+                      SET status='DRAFT', provider='MATBAO', environment=?, seller_tax_code=?,
+                          template_code=?, invoice_series=?, lookup_code=?, external_id=NULL,
+                          invoice_number=NULL, tax_status=NULL, tax_authority_code=NULL,
+                          issued_at=NULL, updated_at=CURRENT_TIMESTAMP
                     WHERE id=? AND environment='DEMO' AND status IN ('DRAFT', 'ISSUED')""",
-                (cfg.mode, cfg.template_code, cfg.invoice_series, ref, invoice_id),
+                (cfg.mode, cfg.tax_code, cfg.template_code, cfg.invoice_series, ref, invoice_id),
             )
         else:
             claimed = db.execute(
                 """UPDATE electronic_invoices
-                      SET provider='MATBAO', environment=?, template_code=?, invoice_series=?,
-                          lookup_code=?, updated_at=CURRENT_TIMESTAMP
+                      SET provider='MATBAO', environment=?, seller_tax_code=?, template_code=?,
+                          invoice_series=?, lookup_code=?, updated_at=CURRENT_TIMESTAMP
                     WHERE id=? AND status='DRAFT' AND issued_at IS NULL AND lookup_code IS NULL""",
-                (cfg.mode, cfg.template_code, cfg.invoice_series, ref, invoice_id),
+                (cfg.mode, cfg.tax_code, cfg.template_code, cfg.invoice_series, ref, invoice_id),
             )
         if claimed.rowcount != 1:
             raise HTTPException(409, "Hồ sơ vừa thay đổi. Hãy tải lại.")
@@ -674,6 +745,7 @@ def issue_record(invoice_id: int, confirm: IssueConfirmation):
         template_code=cfg.template_code,
         invoice_series=cfg.invoice_series,
         lookup_code=ref,
+        seller_tax_code=cfg.tax_code,
     )
 
 
@@ -687,7 +759,7 @@ def _refresh_record_with_cfg(invoice_id: int, cfg: MatBaoEnvConfig) -> tuple[dic
         ref = (row["lookup_code"] or "").strip()
         if not ref:
             raise HTTPException(409, "Hồ sơ chưa được gửi sang Mắt Bão.")
-        _check_environment(cfg, row)
+        _check_record_account(db, cfg, row)
         snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
         total = snapshot.get("total_amount") if isinstance(snapshot, dict) else None
         if total is None:
@@ -724,6 +796,7 @@ def _refresh_record_with_cfg(invoice_id: int, cfg: MatBaoEnvConfig) -> tuple[dic
         template_code=template,
         invoice_series=series,
         lookup_code=ref,
+        seller_tax_code=cfg.tax_code,
     )
     return summary, ref, stored_env
 
@@ -755,10 +828,12 @@ def reopen_record(invoice_id: int):
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row or row["lookup_code"] != checked_ref or row["environment"] != checked_env:
             raise HTTPException(409, "Hồ sơ vừa thay đổi. Hãy tải lại.")
+        _check_record_account(db, cfg, row)
         ref = row["lookup_code"]
         details = {
             "order_id": row["sales_order_id"], "reason": reason, "lookup_code": ref,
             "environment": row["environment"] or cfg.mode,
+            "seller_tax_code": _record_seller_tax_code(db, row),
             "invoice_series": row["invoice_series"], "invoice_number": row["invoice_number"],
             "external_id": row["external_id"],
         }
@@ -775,7 +850,9 @@ def reopen_record(invoice_id: int):
                      FROM einvoice_logs WHERE invoice_id=? AND action='ISSUE_SENT' ORDER BY id DESC LIMIT 1""",
                 (invoice_id,),
             ).fetchone()
-            seller = json.loads(sent["details"]).get("seller_tax_code") if sent else None
+            seller = _record_seller_tax_code(db, row) or (
+                json.loads(sent["details"]).get("seller_tax_code") if sent else None
+            )
             if seller and seller != cfg.tax_code:
                 raise HTTPException(409, f"Hồ sơ đã gửi bằng MST {seller}. Dùng lại cấu hình đó để đối soát.")
             if row["external_id"]:
@@ -802,7 +879,7 @@ def download_record_file(invoice_id: int, kind: Literal["xml", "pdf"]):
         raw_number = (row["invoice_number"] or "").strip()
         if not ref or not external_id or not raw_number:
             raise HTTPException(409, "Hóa đơn chưa được Mắt Bão cấp số để tải tệp.")
-        _check_environment(cfg, row)
+        _check_record_account(db, cfg, row)
         number = int(raw_number)
         snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
         total = snapshot.get("total_amount") if isinstance(snapshot, dict) else None

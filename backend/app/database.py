@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 
 def get_db_path() -> Path:
@@ -1304,6 +1304,7 @@ def init_db() -> None:
                 "tax_status": "INTEGER",
                 "lookup_code": "TEXT",
                 "template_code": "TEXT",
+                "seller_tax_code": "TEXT",
             },
         }.items():
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
@@ -1325,6 +1326,19 @@ def init_db() -> None:
                 action TEXT NOT NULL, details TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+        """)
+        connection.execute("""
+            UPDATE electronic_invoices
+               SET seller_tax_code = (
+                   SELECT json_extract(l.details, '$.seller_tax_code')
+                     FROM einvoice_logs l
+                    WHERE l.invoice_id = electronic_invoices.id
+                      AND l.action = 'ISSUE_SENT'
+                      AND json_extract(l.details, '$.lookup_code') = electronic_invoices.lookup_code
+                      AND COALESCE(json_extract(l.details, '$.seller_tax_code'), '') != ''
+                    ORDER BY l.id DESC LIMIT 1
+               )
+             WHERE seller_tax_code IS NULL AND COALESCE(lookup_code, '') != ''
         """)
 
         connection.execute(
