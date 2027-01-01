@@ -10,7 +10,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from .audit import record
 from .backup import request_backup
-from .cloud_sync import enqueue_purchase_receipt, notify_cloud_sync
+from .cloud_sync import enqueue_catalog_row, enqueue_purchase_receipt, notify_cloud_sync
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .cost_recipes import refresh_cost_alerts_for_items
 from .daily_close import ensure_business_day_open
@@ -400,7 +400,9 @@ def get_or_create_supplier_payment_category(connection: sqlite3.Connection) -> i
         """,
         ("Thanh toán nhà cung cấp",),
     )
-    return int(cursor.lastrowid)
+    category_id = int(cursor.lastrowid)
+    enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
+    return category_id
 
 
 def next_payment_reference(

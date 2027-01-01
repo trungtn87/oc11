@@ -49,9 +49,21 @@ async function isClosedBusinessDay(db: D1Database, day: string): Promise<number 
   return row ? row.id : null;
 }
 
-async function getValidTableColumns(db: D1Database, table: string): Promise<Set<string>> {
+const tableColumnsCache = new WeakMap<D1Database, Map<string, Set<string>>>();
+
+export async function getValidTableColumns(db: D1Database, table: string): Promise<Set<string>> {
+  let dbCache = tableColumnsCache.get(db);
+  if (!dbCache) {
+    dbCache = new Map<string, Set<string>>();
+    tableColumnsCache.set(db, dbCache);
+  }
+  const cached = dbCache.get(table);
+  if (cached) return cached;
+
   const colInfo = await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>();
-  return new Set((colInfo.results ?? []).map((c) => c.name));
+  const cols = new Set((colInfo.results ?? []).map((c) => c.name));
+  dbCache.set(table, cols);
+  return cols;
 }
 
 async function recordOplogAndApplied(
@@ -126,10 +138,27 @@ async function applySaleOrderOp(
   const incomingVersion = Number(p.version ?? 0);
   const expectedVersion = op.expected_version;
 
-  const existing = await db
-    .prepare("SELECT id, version, status, sync_uid FROM sales_orders WHERE order_code = ? OR sync_uid = ? LIMIT 1")
-    .bind(orderCode, op.entity_uid)
-    .first<{ id: number; version: number; status: string; sync_uid: string | null }>();
+  const [existing, closedRecId, rawPrevHashes, orderCols] = await Promise.all([
+    db
+      .prepare("SELECT id, version, status, sync_uid FROM sales_orders WHERE order_code = ? OR sync_uid = ? LIMIT 1")
+      .bind(orderCode, op.entity_uid)
+      .first<{ id: number; version: number; status: string; sync_uid: string | null }>(),
+    isClosedBusinessDay(db, bizDay),
+    db
+      .prepare(
+        `SELECT items_hash, moves_hash, surcharges_hash, funds_hash
+         FROM sync_order_hashes WHERE order_code = ?`,
+      )
+      .bind(orderCode)
+      .first<{
+        items_hash: string;
+        moves_hash: string;
+        surcharges_hash: string;
+        funds_hash: string;
+      }>()
+      .catch(() => null),
+    getValidTableColumns(db, "sales_orders"),
+  ]);
 
   // Optimistic locking when a different version was already written from another source
   if (
@@ -172,30 +201,7 @@ async function applySaleOrderOp(
   }
 
   // Diff-check hashes against sync_order_hashes to skip unnecessary DELETE+INSERT rewrites
-  let prevHashes: {
-    items_hash: string;
-    moves_hash: string;
-    surcharges_hash: string;
-    funds_hash: string;
-  } | null = null;
-  if (existing) {
-    try {
-      prevHashes = await db
-        .prepare(
-          `SELECT items_hash, moves_hash, surcharges_hash, funds_hash
-           FROM sync_order_hashes WHERE order_code = ?`,
-        )
-        .bind(orderCode)
-        .first<{
-          items_hash: string;
-          moves_hash: string;
-          surcharges_hash: string;
-          funds_hash: string;
-        }>();
-    } catch {
-      prevHashes = null;
-    }
-  }
+  const prevHashes = existing ? rawPrevHashes : null;
 
   const hasItems = Array.isArray(p.items);
   const hasMoves = Array.isArray(p.inventory_deltas);
@@ -227,7 +233,6 @@ async function applySaleOrderOp(
   let rowsWrittenEst = 10; // header + oplog + applied + hash
   const stmts: D1PreparedStatement[] = [];
   const affectedItemIds = new Set<number>();
-  const orderCols = await getValidTableColumns(db, "sales_orders");
   const hasDiscountCols = orderCols.has("discount_amount") && orderCols.has("discount_reason");
   const discountAmount = Math.max(0, Number(p.discount_amount ?? 0));
   const discountReason = p.discount_reason ? String(p.discount_reason) : null;
@@ -610,7 +615,6 @@ async function applySaleOrderOp(
   }
 
   // Conflict check 3: Late offline sale landing in a business_day already reconciled/closed on Cloud
-  const closedRecId = await isClosedBusinessDay(db, bizDay);
   if (closedRecId !== null && orderStatus === "PAID") {
     stmts.push(
       db
@@ -1754,10 +1758,15 @@ export async function handlePosPush(
       });
       if (outcome.status === "APPLIED") appliedCount++;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const hardError =
+        (err instanceof ApiError && err.status === 422) ||
+        /FOREIGN KEY constraint failed|SQLITE_CONSTRAINT/i.test(msg);
       results.push({
         client_sync_id: op.client_sync_id,
         status: "ERROR",
-        error: err instanceof Error ? err.message : String(err),
+        error: msg,
+        hard_error: hardError,
       });
     }
   }

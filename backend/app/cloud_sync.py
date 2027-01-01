@@ -22,8 +22,14 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any, Callable, Literal
 from uuid import uuid4
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - fallback when httpx is absent
+    httpx = None  # type: ignore[assignment]
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -50,13 +56,57 @@ SYNC_USER_AGENT = "OC11-POS/1.0"
 POLL_INTERVAL_SECONDS = 15.0
 POLL_CONSERVE_SECONDS = 45.0
 POLL_IDLE_OR_PROTECT_SECONDS = 60.0
-OPEN_ORDER_DEBOUNCE_NORMAL_SECONDS = 8.0
-OPEN_ORDER_DEBOUNCE_CONSERVE_SECONDS = 30.0
+OPEN_ORDER_DEBOUNCE_NORMAL_SECONDS = 2.0
+OPEN_ORDER_DEBOUNCE_CONSERVE_SECONDS = 8.0
 IDLE_AFTER_SECONDS = 300.0
 BACKOFF_MIN_SECONDS = 5.0
 BACKOFF_MAX_SECONDS = 60.0
+MAX_HARD_ERROR_RETRIES = 5
+ROW_BACKOFF_SECONDS = (10.0, 30.0, 60.0, 180.0, 300.0)
 PUSH_BATCH_SIZE = 25
 COALESCABLE_OP_TYPES = frozenset({"SALE_ORDER_SYNC", "CATALOG_SYNC"})
+
+_HARD_ERROR_PATTERNS = (
+    "FOREIGN KEY constraint failed",
+    "SQLITE_CONSTRAINT",
+    "HTTP 422",
+    "thiếu order_code",
+    "thiếu fund_account_id",
+)
+
+_http_client_lock = threading.Lock()
+_http_client: Any = None
+
+
+def _is_hard_error(res: dict[str, Any] | None, err_msg: str) -> bool:
+    if res and res.get("hard_error"):
+        return True
+    lower_msg = err_msg.lower()
+    return any(pattern.lower() in lower_msg for pattern in _HARD_ERROR_PATTERNS)
+
+
+def _row_backoff_delay(retry_count: int) -> float:
+    idx = max(0, min(len(ROW_BACKOFF_SECONDS) - 1, retry_count - 1))
+    return ROW_BACKOFF_SECONDS[idx]
+
+
+def _get_http_client() -> Any:
+    global _http_client
+    if httpx is None:
+        return None
+    if _http_client is None:
+        with _http_client_lock:
+            if _http_client is None:
+                _http_client = httpx.Client(
+                    timeout=15.0,
+                    limits=httpx.Limits(
+                        max_keepalive_connections=4,
+                        max_connections=8,
+                        keepalive_expiry=60.0,
+                    ),
+                    follow_redirects=False,
+                )
+    return _http_client
 
 TransportFn = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, dict[str, str], bytes]]
 
@@ -488,6 +538,10 @@ def _default_transport(
     body: bytes | None,
     timeout: float,
 ) -> tuple[int, dict[str, str], bytes]:
+    client = _get_http_client()
+    if client is not None:
+        resp = client.request(method, url, headers=headers, content=body, timeout=timeout)
+        return resp.status_code, dict(resp.headers), resp.content
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -887,6 +941,297 @@ def _apply_manager_menu_update_event(event: dict[str, Any]) -> None:
         suppress_outbox.reset(token)
 
 
+def _apply_mobile_pos_order_event(event: dict[str, Any]) -> None:
+    """Apply a remote MOBILE_POS_ORDER_UPSERT event into local SQLite without printing or echoing."""
+    body = event.get("payload") or {}
+    if not isinstance(body, dict):
+        return
+    order_code = str(body.get("order_code") or "").strip()
+    sync_uid = str(body.get("sync_uid") or event.get("entity_uid") or "").strip()
+    if not order_code and not sync_uid:
+        return
+
+    token = suppress_outbox.set(True)
+    try:
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            so_cols = {
+                row["name"]
+                for row in db.execute("PRAGMA table_info(sales_orders)").fetchall()
+            }
+            existing = None
+            if sync_uid and "sync_uid" in so_cols:
+                existing = db.execute(
+                    "SELECT id, status, version FROM sales_orders WHERE sync_uid = ? LIMIT 1",
+                    (sync_uid,),
+                ).fetchone()
+            if existing is None and order_code:
+                existing = db.execute(
+                    "SELECT id, status, version FROM sales_orders WHERE order_code = ? LIMIT 1",
+                    (order_code,),
+                ).fetchone()
+
+            incoming_version = int(body.get("version") or 0)
+            if (
+                existing is not None
+                and incoming_version > 0
+                and "version" in so_cols
+                and int(existing["version"] or 0) > incoming_version
+            ):
+                return
+
+            order_time = str(body.get("order_time") or vietnam_now())
+            biz_day = str(body.get("business_day") or business_day(order_time).isoformat())
+            order_status = str(body.get("status") or "OPEN").upper()
+            if order_status not in ("OPEN", "PAID", "VOID"):
+                order_status = "OPEN"
+            settlement_status = str(
+                body.get("settlement_status")
+                or ("PAID" if order_status == "PAID" else "DEBT")
+            ).upper()
+            if settlement_status not in ("DEBT", "PAID"):
+                settlement_status = "PAID" if order_status == "PAID" else "DEBT"
+            order_type = str(body.get("order_type") or "TAKEAWAY").upper()
+            if order_type not in ("DINE_IN", "TAKEAWAY"):
+                order_type = "TAKEAWAY"
+            resolved_code = order_code or f"MB-{sync_uid[:12]}"
+            resolved_version = (
+                incoming_version
+                if incoming_version > 0
+                else (int(existing["version"] or 0) if existing is not None else 1)
+            )
+
+            field_values: dict[str, Any] = {
+                "order_code": resolved_code,
+                "order_time": order_time,
+                "business_day": biz_day,
+                "status": order_status,
+                "customer_id": body.get("customer_id"),
+                "fund_account_id": body.get("fund_account_id"),
+                "total_amount": int(body.get("total_amount") or 0),
+                "discount_amount": int(body.get("discount_amount") or 0),
+                "discount_reason": body.get("discount_reason"),
+                "actual_received_amount": (
+                    int(body["actual_received_amount"])
+                    if body.get("actual_received_amount") is not None
+                    else None
+                ),
+                "received_difference": (
+                    int(body["received_difference"])
+                    if body.get("received_difference") is not None
+                    else 0
+                ),
+                "payment_reference_code": body.get("payment_reference_code"),
+                "paid_at": body.get("paid_at"),
+                "note": body.get("note"),
+                "void_reason": body.get("void_reason"),
+                "voided_at": body.get("voided_at"),
+                "order_type": order_type,
+                "table_id": body.get("table_id"),
+                "guest_count": int(body.get("guest_count") or 0),
+                "kitchen_sent_at": body.get("kitchen_sent_at"),
+                "settlement_status": settlement_status,
+                "stock_processed_at": body.get("stock_processed_at"),
+                "version": resolved_version,
+            }
+            if sync_uid:
+                field_values["sync_uid"] = sync_uid
+
+            valid_cols = [col for col in field_values if col in so_cols]
+            if existing is None:
+                placeholders = ", ".join("?" for _ in valid_cols)
+                col_sql = ", ".join(valid_cols)
+                cursor = db.execute(
+                    f"INSERT INTO sales_orders ({col_sql}) VALUES ({placeholders})",
+                    tuple(field_values[col] for col in valid_cols),
+                )
+                order_id = int(cursor.lastrowid)
+            else:
+                order_id = int(existing["id"])
+                assignments = []
+                params: list[Any] = []
+                for col in valid_cols:
+                    if col == "sync_uid":
+                        assignments.append("sync_uid = COALESCE(sync_uid, ?)")
+                    else:
+                        assignments.append(f"{col} = ?")
+                    params.append(field_values[col])
+                if "updated_at" in so_cols:
+                    assignments.append("updated_at = CURRENT_TIMESTAMP")
+                params.append(order_id)
+                db.execute(
+                    f"UPDATE sales_orders SET {', '.join(assignments)} WHERE id = ?",
+                    tuple(params),
+                )
+
+            items = body.get("items")
+            inserted_item_ids: list[int] = []
+            if isinstance(items, list):
+                db.execute("DELETE FROM sales_order_items WHERE sales_order_id = ?", (order_id,))
+                soi_cols = {
+                    row["name"]
+                    for row in db.execute("PRAGMA table_info(sales_order_items)").fetchall()
+                }
+                for line in items:
+                    if not isinstance(line, dict):
+                        continue
+                    item_values: dict[str, Any] = {
+                        "sales_order_id": order_id,
+                        "menu_item_id": (
+                            int(line["menu_item_id"])
+                            if line.get("menu_item_id") is not None
+                            else None
+                        ),
+                        "menu_item_option_id": (
+                            int(line["menu_item_option_id"])
+                            if line.get("menu_item_option_id") is not None
+                            else None
+                        ),
+                        "item_name_snapshot": str(line.get("item_name_snapshot") or ""),
+                        "option_name_snapshot": line.get("option_name_snapshot"),
+                        "unit_name_snapshot": str(line.get("unit_name_snapshot") or ""),
+                        "quantity": float(line.get("quantity") or 1),
+                        "unit_price": int(line.get("unit_price") or 0),
+                        "line_total": int(line.get("line_total") or 0),
+                        "unit_cost_snapshot": line.get("unit_cost_snapshot"),
+                        "cost_total_snapshot": line.get("cost_total_snapshot"),
+                        "note": line.get("note"),
+                        "print_to_kitchen": 0,
+                        "stock_skipped": int(bool(line.get("stock_skipped", 0))),
+                    }
+                    line_cols = [col for col in item_values if col in soi_cols]
+                    line_placeholders = ", ".join("?" for _ in line_cols)
+                    item_cur = db.execute(
+                        f"INSERT INTO sales_order_items ({', '.join(line_cols)}) VALUES ({line_placeholders})",
+                        tuple(item_values[col] for col in line_cols),
+                    )
+                    inserted_item_ids.append(int(item_cur.lastrowid))
+
+                surcharges = body.get("surcharges")
+                if isinstance(surcharges, list) and surcharges and inserted_item_ids:
+                    for s in surcharges:
+                        if not isinstance(s, dict):
+                            continue
+                        try:
+                            line_idx = int(s.get("item_line_index", -1))
+                            s_amount = int(s.get("amount") or 0)
+                        except (TypeError, ValueError):
+                            continue
+                        s_name = str(s.get("name") or "").strip()
+                        if 0 <= line_idx < len(inserted_item_ids) and s_name and s_amount > 0:
+                            db.execute(
+                                """
+                                INSERT INTO sales_order_item_surcharges (
+                                    sales_order_item_id, name, amount
+                                ) VALUES (?, ?, ?)
+                                """,
+                                (inserted_item_ids[line_idx], s_name, s_amount),
+                            )
+
+            fund_txs = body.get("fund_transactions")
+            if isinstance(fund_txs, list) and fund_txs:
+                ft_cols = {
+                    row["name"]
+                    for row in db.execute("PRAGMA table_info(fund_transactions)").fetchall()
+                }
+                for ft in fund_txs:
+                    if not isinstance(ft, dict):
+                        continue
+                    if ft.get("fund_account_id") is None or ft.get("amount") is None:
+                        continue
+                    ft_uid = str(ft.get("sync_uid") or "").strip() or None
+                    ft_ref = str(ft.get("reference_code") or "").strip() or None
+                    ft_account_id = int(ft["fund_account_id"])
+                    ft_direction = str(ft.get("direction") or "IN").upper()
+                    ft_amount = int(ft["amount"])
+                    if ft_amount <= 0 or ft_direction not in ("IN", "OUT"):
+                        continue
+
+                    existing_ft = None
+                    if ft_uid and "sync_uid" in ft_cols:
+                        existing_ft = db.execute(
+                            "SELECT id FROM fund_transactions WHERE sync_uid = ? LIMIT 1",
+                            (ft_uid,),
+                        ).fetchone()
+                    if existing_ft is None and ft_ref:
+                        existing_ft = db.execute(
+                            """
+                            SELECT id FROM fund_transactions
+                            WHERE reference_code = ? AND fund_account_id = ? AND direction = ?
+                            LIMIT 1
+                            """,
+                            (ft_ref, ft_account_id, ft_direction),
+                        ).fetchone()
+                    if existing_ft is not None:
+                        continue
+
+                    tx_time = str(ft.get("transaction_time") or order_time)
+                    tx_day = str(ft.get("business_day") or biz_day)
+                    is_void = int(bool(ft.get("is_void", 0)))
+                    ft_values: dict[str, Any] = {
+                        "fund_account_id": ft_account_id,
+                        "transaction_time": tx_time,
+                        "business_day": tx_day,
+                        "transaction_type": str(ft.get("transaction_type") or "SALE"),
+                        "category_id": ft.get("category_id"),
+                        "direction": ft_direction,
+                        "amount": ft_amount,
+                        "source_type": "SALE",
+                        "source_id": str(order_id),
+                        "source_component": ft.get("source_component"),
+                        "reference_code": ft_ref,
+                        "description": ft.get("description") or f"Thu tiền đơn {resolved_code}",
+                        "note": ft.get("note"),
+                        "is_void": is_void,
+                    }
+                    if ft_uid:
+                        ft_values["sync_uid"] = ft_uid
+                    valid_ft_cols = [col for col in ft_values if col in ft_cols]
+                    ft_placeholders = ", ".join("?" for _ in valid_ft_cols)
+                    db.execute(
+                        f"INSERT INTO fund_transactions ({', '.join(valid_ft_cols)}) VALUES ({ft_placeholders})",
+                        tuple(ft_values[col] for col in valid_ft_cols),
+                    )
+                    if not is_void:
+                        delta = ft_amount if ft_direction == "IN" else -ft_amount
+                        db.execute(
+                            "UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?",
+                            (delta, ft_account_id),
+                        )
+
+            inv_deltas = body.get("inventory_deltas")
+            if isinstance(inv_deltas, list) and inv_deltas:
+                db.execute(
+                    "DELETE FROM inventory_movements WHERE source_type IN ('SALE', 'SALE_VOID') AND source_id = ?",
+                    (str(order_id),),
+                )
+                for m in inv_deltas:
+                    if not isinstance(m, dict) or m.get("item_id") is None:
+                        continue
+                    src_type = str(m.get("source_type") or "SALE")
+                    if src_type not in ("SALE", "SALE_VOID"):
+                        src_type = "SALE"
+                    db.execute(
+                        """
+                        INSERT INTO inventory_movements (
+                            item_id, movement_time, quantity_delta, source_type,
+                            source_id, source_line_id, note, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                        """,
+                        (
+                            int(m["item_id"]),
+                            str(m.get("movement_time") or order_time),
+                            float(m.get("quantity_delta") or 0),
+                            src_type,
+                            str(order_id),
+                            m.get("source_line_id"),
+                            m.get("note"),
+                        ),
+                    )
+    finally:
+        suppress_outbox.reset(token)
+
+
 class CloudSyncWorker:
     def __init__(self, transport: TransportFn | None = None) -> None:
         self._transport = transport or _default_transport
@@ -901,6 +1246,8 @@ class CloudSyncWorker:
         self._quota_mode: str = "NORMAL"
         self._last_activity_mono: float = time.monotonic()
         self._backoff = BACKOFF_MIN_SECONDS
+        self._next_wakeup_override: float | None = None
+        self._row_retry_after: dict[int, float] = {}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -944,6 +1291,10 @@ class CloudSyncWorker:
             except Exception as exc:
                 logger.exception("Cloud sync loop failed: %s", exc)
                 wait_for = self._backoff
+            override = self._next_wakeup_override
+            self._next_wakeup_override = None
+            if override is not None:
+                wait_for = min(wait_for, max(0.25, override))
             self._wake.wait(timeout=wait_for)
             self._wake.clear()
 
@@ -983,27 +1334,48 @@ class CloudSyncWorker:
                 self._online = False
                 return self.status()
 
-            # 1. Push pending outbox rows in FIFO order (with OPEN order debounce)
+            # 1. Push pending outbox rows (CATALOG_SYNC first, then FIFO) with OPEN order debounce
             debounce_seconds = (
                 OPEN_ORDER_DEBOUNCE_CONSERVE_SECONDS
                 if self._quota_mode == "CONSERVE"
                 else OPEN_ORDER_DEBOUNCE_NORMAL_SECONDS
             )
             now_vn = vietnam_now()
-            pushed_any = False
+            any_succeeded = False
+            min_debounce_remaining: float | None = None
             while True:
+                now_mono = time.monotonic()
+                expired_ids = [rid for rid, until in self._row_retry_after.items() if until <= now_mono]
+                for rid in expired_ids:
+                    self._row_retry_after.pop(rid, None)
+                backoff_ids = [rid for rid, until in self._row_retry_after.items() if until > now_mono]
+
                 with closing(connect()) as db:
-                    all_rows = db.execute(
-                        """
-                        SELECT id, client_sync_id, op_type, entity_type, entity_uid,
-                               payload_json, payload_hash, expected_version, occurred_at
-                        FROM sync_outbox
-                        WHERE status = 'PENDING'
-                        ORDER BY id ASC
-                        LIMIT ?
-                        """,
-                        (PUSH_BATCH_SIZE * 2,),
-                    ).fetchall()
+                    if backoff_ids:
+                        placeholders = ",".join("?" for _ in backoff_ids)
+                        all_rows = db.execute(
+                            f"""
+                            SELECT id, client_sync_id, op_type, entity_type, entity_uid,
+                                   payload_json, payload_hash, expected_version, occurred_at, retry_count
+                            FROM sync_outbox
+                            WHERE status = 'PENDING' AND id NOT IN ({placeholders})
+                            ORDER BY CASE WHEN op_type = 'CATALOG_SYNC' THEN 0 ELSE 1 END, id ASC
+                            LIMIT ?
+                            """,
+                            (*backoff_ids, PUSH_BATCH_SIZE * 2),
+                        ).fetchall()
+                    else:
+                        all_rows = db.execute(
+                            """
+                            SELECT id, client_sync_id, op_type, entity_type, entity_uid,
+                                   payload_json, payload_hash, expected_version, occurred_at, retry_count
+                            FROM sync_outbox
+                            WHERE status = 'PENDING'
+                            ORDER BY CASE WHEN op_type = 'CATALOG_SYNC' THEN 0 ELSE 1 END, id ASC
+                            LIMIT ?
+                            """,
+                            (PUSH_BATCH_SIZE * 2,),
+                        ).fetchall()
                 if not all_rows:
                     break
 
@@ -1018,12 +1390,14 @@ class CloudSyncWorker:
                             if str(p_obj.get("status", "")).upper() == "OPEN":
                                 occ = str(r["occurred_at"] or "")[:19]
                                 if occ:
-                                    from datetime import datetime
                                     age_s = (
                                         datetime.fromisoformat(now_vn[:19])
                                         - datetime.fromisoformat(occ)
                                     ).total_seconds()
                                     if 0 <= age_s < debounce_seconds:
+                                        remaining = max(0.25, debounce_seconds - age_s)
+                                        if min_debounce_remaining is None or remaining < min_debounce_remaining:
+                                            min_debounce_remaining = remaining
                                         continue
                         except Exception:
                             pass
@@ -1031,7 +1405,6 @@ class CloudSyncWorker:
 
                 if not rows:
                     break
-                pushed_any = True
 
                 operations = [
                     {
@@ -1051,12 +1424,24 @@ class CloudSyncWorker:
                 )
                 if code != 200:
                     msg = str(resp.get("detail") or f"HTTP {code}")
+                    err_msg = msg[:300]
+                    hard = code == 422 or _is_hard_error(resp, err_msg)
                     with closing(connect()) as db, db:
                         for r in rows:
-                            db.execute(
-                                "UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ?",
-                                (msg[:300], r["id"]),
-                            )
+                            row_id = int(r["id"])
+                            new_retry = int(r["retry_count"] or 0) + 1
+                            if hard and new_retry >= MAX_HARD_ERROR_RETRIES:
+                                db.execute(
+                                    "UPDATE sync_outbox SET status = 'FAILED', retry_count = ?, last_error = ? WHERE id = ?",
+                                    (new_retry, err_msg, row_id),
+                                )
+                                self._row_retry_after.pop(row_id, None)
+                            else:
+                                db.execute(
+                                    "UPDATE sync_outbox SET retry_count = ?, last_error = ? WHERE id = ?",
+                                    (new_retry, err_msg, row_id),
+                                )
+                                self._row_retry_after[row_id] = time.monotonic() + _row_backoff_delay(new_retry)
                     raise RuntimeError(msg)
 
                 if resp.get("quota_mode") in ("NORMAL", "CONSERVE", "PROTECT"):
@@ -1065,34 +1450,50 @@ class CloudSyncWorker:
                 results_map = {
                     str(item.get("client_sync_id")): item for item in (resp.get("results") or [])
                 }
+                batch_succeeded = 0
                 with closing(connect()) as db, db:
                     for r in rows:
                         res = results_map.get(r["client_sync_id"])
                         if not res:
                             continue
+                        row_id = int(r["id"])
                         st = res.get("status")
                         if st in ("APPLIED", "DUPLICATE"):
                             db.execute(
                                 "UPDATE sync_outbox SET status = 'SYNCED', server_seq = ?, last_error = NULL, synced_at = CURRENT_TIMESTAMP WHERE id = ?",
-                                (res.get("server_seq"), r["id"]),
+                                (res.get("server_seq"), row_id),
                             )
+                            self._row_retry_after.pop(row_id, None)
+                            batch_succeeded += 1
+                            any_succeeded = True
                         elif st == "DEFERRED_QUOTA":
                             # Keep PENDING without incrementing retry_count; will retry after quota resets
                             db.execute(
                                 "UPDATE sync_outbox SET last_error = 'DEFERRED_QUOTA' WHERE id = ?",
-                                (r["id"],),
+                                (row_id,),
                             )
                         elif st == "CONFLICT":
                             db.execute(
                                 "UPDATE sync_outbox SET status = 'CONFLICT', last_error = ? WHERE id = ?",
-                                (str(res.get("error") or res.get("code") or "CONFLICT")[:300], r["id"]),
+                                (str(res.get("error") or res.get("code") or "CONFLICT")[:300], row_id),
                             )
+                            self._row_retry_after.pop(row_id, None)
                         else:
-                            db.execute(
-                                "UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ?",
-                                (str(res.get("error") or "ERROR")[:300], r["id"]),
-                            )
-                if len(rows) < PUSH_BATCH_SIZE:
+                            err_msg = str(res.get("error") or "ERROR")[:300]
+                            new_retry = int(r["retry_count"] or 0) + 1
+                            if _is_hard_error(res, err_msg) and new_retry >= MAX_HARD_ERROR_RETRIES:
+                                db.execute(
+                                    "UPDATE sync_outbox SET status = 'FAILED', retry_count = ?, last_error = ? WHERE id = ?",
+                                    (new_retry, err_msg, row_id),
+                                )
+                                self._row_retry_after.pop(row_id, None)
+                            else:
+                                db.execute(
+                                    "UPDATE sync_outbox SET retry_count = ?, last_error = ? WHERE id = ?",
+                                    (new_retry, err_msg, row_id),
+                                )
+                                self._row_retry_after[row_id] = time.monotonic() + _row_backoff_delay(new_retry)
+                if batch_succeeded == 0 or len(rows) < PUSH_BATCH_SIZE:
                     break
 
             # 2. Pull delta events from Cloud (e.g. Android purchases & stocktakes)
@@ -1119,6 +1520,8 @@ class CloudSyncWorker:
                         _apply_android_transfer_event(event)
                     elif op_type == "MANAGER_MENU_UPDATE":
                         _apply_manager_menu_update_event(event)
+                    elif op_type == "MOBILE_POS_ORDER_UPSERT":
+                        _apply_mobile_pos_order_event(event)
                 except Exception as ev_exc:
                     logger.exception("Failed applying cloud event seq=%s op=%s: %s", ev_seq, op_type, ev_exc)
                     raise
@@ -1129,7 +1532,7 @@ class CloudSyncWorker:
             open_conflicts = int(pull.get("open_conflicts") or 0)
             if pull.get("quota_mode") in ("NORMAL", "CONSERVE", "PROTECT"):
                 self._quota_mode = str(pull["quota_mode"])
-            if pushed_any or (pull.get("events") or []):
+            if any_succeeded or (pull.get("events") or []):
                 self._last_activity_mono = time.monotonic()
             with closing(connect()) as db, db:
                 _meta_set(db, "cloud_sync_last_seq", str(latest_seq))
@@ -1147,11 +1550,13 @@ class CloudSyncWorker:
             self._last_sync_at = vietnam_now()
             self._last_error = None
             self._backoff = BACKOFF_MIN_SECONDS
+            self._next_wakeup_override = min_debounce_remaining
             return self.status()
         except Exception as exc:
             self._online = False
             self._last_error = str(exc)[:300]
             self._backoff = min(BACKOFF_MAX_SECONDS, self._backoff * 2)
+            self._next_wakeup_override = None
             return self.status()
         finally:
             self._lock.release()
@@ -1240,6 +1645,110 @@ def update_cloud_sync_config(payload: CloudSyncConfigInput) -> dict[str, Any]:
 @router.post("/sync-now")
 def trigger_cloud_sync_now() -> dict[str, Any]:
     return worker.sync_once()
+
+
+def _collect_positive_int(target: set[int], value: Any) -> None:
+    if value is None or isinstance(value, bool):
+        return
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return
+    if num > 0:
+        target.add(num)
+
+
+@router.post("/repair-outbox", dependencies=[Depends(_local_only)])
+def repair_cloud_sync_outbox() -> dict[str, Any]:
+    """Re-enqueue missing prerequisite catalog rows and reset FAILED/FK-blocked outbox entries."""
+    repaired_outbox_ids: list[int] = []
+    enqueued_catalog: dict[str, list[int]] = {}
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        broken_rows = db.execute(
+            """
+            SELECT id, op_type, payload_json
+            FROM sync_outbox
+            WHERE status = 'FAILED'
+               OR (
+                   status = 'PENDING'
+                   AND (
+                       last_error LIKE '%FOREIGN KEY%'
+                       OR last_error LIKE '%SQLITE_CONSTRAINT_FOREIGNKEY%'
+                   )
+               )
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+        needed: dict[str, set[int]] = {
+            "fund_transaction_categories": set(),
+            "customers": set(),
+            "menu_items": set(),
+            "items": set(),
+        }
+        for row in broken_rows:
+            row_id = int(row["id"])
+            repaired_outbox_ids.append(row_id)
+            try:
+                payload = json.loads(row["payload_json"])
+            except ValueError:
+                payload = {}
+            if not isinstance(payload, dict):
+                continue
+
+            _collect_positive_int(needed["fund_transaction_categories"], payload.get("category_id"))
+            _collect_positive_int(needed["customers"], payload.get("customer_id"))
+
+            tx_obj = payload.get("transaction")
+            if isinstance(tx_obj, dict):
+                _collect_positive_int(needed["fund_transaction_categories"], tx_obj.get("category_id"))
+                _collect_positive_int(needed["customers"], tx_obj.get("customer_id"))
+
+            order_obj = payload.get("order")
+            if isinstance(order_obj, dict):
+                _collect_positive_int(needed["customers"], order_obj.get("customer_id"))
+
+            for ft in payload.get("fund_transactions") or []:
+                if isinstance(ft, dict):
+                    _collect_positive_int(needed["fund_transaction_categories"], ft.get("category_id"))
+
+            for line in payload.get("items") or []:
+                if isinstance(line, dict):
+                    _collect_positive_int(needed["menu_items"], line.get("menu_item_id"))
+                    _collect_positive_int(needed["items"], line.get("item_id"))
+
+            for mv in payload.get("inventory_deltas") or []:
+                if isinstance(mv, dict):
+                    _collect_positive_int(needed["items"], mv.get("item_id"))
+
+            for mv in payload.get("movements") or []:
+                if isinstance(mv, dict):
+                    _collect_positive_int(needed["items"], mv.get("item_id"))
+
+        for table, ids in needed.items():
+            queued_ids: list[int] = []
+            for local_id in sorted(ids):
+                sid = enqueue_catalog_row(db, table, local_id)
+                if sid is not None:
+                    queued_ids.append(local_id)
+            if queued_ids:
+                enqueued_catalog[table] = queued_ids
+
+        for row_id in repaired_outbox_ids:
+            db.execute(
+                "UPDATE sync_outbox SET status = 'PENDING', retry_count = 0, last_error = NULL WHERE id = ?",
+                (row_id,),
+            )
+
+    for row_id in repaired_outbox_ids:
+        worker._row_retry_after.pop(row_id, None)
+    if repaired_outbox_ids or enqueued_catalog:
+        worker.notify()
+    return {
+        "repaired_outbox_ids": repaired_outbox_ids,
+        "enqueued_catalog": enqueued_catalog,
+    }
 
 
 @router.post("/reconcile")

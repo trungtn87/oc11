@@ -15,7 +15,7 @@ from . import receipt_image
 from .api_access import is_cashier
 from .audit import record
 from .backup import request_backup
-from .cloud_sync import enqueue_sale_order, notify_cloud_sync
+from .cloud_sync import enqueue_catalog_row, enqueue_sale_order, notify_cloud_sync
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import MissingRecipe, record_sale_consumption
@@ -900,7 +900,9 @@ def get_sale_category_id(connection: sqlite3.Connection) -> int:
         VALUES ('Bán hàng', 'IN', 1, 0)
         """
     )
-    return int(cursor.lastrowid)
+    category_id = int(cursor.lastrowid)
+    enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
+    return category_id
 
 
 def ensure_not_invoiced(row: sqlite3.Row) -> None:

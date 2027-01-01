@@ -24,6 +24,13 @@ import {
   requireManagerCsrf,
 } from "./manager_auth";
 import {
+  handlePosMiniBootstrap,
+  handlePosMiniOrders,
+  handlePosMiniPayOrder,
+  handlePosMiniSaveOrder,
+  handlePosMiniVoidOrder,
+} from "./pos_mini";
+import {
   handleAdminCompact,
   handleBackupHeartbeat,
   handleCloudSyncStatus,
@@ -209,6 +216,50 @@ export default {
           });
           throw err;
         }
+      }
+
+      // POS Mini mobile ordering & payment endpoints (reuses Android/POS/Manager device tokens)
+      if (path.startsWith("/api/pos-mini/")) {
+        const device = await authenticateDevice(request, env, ctx, ["ANDROID_PURCHASE", "POS_NODE", "MANAGER_WEB"]);
+        if (method === "GET" && path === "/api/pos-mini/bootstrap") {
+          return await handlePosMiniBootstrap(env, ctx);
+        }
+        if (method === "GET" && path === "/api/pos-mini/orders") {
+          return await handlePosMiniOrders(env, ctx);
+        }
+        const posMiniWriteMatch = path.match(/^\/api\/pos-mini\/orders\/(save|pay|void)$/);
+        if (method === "POST" && posMiniWriteMatch) {
+          const action = posMiniWriteMatch[1] as "save" | "pay" | "void";
+          try {
+            const { response, receivedCount } =
+              action === "save"
+                ? await handlePosMiniSaveOrder(request, env, device, ctx)
+                : action === "pay"
+                  ? await handlePosMiniPayOrder(request, env, device, ctx)
+                  : await handlePosMiniVoidOrder(request, env, device, ctx);
+            recordSyncHistory(env.DB, ctx, {
+              runId,
+              deviceId: device.device_id,
+              step: `pos-mini/${action}`,
+              httpStatus: response.status,
+              elapsedMs: Date.now() - startMs,
+              receivedCount,
+            });
+            return response;
+          } catch (err) {
+            recordSyncHistory(env.DB, ctx, {
+              runId,
+              deviceId: device.device_id,
+              step: `pos-mini/${action}`,
+              httpStatus: err instanceof ApiError ? err.status : 500,
+              elapsedMs: Date.now() - startMs,
+              receivedCount: 0,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          }
+        }
+        return jsonResponse({ detail: "Không tìm thấy đường dẫn API POS Mini." }, 404);
       }
 
       // Admin device registration & pairing QR endpoints
