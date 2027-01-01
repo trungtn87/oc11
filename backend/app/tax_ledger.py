@@ -309,7 +309,6 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     ytd_row = db.execute(
         f"""
         SELECT
-            COALESCE(SUM(s.total_amount), 0) AS ytd_pos,
             COALESCE(SUM(CASE WHEN COALESCE(d.decision, 'INCLUDE') = 'INCLUDE' AND ei.id IS NOT NULL
                               THEN s.total_amount ELSE 0 END), 0) AS ytd_ledger,
             COALESCE(SUM(CASE WHEN COALESCE(d.decision, 'INCLUDE') = 'INCLUDE' AND ei.id IS NULL
@@ -324,7 +323,12 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
         """,
         (ytd_start, end_iso),
     ).fetchone()
-    ytd_pos = int(ytd_row["ytd_pos"])
+    # The threshold tracks sales, so it goes by sale date, not invoice date.
+    ytd_pos = int(db.execute(
+        """SELECT COALESCE(SUM(total_amount), 0) FROM sales_orders
+            WHERE status = 'PAID' AND date(order_time) BETWEEN ? AND ?""",
+        (ytd_start, end_iso),
+    ).fetchone()[0])
     ytd_ledger = int(ytd_row["ytd_ledger"])
     ytd_excluded = int(ytd_row["ytd_excluded"])
     ytd_uninvoiced = int(ytd_row["ytd_uninvoiced"])

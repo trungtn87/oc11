@@ -72,7 +72,7 @@ Vào **Báo cáo → Sổ S2a-HKD** để lập Sổ doanh thu bán hàng hóa, 
 
 ### Ngưỡng doanh thu và thuế suất
 
-Trong **Cài đặt & Lịch sử chốt**, cấu hình nhóm ngành nghề (mặc định **Dịch vụ ăn uống**), thuế suất GTGT (mặc định **3%**), thuế suất TNCN (mặc định **1,5%**) và ngưỡng theo dõi năm (mặc định **3.000.000.000 đ**). OC11 so sánh ngưỡng với **tổng doanh thu POS từ ngày 01/01 đến ngày cuối kỳ đang xem**, gồm cả đơn đã loại. Từ 80% đến dưới 100% ứng dụng cảnh báo sắp đạt ngưỡng. Từ 100% trở lên ứng dụng báo đã đạt hoặc vượt ngưỡng (mốc chuyển sang nhóm 4 sổ S2b–S2e). Cảnh báo ghi cả bốn số lũy kế gồm tổng POS, số vào sổ, số đã loại và số chưa có hóa đơn.
+Trong **Cài đặt & Lịch sử chốt**, cấu hình nhóm ngành nghề (mặc định **Dịch vụ ăn uống**), thuế suất GTGT (mặc định **3%**), thuế suất TNCN (mặc định **1,5%**) và ngưỡng theo dõi năm (mặc định **3.000.000.000 đ**). OC11 so sánh ngưỡng với **tổng doanh thu POS từ ngày 01/01 đến ngày cuối kỳ đang xem**, tính theo ngày bán và gồm cả đơn đã loại. Từ 80% đến dưới 100% ứng dụng cảnh báo sắp đạt ngưỡng. Từ 100% trở lên ứng dụng báo đã đạt hoặc vượt ngưỡng (mốc chuyển sang nhóm 4 sổ S2b–S2e). Cảnh báo ghi cả bốn số lũy kế gồm tổng POS, số vào sổ, số đã loại và số chưa có hóa đơn.
 
 Ví dụ với ngưỡng 1 tỷ đồng, doanh thu POS 1,1 tỷ đồng và 200 triệu đồng đã loại, sổ ghi 900 triệu đồng. Tỷ lệ theo dõi là 110% và trạng thái là `EXCEEDED`. Số thuế GTGT và TNCN trên sổ là ước tính theo tỷ lệ % cấu hình (ghi chú rõ phần miễn TNCN 500 triệu đ/năm khi theo dõi lũy kế). Chủ quán cần xác nhận ngưỡng, thuế suất và từng trường hợp loại đơn với kế toán. Ứng dụng không tự quyết định nghĩa vụ thuế hay đơn nào được phép loại.
 

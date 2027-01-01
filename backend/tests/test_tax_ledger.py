@@ -579,3 +579,18 @@ def test_revenue_is_booked_on_the_invoice_date():
     assert march["totals"]["ledger_revenue"] == 500_000 and march["totals"]["uninvoiced_orders"] == 0
     assert april["totals"]["ledger_revenue"] == 500_000 and april["rows"][0]["date"] == "2026-04-01"
     assert april["ytd"]["ledger_revenue"] == 1_400_000
+
+
+def test_annual_threshold_counts_a_sale_in_the_year_it_was_sold():
+    seed_orders()
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET order_time='2025-12-31T20:00:00' WHERE id=1")
+        db.execute("UPDATE electronic_invoices SET issued_at='2026-01-01' WHERE sales_order_id=1")
+        db.commit()
+    client = local_client()
+    sold = client.get(f"{BASE}/summary", params={"start": "2025-12-01", "end": "2025-12-31"}).json()
+    invoiced = client.get(f"{BASE}/summary", params={"start": "2026-01-01", "end": "2026-12-31"}).json()
+    assert sold["ytd"]["pos_revenue"] == 300_000
+    assert sold["ytd"]["ledger_revenue"] == 0
+    assert invoiced["ytd"]["pos_revenue"] == 1_100_000
+    assert invoiced["ytd"]["ledger_revenue"] == 1_400_000
