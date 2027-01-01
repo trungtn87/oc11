@@ -185,6 +185,7 @@ def sync_issued_invoice(db, row, number, invoice_id, tax_status, tax_code) -> bo
     draft = db.execute(
         """SELECT id FROM electronic_invoices
             WHERE sales_order_id=? AND status='DRAFT' AND issued_at IS NULL
+              AND COALESCE(lookup_code,'')=''
             ORDER BY id DESC LIMIT 1""",
         (row["sales_order_id"],),
     ).fetchone()
@@ -196,7 +197,8 @@ def sync_issued_invoice(db, row, number, invoice_id, tax_status, tax_code) -> bo
                   template_code='2', invoice_series=?, invoice_number=?,
                   external_id=?, lookup_code=?, tax_authority_code=?,
                   tax_status=4, issued_at=?, updated_at=CURRENT_TIMESTAMP
-            WHERE id=? AND status='DRAFT' AND issued_at IS NULL""",
+            WHERE id=? AND status='DRAFT' AND issued_at IS NULL
+              AND COALESCE(lookup_code,'')=''""",
         (
             mb.SERIES, str(number), invoice_id, row["ref"], tax_code,
             vietnam_now(), draft["id"],

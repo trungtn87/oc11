@@ -37,7 +37,7 @@ import "./taxLedger.css";
 
 type GroupingMode = "DAILY" | "ORDER";
 type DecisionValue = "INCLUDE" | "EXCLUDE";
-type FilterKey = "all" | "included" | "excluded" | "missing_reason";
+type FilterKey = "all" | "included" | "uninvoiced" | "excluded" | "missing_reason";
 
 type LedgerHeader = {
   business_name: string;
@@ -111,6 +111,8 @@ type LedgerSummary = {
     excluded_revenue: number;
     included_orders: number;
     excluded_orders: number;
+    uninvoiced_revenue?: number;
+    uninvoiced_orders?: number;
     total_orders: number;
     received_difference: number;
     debt_ledger_amount: number;
@@ -180,6 +182,7 @@ type SnapshotDetail = SnapshotMeta & {
     rows: LedgerRow[];
     excluded_items: ExcludedItem[];
     ytd?: LedgerSummary["ytd"];
+    uninvoiced?: { orders: number; revenue: number };
     tax?: LedgerTax;
   };
 };
@@ -243,6 +246,7 @@ function S2aSheet({
   totalAmount,
   excludedAmount,
   excludedCount,
+  uninvoiced,
   onPickDay,
   mode,
 }: {
@@ -255,6 +259,8 @@ function S2aSheet({
   totalAmount: number;
   excludedAmount: number;
   excludedCount: number;
+  /** Absent for books closed while revenue still came from sales. */
+  uninvoiced?: { orders: number; revenue: number };
   onPickDay?: (day: string) => void;
   mode: GroupingMode;
 }) {
@@ -327,7 +333,7 @@ function S2aSheet({
           {rows.length === 0 ? (
             <tr>
               <td colSpan={4} style={{ textAlign: "center", color: "#6b7280", padding: 20 }}>
-                Không có doanh thu vào sổ trong kỳ đã chọn.
+                Chưa có hóa đơn nào vào sổ trong kỳ đã chọn.
               </td>
             </tr>
           ) : (
@@ -376,6 +382,7 @@ function S2aSheet({
 
       <div className="tl-reconciliation">
         Đối chiếu POS · Đã loại {n(excludedCount)} đơn · Tổng tiền đã loại {money(excludedAmount)}
+        {uninvoiced && ` · Chưa có hóa đơn ${n(uninvoiced.orders)} đơn, ${money(uninvoiced.revenue)}`}
       </div>
       <div className="tl-sheet-note">
         Lưu trữ tối thiểu 05 năm (bản giấy hoặc điện tử) theo Thông tư 152/2025/TT-BTC. Dùng làm căn cứ lập tờ khai thuế (mẫu 01/CNKD).
@@ -685,6 +692,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                 </Tag>
               </div>
             )}
+            {!einvRef && <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 11 }}>Chưa có hóa đơn</Tag>}
             <div>
               <Button type="link" size="small" onClick={() => setHistoryOrder(row)}>
                 Lịch sử
@@ -887,6 +895,11 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             <span>{n(summary.totals.total_orders)} đơn đã chốt</span>
           </div>
           <div className="tl-metric">
+            <small>Chưa có hóa đơn</small>
+            <strong>{money(summary.totals.uninvoiced_revenue ?? 0)}</strong>
+            <span>{n(summary.totals.uninvoiced_orders ?? 0)} đơn chưa vào sổ</span>
+          </div>
+          <div className="tl-metric">
             <small>Doanh thu đã loại khỏi sổ</small>
             <strong>{money(summary.totals.excluded_revenue)}</strong>
             <span>{n(summary.totals.excluded_orders)} đơn đã loại</span>
@@ -894,7 +907,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
           <div className="tl-metric is-primary">
             <small>Doanh thu vào sổ S2a-HKD</small>
             <strong>{money(summary.totals.ledger_revenue)}</strong>
-            <span>{n(summary.totals.included_orders)} đơn tính sổ</span>
+            <span>{n(summary.totals.included_orders)} hóa đơn đã xuất</span>
             {summary.tax && (
               <span>
                 Thuế ước tính: GTGT {money(summary.tax.vat_amount)} · TNCN {money(summary.tax.pit_amount)}
@@ -977,6 +990,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                     totalAmount={summary.totals.ledger_revenue}
                     excludedAmount={summary.totals.excluded_revenue}
                     excludedCount={summary.totals.excluded_orders}
+                    uninvoiced={{
+                      orders: summary.totals.uninvoiced_orders ?? 0,
+                      revenue: summary.totals.uninvoiced_revenue ?? 0,
+                    }}
                     mode={mode}
                     onPickDay={
                       showOrderSelection
@@ -1029,6 +1046,10 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
                         {
                           label: `Vào sổ (${ordersData?.counts.included ?? 0})`,
                           value: "included",
+                        },
+                        {
+                          label: `Chưa có HĐ (${ordersData?.counts.uninvoiced ?? 0})`,
+                          value: "uninvoiced",
                         },
                         {
                           label: `Đã loại (${ordersData?.counts.excluded ?? 0})`,
@@ -1349,6 +1370,7 @@ export default function TaxLedgerPage({ today, cutoff }: { today: string; cutoff
             totalAmount={viewingSnapshot.ledger_revenue}
             excludedAmount={viewingSnapshot.excluded_revenue}
             excludedCount={viewingSnapshot.excluded_orders}
+            uninvoiced={viewingSnapshot.rows_snapshot.uninvoiced}
             mode={viewingSnapshot.grouping_mode}
           />
         )}

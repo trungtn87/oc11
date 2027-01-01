@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 import time
+from datetime import date
 from typing import Literal
 
 import httpx
@@ -12,8 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from .audit import record
 from .backup import request_backup
 from .database import connect
-from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
+from .business_time import vietnam_now
+from .einvoice_policy import DEFAULT_WALKIN_BUYER, InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
+from .matbao_config import series_year_error
 from .matbao_live import router as matbao_live_router
 from .matbao_test import router as matbao_router
 
@@ -289,6 +292,8 @@ def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
         if row["status"] != "DRAFT" or row["issued_at"] is not None:
             raise HTTPException(409, "Chỉ sửa thông tin người mua cho hồ sơ chờ phát hành.")
+        if row["lookup_code"]:
+            raise HTTPException(409, "Hồ sơ đã gửi sang Mắt Bão nên không thể sửa người mua.")
         data = json.loads(row["snapshot"]) if row["snapshot"] else order_snapshot(db, row["sales_order_id"])
         fields = buyer.model_dump()
         data["customer"] = {"id": None, "type": fields.pop("customer_type"), **fields}
@@ -303,6 +308,128 @@ def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
         record(db, "EINVOICE_BUYER_UPDATE", "EINVOICE", invoice_id, code=str(row["sales_order_id"]))
     request_backup(reason="einvoice-buyer-updated")
     return {"id": invoice_id, "sales_order_id": row["sales_order_id"], "customer": data["customer"]}
+
+
+def _refreshed_snapshot(db, row):
+    old = json.loads(row["snapshot"]) if row["snapshot"] else {}
+    data = {**old, **order_snapshot(db, row["sales_order_id"])}
+    if old.get("customer"):
+        data["customer"] = old["customer"]
+    elif not data["customer"]["id"]:
+        data["customer"] = dict(DEFAULT_WALKIN_BUYER)
+    return old, data
+
+
+class ExternalInvoice(Input):
+    invoice_series: str = Field(pattern=r"^\s*[0-9]?[CKck][0-9]{2}[A-Za-z]{3}\s*$")
+    invoice_number: str = Field(pattern=r"^\s*[0-9]{1,8}\s*$")
+    invoice_date: date
+
+
+EXTERNAL_PROVIDER = "MISA"
+
+
+def _is_external(row) -> bool:
+    return row["provider"] == EXTERNAL_PROVIDER and row["status"] == "ISSUED" and not row["lookup_code"]
+
+
+@admin.post("/orders/{order_id}/external")
+def record_external_invoice(order_id: int, payload: ExternalInvoice):
+    """Note an official invoice already issued in MISA. Nothing is sent anywhere."""
+    series = payload.invoice_series.upper()
+    number = str(int(payload.invoice_number))
+    day = payload.invoice_date.isoformat()
+    if number == "0":
+        raise HTTPException(422, "Số hóa đơn phải lớn hơn 0.")
+    if day > vietnam_now()[:10]:
+        raise HTTPException(422, "Ngày hóa đơn không được ở tương lai.")
+    if series_year_error(series, day):
+        raise HTTPException(422, f"Ký hiệu {series} không khớp năm của ngày hóa đơn {day[:4]}.")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        query = "SELECT * FROM electronic_invoices WHERE sales_order_id=? ORDER BY id DESC LIMIT 1"
+        row = db.execute(query, (order_id,)).fetchone()
+        if not row:
+            create_draft(db, order_id, require_enabled=False)
+            row = db.execute(query, (order_id,)).fetchone()
+        unsent = row["status"] == "DRAFT" and row["issued_at"] is None and not row["lookup_code"]
+        # A DEMO invoice has no legal value, so the real one may replace it.
+        demo = row["environment"] == "DEMO" and row["status"] in ("DRAFT", "ISSUED")
+        if not (unsent or demo):
+            raise HTTPException(409, "Đơn đã có hóa đơn đã gửi hoặc đã phát hành nên không thể ghi nhận thêm.")
+        _, data = _refreshed_snapshot(db, row)
+        if data["sale_status"] != "PAID":
+            raise HTTPException(409, "Chỉ ghi nhận hóa đơn cho đơn đã chốt.")
+        used = db.execute(
+            """SELECT s.order_code FROM electronic_invoices i JOIN sales_orders s ON s.id=i.sales_order_id
+               WHERE i.id!=? AND i.status='ISSUED' AND COALESCE(i.environment,'')!='DEMO'
+                 AND upper(i.invoice_series)=? AND ltrim(i.invoice_number,'0')=?""",
+            (row["id"], series, number),
+        ).fetchone()
+        if used:
+            raise HTTPException(409, f"Hóa đơn {series}-{number} đã ghi nhận cho đơn {used[0]}.")
+        db.execute(
+            """UPDATE electronic_invoices
+                  SET status='ISSUED', provider=?, environment='PRODUCTION', template_code=NULL,
+                      invoice_series=?, invoice_number=?, issued_at=?, snapshot=?, needs_review=0,
+                      external_id=NULL, lookup_code=NULL, tax_status=NULL, tax_authority_code=NULL,
+                      updated_at=CURRENT_TIMESTAMP
+                WHERE id=?""",
+            (EXTERNAL_PROVIDER, series, number, day, json.dumps(data, ensure_ascii=False), row["id"]),
+        )
+        log_event(db, "EXTERNAL_RECORDED", row["id"], {
+            "order_id": order_id, "provider": EXTERNAL_PROVIDER, "invoice_series": series,
+            "invoice_number": number, "invoice_date": day,
+            "replaced_demo": row["lookup_code"] if demo else None,
+        })
+        record(db, "EINVOICE_EXTERNAL", "EINVOICE", row["id"], code=f"{series}-{number}")
+    request_backup(reason="einvoice-external")
+    return {"id": row["id"], "status": "ISSUED", "invoice_series": series, "invoice_number": number}
+
+
+@admin.delete("/records/{invoice_id}/external")
+def undo_external_invoice(invoice_id: int):
+    """Undo a mistyped note. The invoice in MISA is untouched."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+        if not _is_external(row):
+            raise HTTPException(409, "Chỉ bỏ được hóa đơn ghi nhận từ MISA.")
+        db.execute(
+            """UPDATE electronic_invoices
+                  SET status='DRAFT', provider='', environment=NULL, invoice_series=NULL,
+                      invoice_number=NULL, issued_at=NULL, updated_at=CURRENT_TIMESTAMP
+                WHERE id=?""", (invoice_id,))
+        code = f"{row['invoice_series']}-{row['invoice_number']}"
+        log_event(db, "EXTERNAL_REMOVED", invoice_id, {"order_id": row["sales_order_id"], "invoice": code})
+        record(db, "EINVOICE_EXTERNAL_UNDO", "EINVOICE", invoice_id, code=code)
+    request_backup(reason="einvoice-external-undo")
+    return {"id": invoice_id, "status": "DRAFT"}
+
+
+@admin.post("/records/{invoice_id}/resync")
+def resync_draft(invoice_id: int):
+    """Take the edited order into an unsent draft. The buyer and seller stay as recorded."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+        if row["status"] != "DRAFT" or row["issued_at"] is not None or row["lookup_code"]:
+            raise HTTPException(409, "Chỉ cập nhật được hồ sơ chưa gửi phát hành.")
+        old, data = _refreshed_snapshot(db, row)
+        db.execute(
+            "UPDATE electronic_invoices SET snapshot=?, needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (json.dumps(data, ensure_ascii=False), invoice_id),
+        )
+        log_event(db, "RESYNCED", invoice_id, {
+            "order_id": row["sales_order_id"], "from": old.get("total_amount"), "to": data["total_amount"],
+        })
+        record(db, "EINVOICE_RESYNC", "EINVOICE", invoice_id, code=str(row["sales_order_id"]))
+    request_backup(reason="einvoice-draft-resynced")
+    return {"id": invoice_id, "total_amount": data["total_amount"]}
 
 
 @admin.post("/orders/{order_id}/request", status_code=201)

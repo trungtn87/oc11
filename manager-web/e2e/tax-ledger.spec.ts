@@ -37,7 +37,8 @@ async function openLedger(page: Page, selection = true) {
       warnings: ratio >= 1 ? ["Doanh thu POS đã đạt hoặc vượt ngưỡng."] : [],
       totals: {
         pos_revenue: 1_100_000_000, ledger_revenue: 900_000_000, excluded_revenue: 200_000_000,
-        total_orders: 2, included_orders: 1, excluded_orders: 1,
+        total_orders: 3, included_orders: 1, excluded_orders: 1,
+        uninvoiced_orders: 1, uninvoiced_revenue: 50_000_000,
       },
       ytd: {
         year: 2026, status: ratio >= 1 ? "EXCEEDED" : "SAFE", ratio, annual_threshold: header.annual_threshold,
@@ -175,15 +176,18 @@ test("hidden selection keeps POS threshold and prints live and saved exclusions 
   await expect(card).toContainText("1.100.000.000 đ");
   await expect(card).toContainText("110.0%");
   await expect(page.locator(".tl-metrics")).toContainText("1 đơn đã loại");
+  await expect(page.locator(".tl-metrics")).toContainText("1 đơn chưa vào sổ");
   const live = page.locator(".tl .tl-reconciliation");
   await page.emulateMedia({ media: "print" });
   await expect(live).toBeVisible();
   await expect(live).toContainText("Đã loại 1 đơn · Tổng tiền đã loại 200.000.000 đ");
+  await expect(live).toContainText("Chưa có hóa đơn 1 đơn, 50.000.000 đ");
   await page.emulateMedia({ media: "screen" });
   await page.getByRole("tab", { name: /Cài đặt & Lịch sử chốt/ }).click();
   await page.getByRole("button", { name: "Xem / In lại" }).click();
   const saved = page.locator(".tl-snapshot-modal .tl-reconciliation");
   await expect(saved).toContainText("Đã loại 2 đơn · Tổng tiền đã loại 300.000.000 đ");
+  await expect(saved).not.toContainText("Chưa có hóa đơn");
   await page.emulateMedia({ media: "print" });
   await expect(saved).toBeVisible();
   await expect(live).toBeHidden();

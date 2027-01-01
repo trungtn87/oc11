@@ -86,6 +86,24 @@ def order_snapshot(db, order_id):
     }
 
 
+def _billable(data):
+    """What the invoice charges for, without row ids, which change when an order is saved again."""
+    return (
+        data.get("total_amount"),
+        data.get("discount_amount") or 0,
+        (data.get("discount_reason") or "") if data.get("discount_amount") else "",
+        [[item.get(key) for key in ("item_name_snapshot", "option_name_snapshot", "unit_name_snapshot",
+                                    "quantity", "unit_price", "line_total")]
+         + [[(s["name"], s["amount"]) for s in item.get("surcharges") or []]]
+         for item in data.get("items") or []],
+        [(s["name"], s["amount"]) for s in data.get("order_surcharges") or []],
+    )
+
+
+def snapshot_is_stale(snapshot, current) -> bool:
+    return not snapshot or _billable(snapshot) != _billable(current)
+
+
 DEFAULT_WALKIN_BUYER = {
     "id": None, "type": "PERSON", "name": "Bán cho người tiêu dùng",
     "phone": None, "tax_code": None, "address": "Bán cho người tiêu dùng",
@@ -93,8 +111,10 @@ DEFAULT_WALKIN_BUYER = {
 }
 
 
-def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None):
-    settings = ensure_einvoice_enabled(db)
+def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None,
+                 *, require_enabled=True):
+    settings = (ensure_einvoice_enabled(db) if require_enabled else
+                db.execute("SELECT * FROM einvoice_integration_settings WHERE id=1").fetchone())
     data = order_snapshot(db, order_id)
     if data["sale_status"] != "PAID":
         raise HTTPException(409, "Chỉ lập yêu cầu cho đơn đã chốt.")

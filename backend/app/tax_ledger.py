@@ -1,5 +1,8 @@
 """S2a-HKD tax ledger (Điều 5, Thông tư 152/2025/TT-BTC) with per-order selection.
 
+Book revenue is the total of official e-invoices already issued. Sales without one are
+reported beside it, never silently dropped.
+
 This module is strictly read-only against sales_orders, electronic_invoices, inventory, and funds.
 It stores per-order inclusion/exclusion decisions in ledger_order_decisions
 and immutable period snapshots in tax_ledger_snapshots.
@@ -42,12 +45,27 @@ TAX_CODE_RE = re.compile(r"^[0-9A-Za-z-]*$")
 GroupingMode = Literal["DAILY", "ORDER"]
 DecisionValue = Literal["INCLUDE", "EXCLUDE"]
 
+# The latest official invoice of a sale. DEMO invoices never count.
+OFFICIAL_INVOICE_JOIN = """LEFT JOIN electronic_invoices ei ON ei.id = (
+    SELECT e2.id FROM electronic_invoices e2
+    WHERE e2.sales_order_id = s.id
+      AND e2.status = 'ISSUED'
+      AND COALESCE(e2.environment, 'PRODUCTION') != 'DEMO'
+      AND COALESCE(e2.invoice_number, '') != ''
+    ORDER BY e2.id DESC LIMIT 1
+)
+"""
+# Revenue enters the book on the invoice date. A sale without an invoice keeps its own date,
+# so each sale falls in exactly one period, either booked, excluded or still without an invoice.
+LEDGER_DAY = "CASE WHEN ei.id IS NULL THEN date(s.order_time) ELSE COALESCE(substr(ei.issued_at, 1, 10), date(s.order_time)) END"
+
 ORDERS_BASE_SQL = f"""
 SELECT
     s.id,
     s.order_code,
     s.order_time,
-    date(s.order_time) AS day,
+    {LEDGER_DAY} AS day,
+    COALESCE(ei.invoice_number, '') != '' AS invoiced,
     COALESCE(
         rt.name,
         CASE WHEN s.order_type = 'TAKEAWAY' THEN 'Mang về' ELSE 'Tại quán' END
@@ -79,19 +97,11 @@ SELECT
     ), '') AS items_summary
 FROM sales_orders s
 LEFT JOIN ledger_order_decisions d ON d.sales_order_id = s.id
-LEFT JOIN electronic_invoices ei ON ei.id = (
-    SELECT e2.id FROM electronic_invoices e2
-    WHERE e2.sales_order_id = s.id
-      AND e2.status = 'ISSUED'
-      AND COALESCE(e2.environment, 'PRODUCTION') != 'DEMO'
-      AND COALESCE(e2.invoice_number, '') != ''
-    ORDER BY e2.id DESC LIMIT 1
-)
-LEFT JOIN customers c ON c.id = s.customer_id
+{OFFICIAL_INVOICE_JOIN}LEFT JOIN customers c ON c.id = s.customer_id
 LEFT JOIN restaurant_tables rt ON rt.id = s.table_id
 LEFT JOIN fund_accounts f ON f.id = s.fund_account_id
 WHERE s.status = 'PAID'
-  AND date(s.order_time) BETWEEN :start AND :end
+  AND {LEDGER_DAY} BETWEEN :start AND :end
 """
 
 
@@ -201,6 +211,8 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     missing_reason_count = 0
     received_diff = 0
     debt_ledger_amount = 0
+    uninvoiced_revenue = 0
+    uninvoiced_orders = 0
 
     daily_map: dict[str, dict] = {}
     ledger_rows: list[dict] = []
@@ -225,6 +237,10 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
                     "items_summary": rec["items_summary"],
                 }
             )
+            continue
+        if not rec["invoiced"]:
+            uninvoiced_revenue += amount
+            uninvoiced_orders += 1
             continue
 
         ledger_revenue += amount
@@ -271,10 +287,8 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             refs = bucket["einvoice_refs"]
             if len(refs) == 1:
                 doc_no = refs[0]
-            elif len(refs) > 1:
-                doc_no = f"{refs[0]} .. {refs[-1]}"
             else:
-                doc_no = f"BK-{date.fromisoformat(day_key).strftime('%d%m%Y')}"
+                doc_no = f"{refs[0]} .. {refs[-1]}"
             ledger_rows.append(
                 {
                     "key": f"day-{day_key}",
@@ -293,23 +307,31 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
     # Cumulative revenue for the calendar year up to `end`.
     ytd_start = f"{end.year}-01-01"
     ytd_row = db.execute(
-        """
+        f"""
         SELECT
-            COALESCE(SUM(s.total_amount), 0) AS ytd_pos,
-            COALESCE(SUM(CASE WHEN COALESCE(d.decision, 'INCLUDE') = 'INCLUDE'
+            COALESCE(SUM(CASE WHEN COALESCE(d.decision, 'INCLUDE') = 'INCLUDE' AND ei.id IS NOT NULL
                               THEN s.total_amount ELSE 0 END), 0) AS ytd_ledger,
+            COALESCE(SUM(CASE WHEN COALESCE(d.decision, 'INCLUDE') = 'INCLUDE' AND ei.id IS NULL
+                              THEN s.total_amount ELSE 0 END), 0) AS ytd_uninvoiced,
             COALESCE(SUM(CASE WHEN d.decision = 'EXCLUDE'
                               THEN s.total_amount ELSE 0 END), 0) AS ytd_excluded
         FROM sales_orders s
         LEFT JOIN ledger_order_decisions d ON d.sales_order_id = s.id
+        {OFFICIAL_INVOICE_JOIN}
         WHERE s.status = 'PAID'
-          AND date(s.order_time) BETWEEN ? AND ?
+          AND {LEDGER_DAY} BETWEEN ? AND ?
         """,
         (ytd_start, end_iso),
     ).fetchone()
-    ytd_pos = int(ytd_row["ytd_pos"])
+    # The threshold tracks sales, so it goes by sale date, not invoice date.
+    ytd_pos = int(db.execute(
+        """SELECT COALESCE(SUM(total_amount), 0) FROM sales_orders
+            WHERE status = 'PAID' AND date(order_time) BETWEEN ? AND ?""",
+        (ytd_start, end_iso),
+    ).fetchone()[0])
     ytd_ledger = int(ytd_row["ytd_ledger"])
     ytd_excluded = int(ytd_row["ytd_excluded"])
+    ytd_uninvoiced = int(ytd_row["ytd_uninvoiced"])
     threshold = header["annual_threshold"]
     ratio = ytd_pos / threshold
     if ytd_pos >= threshold:
@@ -327,12 +349,17 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "Chưa điền đủ thông tin đầu sổ (MST, địa điểm kinh doanh, người đại diện). "
             "Cập nhật tại tab Cài đặt & Lịch sử chốt trước khi in."
         )
+    if uninvoiced_orders:
+        warnings.append(
+            f"Có {uninvoiced_orders} đơn đã bán, tổng {_money(uninvoiced_revenue)}, chưa có hóa đơn điện tử nên "
+            "chưa tính vào sổ và chưa tính thuế. Xuất hoặc nhập hóa đơn cho các đơn này trước khi chốt sổ."
+        )
     if threshold_status != "SAFE":
         level = "đã đạt hoặc vượt ngưỡng" if threshold_status == "EXCEEDED" else "đang gần ngưỡng"
         warnings.append(
             f"Doanh thu POS lũy kế năm {end.year} {level} {_money(threshold)} "
             f"({ytd_pos * 1000 // threshold / 10:.1f}%). Tổng POS {_money(ytd_pos)}, vào sổ {_money(ytd_ledger)}, "
-            f"đã loại {_money(ytd_excluded)}. Hãy đối chiếu với kế toán."
+            f"đã loại {_money(ytd_excluded)}, chưa có hóa đơn {_money(ytd_uninvoiced)}. Hãy đối chiếu với kế toán."
         )
     if missing_reason_count:
         hint = "Bổ sung tại Chọn lọc đơn → Thiếu lý do."
@@ -387,7 +414,9 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "included_orders": included_orders,
             "excluded_orders": excluded_orders,
             "missing_reason_count": missing_reason_count,
-            "total_orders": included_orders + excluded_orders,
+            "uninvoiced_revenue": uninvoiced_revenue,
+            "uninvoiced_orders": uninvoiced_orders,
+            "total_orders": included_orders + excluded_orders + uninvoiced_orders,
             "received_difference": received_diff,
             "debt_ledger_amount": debt_ledger_amount,
         },
@@ -397,6 +426,7 @@ def _compute_summary(db, start: date, end: date, mode: GroupingMode) -> dict:
             "pos_revenue": ytd_pos,
             "ledger_revenue": ytd_ledger,
             "excluded_revenue": ytd_excluded,
+            "uninvoiced_revenue": ytd_uninvoiced,
             "annual_threshold": threshold,
             "ratio": ratio,
             "status": threshold_status,
@@ -490,7 +520,7 @@ def get_summary(
 def list_orders(
     start: date,
     end: date,
-    filter: Literal["all", "included", "excluded", "missing_reason"] = "all",
+    filter: Literal["all", "included", "uninvoiced", "excluded", "missing_reason"] = "all",
     search: str = Query("", max_length=150),
     skip: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=500),
@@ -517,7 +547,8 @@ def list_orders(
 
         filters = {
             "all": "1",
-            "included": "decision = 'INCLUDE'",
+            "included": "decision = 'INCLUDE' AND invoiced",
+            "uninvoiced": "decision = 'INCLUDE' AND NOT invoiced",
             "excluded": "decision = 'EXCLUDE'",
             "missing_reason": "decision = 'EXCLUDE' AND missing_reason(reason)",
         }
@@ -600,7 +631,7 @@ def update_order_decision(order_id: int, payload: OrderDecisionInput) -> dict:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT id, order_code, status, date(order_time) AS day FROM sales_orders WHERE id = ?",
+            f"SELECT s.id, s.order_code, s.status, {LEDGER_DAY} AS day FROM sales_orders s {OFFICIAL_INVOICE_JOIN} WHERE s.id = ?",
             (order_id,),
         ).fetchone()
         if row is None:
@@ -628,7 +659,7 @@ def bulk_update_order_decisions(payload: BulkDecisionInput) -> dict:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         found = db.execute(
-            f"SELECT id, order_code, status, date(order_time) AS day FROM sales_orders WHERE id IN ({placeholders}) ORDER BY id",
+            f"SELECT s.id, s.order_code, s.status, {LEDGER_DAY} AS day FROM sales_orders s {OFFICIAL_INVOICE_JOIN} WHERE s.id IN ({placeholders}) ORDER BY s.id",
             unique_ids,
         ).fetchall()
         if len(found) != len(unique_ids):
@@ -698,6 +729,7 @@ def create_snapshot(payload: SnapshotCreateInput) -> dict:
             "rows": summary["rows"],
             "excluded_items": summary["excluded_items"],
             "ytd": summary["ytd"],
+            "uninvoiced": {"orders": totals["uninvoiced_orders"], "revenue": totals["uninvoiced_revenue"]},
             "tax": summary["tax"],
         }
         snapshot_id = db.execute(
@@ -799,15 +831,21 @@ def export_csv(
                     "Tiền POS",
                     "Vào sổ S2a-HKD",
                     "Loại trừ",
+                    "Chưa có HĐĐT",
                     "Trạng thái",
                     "Lý do loại trừ",
                 ]
             )
-            excluded_count = excluded_total = 0
+            excluded_count = excluded_total = uninvoiced_count = uninvoiced_total = 0
             for rec in records:
                 amount = int(rec["pos_amount"])
-                included = rec["decision"] == "INCLUDE"
-                if not included:
+                excluded = rec["decision"] == "EXCLUDE"
+                waiting = not excluded and not rec["invoiced"]
+                included = not excluded and not waiting
+                if waiting:
+                    uninvoiced_count += 1
+                    uninvoiced_total += amount
+                if excluded:
                     excluded_count += 1
                     excluded_total += amount
                 writer.writerow(
@@ -821,13 +859,16 @@ def export_csv(
                         _csv_cell(rec["items_summary"]),
                         amount,
                         amount if included else 0,
-                        0 if included else amount,
-                        "Vào sổ" if included else "Loại trừ",
+                        amount if excluded else 0,
+                        amount if waiting else 0,
+                        "Vào sổ" if included else "Loại trừ" if excluded else "Chưa có HĐĐT",
                         _csv_cell(rec["reason"]),
                     ]
                 )
-            writer.writerow(["Tổng loại trừ", "", "", "", "", "", "", "", "", excluded_total,
+            writer.writerow(["Tổng loại trừ", "", "", "", "", "", "", "", "", excluded_total, "",
                              "Số đơn đã loại", excluded_count])
+            writer.writerow(["Tổng chưa có HĐĐT", "", "", "", "", "", "", "", "", "", uninvoiced_total,
+                             "Số đơn chưa có HĐĐT", uninvoiced_count])
             filename = f"Doi-chieu-S2a-HKD_{start.isoformat()}_{end.isoformat()}.csv"
 
     content = ("\ufeff" + buffer.getvalue()).encode("utf-8")

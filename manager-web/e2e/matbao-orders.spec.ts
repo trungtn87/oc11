@@ -147,7 +147,7 @@ test("Web queue edits buyer on walk-in draft and pre-selects order in Mắt Bão
   );
   await button("Lưu người mua").click();
   await expect.poll(() => buyerSaved).toBe(true);
-  await expect(page.getByText(/CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10.*4800105746/)).toBeVisible();
+  await expect(page.locator(".einv-party-name").getByText(/CÔNG TY ĐẦU TƯ XÂY DỰNG VÀ THƯƠNG MẠI 3 - 10.*4800105746/)).toBeVisible();
   await button("Phát hành Mắt Bão DEMO").click();
   await page.getByLabel("MST DEMO").fill("test");
   await page.getByLabel("Tên đăng nhập API").fill("user");
@@ -301,4 +301,67 @@ test("Web queue issues directly in PRODUCTION mode when einvoice.env is ready", 
   await expect(page.getByRole("button", { name: "Tra trạng thái", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Tra trạng thái", exact: true }).click();
   await expect(page.getByText("C26MHS-1142", { exact: true })).toBeVisible();
+});
+
+test("A rejected invoice is shown as rejected, can be reopened, and an edited order can be resynced", async ({ page }) => {
+  const calls: string[] = [];
+  let invoice = {
+    id: 22, status: "DRAFT", environment: "PRODUCTION" as string | null, invoice_series: "C27MHS" as string | null,
+    invoice_number: "9" as string | null, lookup_code: "OC11LIVE22" as string | null, external_id: "MB-9" as string | null,
+    tax_status: 6 as number | null, tax_authority_code: null, template_code: "2", issued_at: null, needs_review: 0,
+  };
+  let total = 180000;
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/einvoice/availability") return route.fulfill({ json: { enabled: true } });
+    if (path === "/api/einvoice/matbao-config") {
+      return route.fulfill({ json: {
+        mode: "PRODUCTION", api_url: "https://api-hddt.matbao.in/api/", template_code: "2",
+        invoice_series: "C26MHS", ready: true, warning: "Ký hiệu C26MHS dành cho năm 2026",
+      } });
+    }
+    if (path === "/api/einvoice/records") {
+      return route.fulfill({ json: { rows: [{
+        ...invoice, sales_order_id: 52, order_code: "BH000052", created_at: "2027-01-01 01:00:00",
+        sale_status: "PAID", settlement_status: "PAID", order_version: 2, provider: "MATBAO",
+        buyer: "Công ty A", tax_code: "", total_amount: total,
+      }], total: 1, providers: ["MATBAO"] } });
+    }
+    if (path === "/api/einvoice/orders/52/preview") {
+      return route.fulfill({ json: {
+        sales_order_id: 52, order_code: "BH000052", total_amount: total, warnings: [], customer: { name: "Công ty A" },
+        payment_method: "CASH", actual_received_amount: total, current_sale_status: "PAID",
+        current_settlement_status: "PAID", items: [], order_surcharges: [], invoice,
+      } });
+    }
+    if (path === "/api/einvoice/records/22/reopen") {
+      calls.push("reopen");
+      invoice = { ...invoice, environment: null, invoice_series: null, invoice_number: null, lookup_code: null, external_id: null, tax_status: null, needs_review: 1 };
+      return route.fulfill({ json: { id: 22, status: "DRAFT" } });
+    }
+    if (path === "/api/einvoice/records/22/resync") {
+      calls.push("resync");
+      total = 200000;
+      invoice = { ...invoice, needs_review: 0 };
+      return route.fulfill({ json: { id: 22, total_amount: total } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await openAsManager(page, "/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
+  await expect(page.getByText("Ký hiệu C26MHS dành cho năm 2026")).toBeVisible();
+  await expect(page.getByText("Bị từ chối cấp mã").first()).toBeVisible();
+  await page.getByRole("button", { name: "Xử lý", exact: true }).click();
+  const detail = page.locator(".einv-detail-modal");
+  await expect(detail.getByRole("button", { name: "Sửa người mua" })).toHaveCount(0);
+  await detail.getByRole("button", { name: "Lập lại hóa đơn" }).click();
+  await page.getByRole("button", { name: "Xác nhận lập lại" }).click();
+  await expect(detail.getByRole("button", { name: "Sửa người mua" })).toBeVisible();
+  await detail.getByRole("button", { name: "Cập nhật theo đơn" }).click();
+  await expect(detail.locator(".einv-modal-total")).toContainText("200.000");
+  await expect(detail.getByRole("button", { name: "Cập nhật theo đơn" })).toHaveCount(0);
+  expect(calls).toEqual(["reopen", "resync"]);
 });

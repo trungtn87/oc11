@@ -150,6 +150,7 @@ def test_env_config_roundtrip_manual_edit_and_security(tmp_path, monkeypatch, ca
 
 
 def test_direct_production_issue_refresh_and_pdf(tmp_path, monkeypatch):
+    monkeypatch.setattr(mb, "today", lambda: "2026-12-30")
     db_path = tmp_path / "oc11.db"
     env_path = tmp_path / "einvoice.env"
     monkeypatch.setenv("OC11_DB_PATH", str(db_path))

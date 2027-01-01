@@ -16,6 +16,14 @@ SERIES = "C26MTT"
 LIMIT = 16 * 1024 * 1024
 
 
+class NotSent(HTTPException):
+    """The connection never opened, so Mắt Bão cannot have created anything."""
+
+
+class NotFound(HTTPException):
+    """Mắt Bão answered and holds no invoice for the reference."""
+
+
 def today():
     return datetime.now(timezone(timedelta(hours=7))).date().isoformat()
 
@@ -153,6 +161,8 @@ def call(path, body=None, token=None, *, base_url: str = BASE):
                     if len(raw) > LIMIT:
                         raise invalid()
         return checked(json.loads(raw))
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        raise NotSent(502, "Không kết nối được Mắt Bão. Kiểm tra mạng rồi thử lại.") from None
     except (httpx.HTTPError, ValueError, RecursionError):
         raise HTTPException(502, "Không đọc được kết quả Mắt Bão DEMO. Hãy tra lại theo mã.") from None
 
@@ -202,7 +212,7 @@ def detail(token, ref, total, *, base_url: str = BASE, template: str = "2", seri
     }, token, base_url=base_url)
     rows = result.get("invoices") if isinstance(result, dict) else None
     if rows == []:
-        raise HTTPException(409, "Chưa tìm thấy mã hóa đơn. Chờ rồi tra lại, không phát hành lại.")
+        raise NotFound(409, "Chưa tìm thấy mã hóa đơn. Chờ rồi tra lại, không phát hành lại.")
     if not isinstance(rows, list) or len(rows) != 1:
         raise invalid()
     row = match(rows[0], ref, template=template, series=series)

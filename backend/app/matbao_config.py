@@ -66,6 +66,28 @@ def _valid_https_url(url: str) -> bool:
     return parts.scheme == "https" and bool(parts.netloc) and not parts.query and not parts.fragment
 
 
+def mode_url_error(mode: str, url: str) -> str | None:
+    """DEMO must never reach the live server, nor PRODUCTION the demo one."""
+    host = (urlsplit(url).hostname or "").lower()
+    demo_host = urlsplit(DEFAULT_DEMO_URL).hostname
+    if mode == "DEMO" and host != demo_host:
+        return f"Chế độ DEMO chỉ dùng được với máy chủ thử {DEFAULT_DEMO_URL}. Hãy sửa URL API."
+    if mode == "PRODUCTION" and host == demo_host:
+        return "Chế độ chính thức không dùng được URL của máy chủ DEMO. Hãy nhập URL API chính thức."
+    return None
+
+
+def series_year_error(series: str, year: str) -> str | None:
+    """The two digits after C/K in an invoice series are the year of issue."""
+    match = re.match(r"^\d?[CK](\d{2})", series.strip().upper())
+    if match and match.group(1) != year[2:4]:
+        return (
+            f"Ký hiệu {series} dành cho năm 20{match.group(1)}, không dùng được cho năm {year[:4]}. "
+            "Hãy lấy ký hiệu mới từ Mắt Bão và cập nhật trong Cài đặt → Kết nối HĐĐT."
+        )
+    return None
+
+
 def _normalize_api_url(raw: str) -> str:
     url = raw.strip()
     if not url:
@@ -187,6 +209,9 @@ def save_matbao_config(
     norm_url = _normalize_api_url(_reject_control(api_url.strip(), "URL API", 300))
     if not _valid_https_url(norm_url):
         raise HTTPException(422, "URL API phải bắt đầu bằng https:// và không chứa khoảng trắng hay tham số.")
+    mismatch = mode_url_error(mode, norm_url)
+    if mismatch:
+        raise HTTPException(422, mismatch)
     clean_tax = _reject_control(tax_code.strip(), "Mã số thuế", 40)
     clean_user = _reject_control(username.strip(), "Tên đăng nhập API", 256)
     clean_tpl = _reject_control(template_code.strip(), "Mẫu số hóa đơn", 40)
