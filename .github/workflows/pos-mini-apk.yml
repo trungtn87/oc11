@@ -110,6 +110,17 @@ jobs:
           export OC11_POSMINI_KEYSTORE="$(mktemp "$RUNNER_TEMP/oc11-posmini-release.XXXXXX.p12")"
           trap 'rm -f "$OC11_POSMINI_KEYSTORE"' EXIT
           printf '%s' "$OC11_POSMINI_KEYSTORE_BASE64" | base64 --decode > "$OC11_POSMINI_KEYSTORE"
+          # Resolve the actual PKCS12 PrivateKeyEntry alias if the configured FriendlyName differs (e.g. Windows Export-PfxCertificate).
+          if ! keytool -list -storetype PKCS12 -keystore "$OC11_POSMINI_KEYSTORE" -storepass:env OC11_POSMINI_KEYSTORE_PASSWORD -alias "$OC11_POSMINI_KEY_ALIAS" >/dev/null 2>&1; then
+            detected_aliases="$(keytool -list -storetype PKCS12 -keystore "$OC11_POSMINI_KEYSTORE" -storepass:env OC11_POSMINI_KEYSTORE_PASSWORD | awk -F', ' '/PrivateKeyEntry/ {print $1}' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            alias_count="$(printf '%s\n' "$detected_aliases" | sed '/^$/d' | wc -l | tr -d ' ')"
+            if [[ "$alias_count" != "1" ]]; then
+              echo "::error::Expected 1 PrivateKeyEntry in PKCS12 keystore, found $alias_count."
+              exit 1
+            fi
+            export OC11_POSMINI_KEY_ALIAS="$detected_aliases"
+            echo "Resolved PKCS12 PrivateKeyEntry alias from keystore."
+          fi
           gradle :app:assembleRelease --stacktrace
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           test -n "$signer"
