@@ -111,8 +111,10 @@ DEFAULT_WALKIN_BUYER = {
 }
 
 
-def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None):
-    settings = ensure_einvoice_enabled(db)
+def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None,
+                 *, require_enabled=True):
+    settings = (ensure_einvoice_enabled(db) if require_enabled else
+                db.execute("SELECT * FROM einvoice_integration_settings WHERE id=1").fetchone())
     data = order_snapshot(db, order_id)
     if data["sale_status"] != "PAID":
         raise HTTPException(409, "Chỉ lập yêu cầu cho đơn đã chốt.")

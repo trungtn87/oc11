@@ -253,6 +253,12 @@ def _persist_result(
             and effective_tax_status == 4
         )
         if should_issue:
+            # The invoice carries the day it was sent, which the books must use too.
+            sent = db.execute(
+                """SELECT strftime('%Y-%m-%dT%H:%M:%S', created_at, '+7 hours') FROM einvoice_logs
+                    WHERE invoice_id=? AND action='ISSUE_SENT' ORDER BY id DESC LIMIT 1""",
+                (invoice_id,),
+            ).fetchone()
             db.execute(
                 """UPDATE electronic_invoices
                       SET status='ISSUED', provider='MATBAO', environment=?,
@@ -269,7 +275,7 @@ def _persist_result(
                     row["lookup_code"] or lookup_code,
                     effective_tax_status,
                     effective_tax_code,
-                    vietnam_now(),
+                    sent[0] if sent else vietnam_now(),
                     invoice_id,
                 ),
             )

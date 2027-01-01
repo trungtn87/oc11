@@ -4,6 +4,7 @@ import { CheckCircleOutlined, EditOutlined, ReloadOutlined, SyncOutlined } from 
 import { MatBaoTest } from "./MatBaoTest";
 import { apiFetch, clientHeaders, request } from "./api";
 import { DEFAULT_WALKIN_LABEL, InvoiceBuyer, buyerError, defaultWalkinBuyer } from "./InvoiceBuyer";
+import { ExternalInvoiceModal, type ExternalTarget } from "./ExternalInvoiceModal";
 import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
 import "./EinvoicePage.css";
 
@@ -37,7 +38,7 @@ type Preview = {
     "unit_name_snapshot" | "unit_price" | "surcharges" | "line_total" | "surcharge_total">[];
   order_surcharges: Pick<SaleSurcharge, "name" | "amount">[];
   invoice: {
-    status: string; id: number; invoice_series: string | null; invoice_number: string | null;
+    status: string; id: number; provider?: string | null; invoice_series: string | null; invoice_number: string | null;
     issued_at: string | null; environment?: string | null; template_code?: string | null;
     tax_authority_code?: string | null; tax_status?: number | null; lookup_code?: string | null;
     external_id?: string | null; needs_review?: number;
@@ -205,6 +206,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   const [orderId, setOrderId] = useState<number>();
   const [buyer, setBuyer] = useState<PosCustomerInput>(defaultWalkinBuyer);
   const [saving, setSaving] = useState(false);
+  const [external, setExternal] = useState<ExternalTarget>();
   const [modal, modalContext] = Modal.useModal();
   const [api, holder] = message.useMessage();
 
@@ -270,6 +272,25 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       setFilters(f => ({ ...f }));
     } catch (err) { api.error(errorText(err)); }
     finally { setSaving(false); }
+  }
+  function confirmUndoExternal() {
+    if (!preview) return;
+    const { id, invoice_series, invoice_number } = preview.invoice;
+    const orderId = preview.sales_order_id;
+    modal.confirm({
+      title: `Bỏ ghi nhận ${invoice_series}-${invoice_number}?`,
+      content: "Hồ sơ trở về Chờ phát hành và đơn được mở khóa. Hóa đơn bên MISA không thay đổi.",
+      okText: "Bỏ ghi nhận",
+      cancelText: "Quay lại",
+      async onOk() {
+        try {
+          await request(`/api/einvoice/records/${id}/external`, { method: "DELETE" });
+          api.success("Đã bỏ ghi nhận hóa đơn MISA.");
+        } catch (err) { api.error(errorText(err)); }
+        await refreshPreviewIfOpen(id, orderId).catch(() => undefined);
+        setFilters(f => ({ ...f }));
+      },
+    });
   }
   function confirmReopen() {
     if (!preview) return;
@@ -577,6 +598,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             {!directReady && (
               <Button onClick={() => setMatBaoOrderId("open")}>Thử Mắt Bão từ đơn bán</Button>
             )}
+            {!error && <Button onClick={() => setExternal({})}>Nhập hóa đơn MISA</Button>}
             {enabled && !error && (
               <Button type="primary" onClick={start}>Thêm từ đơn đã bán</Button>
             )}
@@ -759,6 +781,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                       {statusTag(r.status, r.lookup_code, r.tax_status).label}
                     </Tag>
                     {r.status === "ISSUED" && r.environment === "DEMO" && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>DEMO</Tag>}
+                    {r.status === "ISSUED" && r.provider === "MISA" && <Tag style={{ marginInlineEnd: 0 }}>MISA</Tag>}
                     {r.settlement_status === "DEBT" && <Tag color="gold" style={{ marginInlineEnd: 0 }}>Chưa thu nợ</Tag>}
                     {!!r.needs_review && <Tag color="red" style={{ marginInlineEnd: 0 }}>Cần kiểm tra</Tag>}
                     {!(r.status === "ISSUED" && r.environment === "DEMO") && (r.demo_number
@@ -955,6 +978,19 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
       </Modal>
 
+      {external && (
+        <ExternalInvoiceModal
+          target={external}
+          onClose={() => setExternal(undefined)}
+          onSaved={(text, invoiceId, salesOrderId) => {
+            setExternal(undefined);
+            api.success(text);
+            void refreshPreviewIfOpen(invoiceId, salesOrderId).catch(() => undefined);
+            setFilters(f => ({ ...f }));
+          }}
+        />
+      )}
+
       <Modal
         className="einv-detail-modal"
         width={920}
@@ -970,6 +1006,18 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               <Button disabled={saving} onClick={() => { setPreview(undefined); setEditingBuyer(false); }}>
                 Đóng
               </Button>
+              {((preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code) ||
+                (preview.invoice.environment === "DEMO" && ["DRAFT", "ISSUED"].includes(preview.invoice.status))) && (
+                <Button
+                  disabled={saving || preview.current_sale_status !== "PAID"}
+                  onClick={() => setExternal({ orderId: preview.sales_order_id, orderCode: preview.order_code })}
+                >
+                  Đã xuất bên MISA
+                </Button>
+              )}
+              {preview.invoice.status === "ISSUED" && preview.invoice.provider === "MISA" && !preview.invoice.lookup_code && (
+                <Button disabled={saving} onClick={confirmUndoExternal}>Bỏ ghi nhận MISA</Button>
+              )}
               {directReady && preview.invoice.invoice_number && preview.invoice.lookup_code && (
                 <Button
                   disabled={saving}

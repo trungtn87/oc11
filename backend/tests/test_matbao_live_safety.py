@@ -216,3 +216,10 @@ def test_backup_is_requested_before_the_invoice_leaves(live):
     assert ("einvoice-sent", 0) in live.backups
     live.do("refresh")
     assert live.backups[-1] == ("einvoice-synced", 1)
+
+
+def test_invoice_date_is_the_day_it_was_sent(live):
+    live.do("issue")
+    live.sql("UPDATE einvoice_logs SET created_at='2026-12-31 16:59:00' WHERE action='ISSUE_SENT'")
+    live.tax_status = 4
+    assert live.do("refresh").json()["issued_at"] == "2026-12-31T23:59:00"

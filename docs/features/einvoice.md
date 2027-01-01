@@ -75,6 +75,15 @@ Trên máy thu ngân, đăng nhập **Quản lý → Cài đặt → Kết nối
 - **Lập lại hóa đơn** (`POST /api/einvoice/records/{id}/reopen`). Chỉ dùng khi cơ quan thuế từ chối cấp mã (trạng thái 6), hoặc khi Mắt Bão xác nhận không có mã tham chiếu sau ít nhất 10 phút. Trường hợp sau gửi lại đúng mã tham chiếu cũ để Mắt Bão chặn trùng. Lỗi ký (trạng thái 2) xử lý trên cổng Mắt Bão.
 - **Sao lưu** được yêu cầu ngay khi hồ sơ được đánh dấu đã gửi và sau mỗi lần cập nhật kết quả.
 
+## Ghi nhận hóa đơn đã xuất bên MISA
+
+Dùng **Nhập hóa đơn MISA** ở đầu trang Hóa đơn điện tử, hoặc **Đã xuất bên MISA** trong chi tiết hồ sơ, để lưu ký hiệu, số và ngày hóa đơn. Không cần bật nhận yêu cầu HĐĐT.
+
+- `POST /api/einvoice/orders/{id}/external` chỉ ghi vào OC11, không gọi MISA hay Mắt Bão. Hồ sơ thành `ISSUED`, `provider='MISA'`, đơn bị khóa sửa và xóa.
+- Đơn được tính vào sổ S2a theo ngày hóa đơn. Doanh thu bán hàng trong các báo cáo khác không đổi.
+- Hồ sơ đã phát hành DEMO được thay bằng hóa đơn MISA. Hồ sơ đã gửi chính thức thì không. Một số hóa đơn chỉ ghi cho một đơn.
+- Nhập nhầm thì bấm **Bỏ ghi nhận MISA** (`DELETE /api/einvoice/records/{id}/external`) để hồ sơ trở về chờ phát hành.
+
 ## Kiểm thử
 
 Chạy `python -m pytest backend/tests` ở thư mục gốc. Trong `manager-web`, chạy `npm ci`, `npm run build`, `node scripts/verify-pos-styles.mjs` và `npm run test:e2e` với Chromium của Playwright. Thử nghiệm trên dữ liệu giả, sau đó kiểm tra lại bản Portable với máy in của quán.
