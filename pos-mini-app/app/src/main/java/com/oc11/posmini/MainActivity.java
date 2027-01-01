@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -26,6 +27,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.PopupMenu;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -39,6 +42,7 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -74,6 +78,17 @@ public class MainActivity extends Activity {
     private volatile boolean bootstrapInFlight = false;
     private volatile boolean orderActionInFlight = false;
 
+    private static final int SCREEN_MAIN = 0;
+    private static final int SCREEN_CART = 1;
+    private static final int SCREEN_PAY = 2;
+
+    private int screen = SCREEN_MAIN;
+    private OrderDraft draft = new OrderDraft(new ArrayList<PosMiniModels.OrderLine>(), "");
+    private String activeOrderTime = "";
+    private boolean searchVisible = false;
+    private boolean noteVisible = false;
+    private final Runnable clockTick = this::onClockTick;
+
     // Cloud data
     private PosMiniModels.BootstrapData bootstrap;
     private int cloudState = CLOUD_UNPAIRED;
@@ -97,17 +112,22 @@ public class MainActivity extends Activity {
     private final List<PosMiniModels.OrderLine> cart = new ArrayList<>();
 
     // UI references
-    private TextView cloudBadge;
-    private TextView refreshBtn;
-    private TextView settingsBtn;
+    private ImageView topBack;
+    private ImageView topAction1;
+    private ImageView topAction2;
+    private TextView topTitle;
+    private TextView topSubtitle;
+    private View topDot;
     private LinearLayout contentContainer;
     private LinearLayout pairingBanner;
     private TextView pairingBannerText;
     private LinearLayout stickyCartBar;
     private TextView cartBarSummary;
-    private LinearLayout bottomNav;
+    private TextView cartBarWarning;
+    private LinearLayout navWrapper;
+    private final ImageView[] navIcons = new ImageView[3];
     private final TextView[] navButtons = new TextView[3];
-    private final View[] navIndicators = new View[3];
+    private TextView navBadge;
 
     // Active dialogs (tracked for clean dismissal)
     private Dialog currentDialog;
@@ -132,6 +152,54 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        mainHandler.removeCallbacks(clockTick);
+        mainHandler.postDelayed(clockTick, 60_000L);
+    }
+
+    @Override
+    protected void onPause() {
+        mainHandler.removeCallbacks(clockTick);
+        super.onPause();
+    }
+
+    /** Cập nhật "ngồi bao lâu" mỗi phút ở danh sách bàn và đơn. */
+    private void onClockTick() {
+        if (destroyed) return;
+        if (store.isPaired() && screen == SCREEN_MAIN && currentTab != TAB_MENU) renderCurrentState();
+        mainHandler.postDelayed(clockTick, 60_000L);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (screen != SCREEN_MAIN || (store.isPaired() && currentTab != TAB_TABLES)) {
+            goBack();
+        } else if (hasUnsavedOrder()) {
+            // Giữ app chạy nền để không mất món chưa lưu.
+            moveTaskToBack(true);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void goBack() {
+        if (screen == SCREEN_PAY && orderActionInFlight) {
+            toast("Đang thanh toán, chờ một chút.");
+            return;
+        }
+        if (screen == SCREEN_PAY) {
+            screen = SCREEN_CART;
+        } else if (screen == SCREEN_CART) {
+            screen = SCREEN_MAIN;
+        } else {
+            currentTab = TAB_TABLES;
+        }
+        renderCurrentState();
+    }
+
+    @Override
     protected void onDestroy() {
         destroyed = true;
         pairingCancelled = true;
@@ -147,33 +215,35 @@ public class MainActivity extends Activity {
         // Top Bar (#064F73)
         LinearLayout topbar = ui.row();
         topbar.setBackgroundColor(PosUi.TOPBAR);
-        topbar.setPadding(ui.dp(14), ui.dp(8), ui.dp(6), ui.dp(8));
-        topbar.setMinimumHeight(ui.dp(56));
+        topbar.setPadding(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6));
+        topbar.setMinimumHeight(ui.dp(58));
 
-        TextView title = ui.text("POS Mini · Ốc 11", 18, true, PosUi.ON_TOPBAR);
-        title.setSingleLine(true);
-        topbar.addView(title, new LinearLayout.LayoutParams(
+        topBack = ui.icon(R.drawable.ic_back, "Quay lại", PosUi.ON_TOPBAR, 0x24FFFFFF);
+        topBack.setOnClickListener(v -> goBack());
+        topbar.addView(topBack, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+
+        LinearLayout titleBox = ui.column();
+        titleBox.setPadding(ui.dp(8), 0, 0, 0);
+        topTitle = ui.text("POS Mini · Ốc 11", 18, true, PosUi.ON_TOPBAR);
+        topTitle.setSingleLine(true);
+        titleBox.addView(topTitle);
+        LinearLayout subRow = ui.row();
+        topDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8));
+        dotLp.rightMargin = ui.dp(6);
+        subRow.addView(topDot, dotLp);
+        topSubtitle = ui.text("", 12.5f, false, Color.parseColor("#D6E8F2"));
+        topSubtitle.setSingleLine(true);
+        topSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        subRow.addView(topSubtitle);
+        titleBox.addView(subRow);
+        topbar.addView(titleBox, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        cloudBadge = ui.pill("Chưa nối", PosUi.WARNING, PosUi.WARNING_BG, PosUi.WARNING_DOT);
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        badgeLp.rightMargin = ui.dp(6);
-        topbar.addView(cloudBadge, badgeLp);
-
-        refreshBtn = ui.iconButton("↻", "Làm mới dữ liệu", PosUi.ON_TOPBAR, 0x24FFFFFF);
-        refreshBtn.setOnClickListener(v -> {
-            if (!store.isPaired()) {
-                toast("Chưa ghép nối Cloud.");
-                return;
-            }
-            fetchBootstrap(true);
-        });
-        topbar.addView(refreshBtn, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-
-        settingsBtn = ui.iconButton("⚙", "Cài đặt kết nối", PosUi.ON_TOPBAR, 0x24FFFFFF);
-        settingsBtn.setOnClickListener(v -> showSettingsDialog());
-        topbar.addView(settingsBtn, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        topAction1 = ui.icon(R.drawable.ic_refresh, "Làm mới dữ liệu", PosUi.ON_TOPBAR, 0x24FFFFFF);
+        topbar.addView(topAction1, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        topAction2 = ui.icon(R.drawable.ic_gear, "Cài đặt kết nối", PosUi.ON_TOPBAR, 0x24FFFFFF);
+        topbar.addView(topAction2, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
 
         root.addView(topbar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -211,55 +281,69 @@ public class MainActivity extends Activity {
         stickyCartBar = ui.row();
         stickyCartBar.setBackgroundColor(PosUi.PRIMARY);
         stickyCartBar.setPadding(ui.dp(16), ui.dp(10), ui.dp(12), ui.dp(10));
-        stickyCartBar.setMinimumHeight(ui.dp(58));
+        stickyCartBar.setMinimumHeight(ui.dp(66));
         stickyCartBar.setVisibility(View.GONE);
-        stickyCartBar.setOnClickListener(v -> showCartDialog());
+        stickyCartBar.setOnClickListener(v -> showCart());
 
-        cartBarSummary = ui.text("0 món · 0đ", 16, true, Color.WHITE);
-        stickyCartBar.addView(cartBarSummary, new LinearLayout.LayoutParams(
+        LinearLayout cartText = ui.column();
+        cartBarSummary = ui.text("0 món · 0đ", 16.5f, true, Color.WHITE);
+        cartText.addView(cartBarSummary);
+        cartBarWarning = ui.text("", 13, false, Color.parseColor("#FDE68A"));
+        cartText.addView(cartBarWarning);
+        stickyCartBar.addView(cartText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView viewOrderPill = ui.text("Xem đơn →", 14, true, PosUi.PRIMARY);
-        viewOrderPill.setBackground(ui.rippleCard(Color.WHITE, PosUi.SELECTED, 999, Color.TRANSPARENT, 0));
-        viewOrderPill.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
-        viewOrderPill.setMinHeight(ui.dp(40));
+        TextView viewOrderPill = ui.text("Xem đơn", 15, true, PosUi.PRIMARY);
+        viewOrderPill.setBackground(ui.rippleCard(Color.WHITE, PosUi.SELECTED, 10, Color.TRANSPARENT, 0));
+        viewOrderPill.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
+        viewOrderPill.setMinHeight(ui.dp(44));
         viewOrderPill.setGravity(Gravity.CENTER);
-        viewOrderPill.setOnClickListener(v -> showCartDialog());
+        viewOrderPill.setOnClickListener(v -> showCart());
         stickyCartBar.addView(viewOrderPill, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(stickyCartBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Bottom navigation (3 tabs: Bàn | Gọi món | Đơn hôm nay)
-        LinearLayout navWrapper = ui.column();
+        // Bottom navigation (Bàn | Gọi món | Đơn)
+        navWrapper = ui.column();
         navWrapper.setBackgroundColor(PosUi.PANEL);
         navWrapper.addView(ui.divider());
 
-        bottomNav = ui.row();
-        bottomNav.setMinimumHeight(ui.dp(60));
-        String[] labels = {"Bàn", "Gọi món", "Đơn hôm nay"};
+        LinearLayout bottomNav = ui.row();
+        bottomNav.setMinimumHeight(ui.dp(62));
+        String[] labels = {"Bàn", "Gọi món", "Đơn"};
+        int[] icons = {R.drawable.ic_table, R.drawable.ic_food, R.drawable.ic_list};
         for (int i = 0; i < 3; i++) {
             final int index = i;
             LinearLayout tabItem = ui.column();
-            tabItem.setGravity(Gravity.CENTER_HORIZONTAL);
+            tabItem.setGravity(Gravity.CENTER);
+            tabItem.setPadding(0, ui.dp(7), 0, ui.dp(7));
             tabItem.setBackground(ui.rippleCard(Color.TRANSPARENT, PosUi.SELECTED, 0, Color.TRANSPARENT, 0));
             tabItem.setOnClickListener(v -> switchTab(index));
 
-            View indicator = new View(this);
-            indicator.setBackgroundColor(PosUi.PRIMARY);
-            LinearLayout.LayoutParams indLp = new LinearLayout.LayoutParams(
-                    ui.dp(44), ui.dp(3));
-            tabItem.addView(indicator, indLp);
+            ImageView image = new ImageView(this);
+            image.setImageResource(icons[i]);
+            tabItem.addView(image, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
 
-            TextView label = ui.text(labels[i], 14, true, PosUi.MUTED);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12));
-            label.setMinHeight(ui.dp(48));
-            tabItem.addView(label, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout labelRow = ui.row();
+            labelRow.setGravity(Gravity.CENTER);
+            TextView label = ui.text(labels[i], 12.5f, false, PosUi.MUTED);
+            labelRow.addView(label);
+            if (i == TAB_ORDERS) {
+                navBadge = ui.text("", 11, true, Color.WHITE);
+                navBadge.setGravity(Gravity.CENTER);
+                navBadge.setMinWidth(ui.dp(18));
+                navBadge.setPadding(ui.dp(5), 0, ui.dp(5), 0);
+                navBadge.setBackground(ui.shape(PosUi.PRIMARY, 999, Color.TRANSPARENT, 0));
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                bp.leftMargin = ui.dp(4);
+                labelRow.addView(navBadge, bp);
+            }
+            tabItem.addView(labelRow);
 
-            navIndicators[i] = indicator;
+            navIcons[i] = image;
             navButtons[i] = label;
             bottomNav.addView(tabItem, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -273,23 +357,27 @@ public class MainActivity extends Activity {
     }
 
     private void renderCurrentState() {
-        updateCloudBadge();
+        updateTopBar();
         updatePairingBanner();
 
         if (!store.isPaired()) {
-            bottomNav.setVisibility(View.GONE);
+            screen = SCREEN_MAIN;
+            navWrapper.setVisibility(View.GONE);
             stickyCartBar.setVisibility(View.GONE);
-            refreshBtn.setVisibility(View.GONE);
             renderUnpairedScreen();
             return;
         }
 
-        bottomNav.setVisibility(View.VISIBLE);
-        refreshBtn.setVisibility(View.VISIBLE);
+        navWrapper.setVisibility(
+                screen == SCREEN_MAIN && currentTab != TAB_MENU ? View.VISIBLE : View.GONE);
         updateBottomNav();
         updateCartBar();
 
-        if (currentTab == TAB_TABLES) {
+        if (screen == SCREEN_CART) {
+            renderCartScreen();
+        } else if (screen == SCREEN_PAY) {
+            renderPayScreen();
+        } else if (currentTab == TAB_TABLES) {
             renderTablesTab();
         } else if (currentTab == TAB_MENU) {
             renderMenuTab();
@@ -298,24 +386,96 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateCloudBadge() {
-        if (!store.isPaired() || cloudState == CLOUD_UNPAIRED) {
-            cloudBadge.setText("Chưa nối");
-            cloudBadge.setTextColor(PosUi.WARNING);
-            cloudBadge.setBackground(ui.shape(PosUi.WARNING_BG, 999, PosUi.WARNING_DOT, 1));
-        } else if (cloudState == CLOUD_LOADING) {
-            cloudBadge.setText("Đang tải...");
-            cloudBadge.setTextColor(PosUi.PRIMARY);
-            cloudBadge.setBackground(ui.shape(PosUi.SELECTED, 999, PosUi.TILE_LINE, 1));
-        } else if (cloudState == CLOUD_OK) {
-            cloudBadge.setText("Cloud OK");
-            cloudBadge.setTextColor(PosUi.SUCCESS);
-            cloudBadge.setBackground(ui.shape(PosUi.SUCCESS_BG, 999, PosUi.SUCCESS_LINE, 1));
+    /** Dữ liệu Cloud về khi đang xem đơn / thanh toán thì không vẽ lại, tránh mất số đang gõ. */
+    private void renderAfterSync() {
+        if (screen == SCREEN_MAIN) {
+            renderCurrentState();
         } else {
-            cloudBadge.setText("Lỗi mạng");
-            cloudBadge.setTextColor(PosUi.DANGER);
-            cloudBadge.setBackground(ui.shape(PosUi.DANGER_BG, 999, PosUi.DANGER_LINE, 1));
+            updateTopBar();
         }
+    }
+
+    private void updateTopBar() {
+        boolean paired = store.isPaired();
+        boolean ordering = paired && screen == SCREEN_MAIN && currentTab == TAB_MENU;
+        topBack.setVisibility(paired && (screen != SCREEN_MAIN || ordering) ? View.VISIBLE : View.GONE);
+        topDot.setVisibility(View.GONE);
+        topAction1.setVisibility(View.GONE);
+        topAction2.setVisibility(View.GONE);
+
+        if (screen == SCREEN_CART) {
+            topTitle.setText(activeOrderTitle());
+            String time = OrderMath.formatTimeShort(activeOrderTime);
+            topSubtitle.setText(editingOrderCode == null || editingOrderCode.isEmpty()
+                    ? "Đơn mới"
+                    : editingOrderCode + (time.isEmpty() ? "" : " · vào lúc " + time));
+            if (hasExistingOrder()) {
+                showAction(topAction2, R.drawable.ic_more, "Thêm thao tác", v -> showPopup(
+                        v, new String[]{"Hủy đơn"}, new Runnable[]{this::confirmVoidOrder}));
+            }
+        } else if (screen == SCREEN_PAY) {
+            topTitle.setText("Thanh toán");
+            topSubtitle.setText(tableLabel() + " · " + cartTotalQty() + " món");
+        } else if (ordering) {
+            topTitle.setText(tableLabel());
+            topSubtitle.setText(orderingSubtitle());
+            showAction(topAction1, R.drawable.ic_search, "Tìm món", v -> {
+                searchVisible = !searchVisible;
+                if (!searchVisible) searchQuery = "";
+                renderCurrentState();
+            });
+            showAction(topAction2, R.drawable.ic_more, "Thêm thao tác", v -> showPopup(
+                    v,
+                    new String[]{"Làm mới dữ liệu", "Cài đặt kết nối"},
+                    new Runnable[]{() -> fetchBootstrap(true), this::showSettingsDialog}));
+        } else {
+            topTitle.setText(paired && currentTab == TAB_ORDERS ? "Đơn hôm nay" : "POS Mini · Ốc 11");
+            updateSyncSubtitle();
+            if (paired) {
+                showAction(topAction1, R.drawable.ic_refresh, "Làm mới dữ liệu", v -> fetchBootstrap(true));
+            }
+            showAction(topAction2, R.drawable.ic_gear, "Cài đặt kết nối", v -> showSettingsDialog());
+        }
+    }
+
+    private void showAction(ImageView view, int drawable, String description, View.OnClickListener onClick) {
+        view.setImageResource(drawable);
+        view.setContentDescription(description);
+        view.setOnClickListener(onClick);
+        view.setVisibility(View.VISIBLE);
+    }
+
+    private void showPopup(View anchor, String[] labels, Runnable[] actions) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        for (int i = 0; i < labels.length; i++) menu.getMenu().add(0, i, i, labels[i]);
+        menu.setOnMenuItemClickListener(item -> {
+            actions[item.getItemId()].run();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void updateSyncSubtitle() {
+        String text;
+        int dot;
+        if (!store.isPaired() || cloudState == CLOUD_UNPAIRED) {
+            text = "Chưa nối Cloud";
+            dot = PosUi.WARNING_DOT;
+        } else if (cloudState == CLOUD_LOADING) {
+            text = "Đang đồng bộ...";
+            dot = Color.parseColor("#93C5FD");
+        } else if (cloudState == CLOUD_OK) {
+            // Định dạng lưu "dd/MM HH:mm:ss"
+            String at = store.getCacheUpdatedAt();
+            text = at.length() >= 11 ? "Đã đồng bộ lúc " + at.substring(6, 11) : "Đã đồng bộ";
+            dot = Color.parseColor("#4ADE80");
+        } else {
+            text = "Lỗi mạng";
+            dot = Color.parseColor("#F87171");
+        }
+        topSubtitle.setText(text);
+        topDot.setVisibility(View.VISIBLE);
+        topDot.setBackground(ui.shape(dot, 999, Color.TRANSPARENT, 0));
     }
 
     private void updatePairingBanner() {
@@ -329,34 +489,37 @@ public class MainActivity extends Activity {
 
     private void updateBottomNav() {
         int openCount = bootstrap == null ? 0 : bootstrap.openOrders.size();
-        String[] labels = {
-                "Bàn",
-                "Gọi món",
-                openCount > 0 ? ("Đơn (" + openCount + ")") : "Đơn hôm nay"
-        };
+        navBadge.setText(Integer.toString(openCount));
+        navBadge.setVisibility(openCount > 0 ? View.VISIBLE : View.GONE);
         for (int i = 0; i < 3; i++) {
             boolean active = (i == currentTab);
-            navButtons[i].setText(labels[i]);
-            navButtons[i].setTextColor(active ? PosUi.PRIMARY : PosUi.MUTED);
+            int color = active ? PosUi.PRIMARY : PosUi.MUTED;
+            navIcons[i].setImageTintList(ColorStateList.valueOf(color));
+            navButtons[i].setTextColor(color);
             navButtons[i].setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
-            navIndicators[i].setVisibility(active ? View.VISIBLE : View.INVISIBLE);
         }
     }
 
     private void updateCartBar() {
         int qty = cartTotalQty();
-        long total = cartSubtotal();
-        boolean show = store.isPaired() && (qty > 0 || editingOrderId != null);
-        if (currentTab == TAB_ORDERS && qty == 0) show = false;
-        stickyCartBar.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) {
-            String contextLabel = activeOrderTitle();
-            cartBarSummary.setText(qty + " món · " + OrderMath.formatVnd(total)
-                    + (currentTab == TAB_MENU ? "" : " · " + contextLabel));
+        boolean dirty = hasUnsavedOrder();
+        boolean show = false;
+        if (store.isPaired() && screen == SCREEN_MAIN) {
+            if (currentTab == TAB_MENU) show = qty > 0 || editingOrderId != null;
+            // Ngoài màn gọi món chỉ nhắc khi còn thứ chưa lưu.
+            if (currentTab == TAB_TABLES) show = dirty;
         }
+        stickyCartBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        cartBarSummary.setText(qty + " món · " + OrderMath.formatVnd(cartSubtotal())
+                + (currentTab == TAB_MENU ? "" : " · " + tableLabel()));
+        int unsaved = draft.unsavedQty(cart);
+        cartBarWarning.setText(unsaved > 0 ? "Có " + unsaved + " món chưa lưu" : "Có thay đổi chưa lưu");
+        cartBarWarning.setVisibility(dirty ? View.VISIBLE : View.GONE);
     }
 
     private void switchTab(int tab) {
+        screen = SCREEN_MAIN;
         currentTab = tab;
         renderCurrentState();
     }
@@ -507,103 +670,146 @@ public class MainActivity extends Activity {
                 loadingBox.addView(retry);
             }
             wrapper.addView(loadingBox, lp);
-            contentContainer.addView(wrapper, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            contentContainer.addView(wrapper, matchParent());
             return;
         }
 
-        // Area segmented tabs
         if (!bootstrap.areas.isEmpty()) {
             boolean foundArea = false;
             for (PosMiniModels.Area a : bootstrap.areas) {
-                if (a.id == selectedAreaId) {
-                    foundArea = true;
-                    break;
-                }
+                if (a.id == selectedAreaId) foundArea = true;
             }
             if (!foundArea) selectedAreaId = bootstrap.areas.get(0).id;
 
-            HorizontalScrollView areaScroll = new HorizontalScrollView(this);
-            areaScroll.setHorizontalScrollBarEnabled(false);
-            areaScroll.setBackgroundColor(PosUi.PANEL);
             LinearLayout areaRow = ui.row();
-            areaRow.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-            for (int i = 0; i < bootstrap.areas.size(); i++) {
-                final PosMiniModels.Area area = bootstrap.areas.get(i);
-                int occupiedCount = countOccupiedInArea(area.id);
-                String chipLabel = occupiedCount > 0 ? area.name + " (" + occupiedCount + ")" : area.name;
-                TextView chip = ui.chip(chipLabel, area.id == selectedAreaId);
-                chip.setOnClickListener(v -> {
+            for (PosMiniModels.Area area : bootstrap.areas) {
+                int occupied = countOccupiedInArea(area.id);
+                View tab = ui.tab(occupied > 0 ? area.name + " · " + occupied : area.name,
+                        0, area.id == selectedAreaId);
+                tab.setOnClickListener(v -> {
                     selectedAreaId = area.id;
                     renderTablesTab();
                 });
-                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (i > 0) cp.leftMargin = ui.dp(8);
-                areaRow.addView(chip, cp);
+                areaRow.addView(tab);
             }
-            areaScroll.addView(areaRow);
-            wrapper.addView(areaScroll, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            wrapper.addView(tabStrip(areaRow));
             wrapper.addView(ui.divider());
         }
 
-        LinearLayout scrollBody = ui.column();
-        scrollBody.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(20));
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(20));
 
-        // Full-width quick takeaway button
-        Button quickOrderBtn = ui.button("+ Tạo đơn nhanh (Mang về)", PosUi.BTN_PRIMARY);
-        quickOrderBtn.setMinHeight(ui.dp(50));
-        quickOrderBtn.setOnClickListener(v -> startNewTakeawayOrder());
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qLp.bottomMargin = ui.dp(12);
-        scrollBody.addView(quickOrderBtn, qLp);
+        body.addView(totalRow(bootstrap.openOrders.size() + " đơn đang mở", openTotal()));
 
-        // Filter tables for selected area
-        List<PosMiniModels.TableInfo> areaTables = new ArrayList<>();
+        body.addView(sectionLabel("Mang về"));
+        List<View> takeaway = new ArrayList<>();
+        for (PosMiniModels.OrderSummary order : openOrdersOldestFirst()) {
+            if (order.isTakeaway()) takeaway.add(buildTakeawayCard(order));
+        }
+        TextView newTakeaway = ui.text("Đơn mang về mới", 14, true, Color.WHITE);
+        newTakeaway.setGravity(Gravity.CENTER);
+        newTakeaway.setMinHeight(ui.dp(58));
+        newTakeaway.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_bag, 0, 0, 0);
+        newTakeaway.setCompoundDrawableTintList(ColorStateList.valueOf(Color.WHITE));
+        newTakeaway.setCompoundDrawablePadding(ui.dp(8));
+        newTakeaway.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8));
+        // Căn icon sát chữ thay vì dính mép trái.
+        LinearLayout newBox = ui.row();
+        newBox.setGravity(Gravity.CENTER);
+        newBox.setBackground(ui.rippleCard(PosUi.PRIMARY, PosUi.PRIMARY_PRESSED, 12, Color.TRANSPARENT, 0));
+        newBox.addView(newTakeaway);
+        newBox.setOnClickListener(v -> startNewTakeawayOrder());
+        newTakeaway.setOnClickListener(v -> startNewTakeawayOrder());
+        takeaway.add(newBox);
+        addGrid(body, takeaway, 2);
+
+        String areaName = bootstrap.findAreaName(selectedAreaId);
+        body.addView(sectionLabel(areaName.isEmpty() ? "Bàn" : areaName));
+        List<View> tables = new ArrayList<>();
         for (PosMiniModels.TableInfo t : bootstrap.tables) {
-            if (bootstrap.areas.isEmpty() || t.areaId == selectedAreaId) {
-                areaTables.add(t);
-            }
+            if (bootstrap.areas.isEmpty() || t.areaId == selectedAreaId) tables.add(buildTableCard(t));
         }
-
-        if (areaTables.isEmpty()) {
-            LinearLayout empty = ui.card(PosUi.PANEL, 14, PosUi.LINE, 1);
-            empty.setPadding(ui.dp(18), ui.dp(22), ui.dp(18), ui.dp(22));
-            empty.addView(ui.text("Chưa có bàn trong khu vực này", 15, true, PosUi.INK));
-            empty.addView(ui.spaceV(4));
-            empty.addView(ui.muted("Bạn vẫn có thể tạo đơn nhanh bằng nút ở trên.", 13));
-            scrollBody.addView(empty);
+        if (tables.isEmpty()) {
+            body.addView(ui.muted("Chưa có bàn trong khu vực này.", 14));
         } else {
-            // 2-column grid of large touch-friendly table cards
-            for (int i = 0; i < areaTables.size(); i += 2) {
-                LinearLayout row = ui.row();
-                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowLp.bottomMargin = ui.dp(10);
-
-                PosMiniModels.TableInfo leftTable = areaTables.get(i);
-                row.addView(buildTableCard(leftTable), new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                row.addView(ui.spaceH(10));
-
-                if (i + 1 < areaTables.size()) {
-                    PosMiniModels.TableInfo rightTable = areaTables.get(i + 1);
-                    row.addView(buildTableCard(rightTable), new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                } else {
-                    View placeholder = new View(this);
-                    row.addView(placeholder, new LinearLayout.LayoutParams(0, 1, 1f));
-                }
-                scrollBody.addView(row, rowLp);
-            }
+            int widthDp = getResources().getConfiguration().screenWidthDp;
+            addGrid(body, tables, widthDp >= 600 ? 5 : (widthDp < 340 ? 2 : 3));
         }
 
-        wrapper.addView(ui.scroll(scrollBody), new LinearLayout.LayoutParams(
+        wrapper.addView(ui.scroll(body), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        contentContainer.addView(wrapper, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentContainer.addView(wrapper, matchParent());
+    }
+
+    private static LinearLayout.LayoutParams matchParent() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    private View tabStrip(LinearLayout tabs) {
+        tabs.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        HorizontalScrollView strip = new HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setBackgroundColor(PosUi.PANEL);
+        strip.addView(tabs);
+        return strip;
+    }
+
+    private TextView sectionLabel(String value) {
+        TextView view = ui.text(value, 13, true, PosUi.SECONDARY);
+        view.setPadding(0, ui.dp(10), 0, ui.dp(8));
+        return view;
+    }
+
+    private View totalRow(String label, long total) {
+        LinearLayout row = ui.row();
+        row.addView(ui.muted(label, 14), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(ui.text(OrderMath.formatVnd(total), 14, true, PosUi.INK));
+        return row;
+    }
+
+    private void addGrid(LinearLayout parent, List<View> cells, int columns) {
+        for (int i = 0; i < cells.size(); i += columns) {
+            LinearLayout row = ui.row();
+            row.setBaselineAligned(false);
+            for (int c = 0; c < columns; c++) {
+                if (c > 0) row.addView(ui.spaceH(8));
+                View cell = i + c < cells.size() ? cells.get(i + c) : new View(this);
+                row.addView(cell, new LinearLayout.LayoutParams(0,
+                        i + c < cells.size() ? ViewGroup.LayoutParams.WRAP_CONTENT : 1, 1f));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = ui.dp(8);
+            parent.addView(row, lp);
+        }
+    }
+
+    private long openTotal() {
+        long sum = 0L;
+        for (PosMiniModels.OrderSummary o : bootstrap.openOrders) sum += o.totalAmount;
+        return sum;
+    }
+
+    private List<PosMiniModels.OrderSummary> openOrdersOldestFirst() {
+        List<PosMiniModels.OrderSummary> orders = new ArrayList<>(bootstrap.openOrders);
+        Collections.sort(orders, (a, b) -> a.orderTime.replace('T', ' ').compareTo(b.orderTime.replace('T', ' ')));
+        return orders;
+    }
+
+    private View buildTakeawayCard(PosMiniModels.OrderSummary order) {
+        LinearLayout card = ui.column();
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        card.setMinimumHeight(ui.dp(58));
+        card.setBackground(ui.rippleCard(PosUi.WARNING_BG, Color.parseColor("#FDE68A"), 12, PosUi.WARNING_DOT, 1));
+        String time = OrderMath.formatTimeShort(order.orderTime);
+        card.addView(ui.text((time.isEmpty() ? "" : time + " · ") + order.totalQty() + " món",
+                13, true, PosUi.WARNING));
+        card.addView(ui.text(OrderMath.formatVnd(order.totalAmount), 15, true, PosUi.INK));
+        card.setOnClickListener(v -> openOrder(order, false));
+        return card;
     }
 
     private View buildTableCard(PosMiniModels.TableInfo table) {
@@ -611,39 +817,23 @@ public class MainActivity extends Activity {
         boolean occupied = open != null;
 
         LinearLayout card = ui.column();
-        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        card.setMinimumHeight(ui.dp(104));
+        card.setPadding(ui.dp(10), ui.dp(10), ui.dp(8), ui.dp(10));
+        card.setMinimumHeight(ui.dp(92));
         card.setBackground(ui.rippleCard(
                 occupied ? PosUi.WARNING_BG : PosUi.PANEL,
                 occupied ? Color.parseColor("#FDE68A") : PosUi.SELECTED,
-                14,
+                12,
                 occupied ? PosUi.WARNING_DOT : PosUi.LINE,
-                occupied ? 1.5f : 1f));
+                1f));
         card.setOnClickListener(v -> openTable(table, open));
 
-        LinearLayout head = ui.row();
-        TextView nameTv = ui.text(table.name, 17, true, occupied ? PosUi.WARNING : PosUi.INK);
-        head.addView(nameTv, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        View dot = new View(this);
-        dot.setBackground(ui.shape(occupied ? PosUi.WARNING_DOT : PosUi.LINE, 999, Color.TRANSPARENT, 0));
-        head.addView(dot, new LinearLayout.LayoutParams(ui.dp(10), ui.dp(10)));
-        card.addView(head);
-
-        card.addView(ui.spaceV(8));
-
+        card.addView(ui.text(table.name, 16, true, PosUi.INK));
         if (occupied) {
-            card.addView(ui.text("Đang có khách", 12, true, PosUi.WARNING));
-            card.addView(ui.spaceV(6));
-            String meta = open.totalQty() + " món · " + OrderMath.formatVnd(open.totalAmount);
-            card.addView(ui.text(meta, 14, true, PosUi.PRIMARY));
+            String elapsed = OrderDraft.elapsedLabel(open.orderTime, System.currentTimeMillis());
+            card.addView(ui.text(elapsed.isEmpty() ? "Đang có khách" : elapsed, 13, false, PosUi.WARNING));
+            card.addView(ui.text(OrderMath.formatVnd(open.totalAmount), 14.5f, true, PosUi.INK));
         } else {
             card.addView(ui.muted("Trống", 13));
-            if (table.seats > 0) {
-                card.addView(ui.spaceV(4));
-                card.addView(ui.muted(table.seats + " chỗ", 12));
-            }
         }
         return card;
     }
@@ -661,40 +851,107 @@ public class MainActivity extends Activity {
 
     private void openTable(PosMiniModels.TableInfo table, PosMiniModels.OrderSummary existingOpen) {
         if (existingOpen != null) {
-            loadOrderIntoCart(existingOpen);
-        } else {
-            // Preserve unsent takeaway/different table warning only if cart has unsaved changes
-            if (activeTableId != null && activeTableId.equals(table.id)) {
-                currentTab = TAB_MENU;
-                renderCurrentState();
-                return;
-            }
-            activeTableId = table.id;
-            activeOrderType = "DINE_IN";
-            editingOrderId = null;
-            editingOrderCode = null;
-            editingOrderVersion = 0;
-            activeOrderNote = "";
-            pendingSaveSyncId = null;
-            pendingPaySyncId = null;
-            cart.clear();
+            openOrder(existingOpen, true);
+            return;
         }
-        currentTab = TAB_MENU;
-        renderCurrentState();
+        if (activeTableId != null && activeTableId == table.id) {
+            switchTab(TAB_MENU);
+            return;
+        }
+        leaveCurrentOrder(table.name, () -> {
+            startEmptyOrder(table.id, "DINE_IN");
+            switchTab(TAB_MENU);
+        });
+    }
+
+    /** Mở một đơn đang mở: toMenu = vào màn gọi món, ngược lại vào màn xem đơn. */
+    private void openOrder(PosMiniModels.OrderSummary order, boolean toMenu) {
+        Runnable show = () -> {
+            if (toMenu) switchTab(TAB_MENU);
+            else showCart();
+        };
+        boolean same = editingOrderId != null && editingOrderId.equals(order.id);
+        // Đơn đang sửa dở: giữ nguyên, không nạp đè bản trên Cloud.
+        if (same && (hasUnsavedOrder() || order.version <= editingOrderVersion)) {
+            show.run();
+            return;
+        }
+        String target = order.isTakeaway() ? "đơn mang về" : bootstrap.findTableName(order.tableId);
+        leaveCurrentOrder(target, () -> {
+            loadOrderIntoCart(order);
+            show.run();
+        });
     }
 
     private void startNewTakeawayOrder() {
-        activeTableId = null;
-        activeOrderType = "TAKEAWAY";
-        editingOrderId = null;
-        editingOrderCode = null;
-        editingOrderVersion = 0;
-        activeOrderNote = "";
-        pendingSaveSyncId = null;
-        pendingPaySyncId = null;
-        cart.clear();
-        currentTab = TAB_MENU;
-        renderCurrentState();
+        leaveCurrentOrder("đơn mang về mới", () -> {
+            startEmptyOrder(null, "TAKEAWAY");
+            switchTab(TAB_MENU);
+        });
+    }
+
+    private void startEmptyOrder(Integer tableId, String orderType) {
+        clearActiveOrder();
+        activeTableId = tableId;
+        activeOrderType = orderType;
+    }
+
+    private boolean hasUnsavedOrder() {
+        return draft.isDirty(cart, activeOrderNote);
+    }
+
+    private boolean hasExistingOrder() {
+        return editingOrderId != null || (editingOrderCode != null && !editingOrderCode.isEmpty());
+    }
+
+    /** Hỏi trước khi rời đơn còn món chưa lưu, để không mất món. */
+    private void leaveCurrentOrder(String target, Runnable proceed) {
+        if (orderActionInFlight) {
+            toast("Đang gửi đơn lên Cloud, chờ một chút.");
+            return;
+        }
+        if (!hasUnsavedOrder()) {
+            proceed.run();
+            return;
+        }
+        dismissCurrentDialog();
+        int unsaved = draft.unsavedQty(cart);
+        String what = unsaved > 0 ? unsaved + " món chưa lưu" : "thay đổi chưa lưu";
+
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(16));
+        body.addView(ui.text(activeOrderTitle() + " có " + what, 18, true, PosUi.INK));
+        body.addView(ui.spaceV(6));
+        Dialog dialog = ui.createRoundedDialog(ui.scroll(body), false);
+
+        if (!cart.isEmpty()) {
+            body.addView(ui.text("Lưu lại trước khi mở " + target + "?", 15, false, PosUi.SECONDARY));
+            body.addView(ui.spaceV(8));
+            addChoice(body, "Lưu đơn rồi mở " + target, PosUi.BTN_PRIMARY, v -> {
+                dialog.dismiss();
+                submitSaveOrder(null, null, proceed);
+            });
+        }
+        addChoice(body, "Quay lại " + activeOrderTitle(), PosUi.BTN_OUTLINE, v -> {
+            dialog.dismiss();
+            switchTab(TAB_MENU);
+        });
+        addChoice(body, "Bỏ " + what, PosUi.BTN_DANGER_QUIET, v -> {
+            dialog.dismiss();
+            proceed.run();
+        });
+        currentDialog = dialog;
+        dialog.show();
+    }
+
+    private void addChoice(LinearLayout parent, String label, int style, View.OnClickListener onClick) {
+        Button button = ui.button(label, style);
+        button.setMinHeight(ui.dp(50));
+        button.setOnClickListener(onClick);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = ui.dp(8);
+        parent.addView(button, lp);
     }
 
     private void loadOrderIntoCart(PosMiniModels.OrderSummary order) {
@@ -703,15 +960,22 @@ public class MainActivity extends Activity {
         editingOrderId = order.id;
         editingOrderCode = order.orderCode;
         editingOrderVersion = order.version;
+        activeOrderTime = order.orderTime;
         activeOrderNote = order.note == null ? "" : order.note;
+        noteVisible = !activeOrderNote.isEmpty();
         pendingSaveSyncId = null;
         pendingPaySyncId = null;
         cart.clear();
         for (PosMiniModels.OrderLine src : order.items) {
-            cart.add(new PosMiniModels.OrderLine(
-                    src.menuItemId, src.optionId, src.itemName, src.optionName,
-                    src.unitName, src.quantity, src.unitPrice, src.note));
+            cart.add(copyLine(src));
         }
+        draft = new OrderDraft(cart, activeOrderNote);
+    }
+
+    private static PosMiniModels.OrderLine copyLine(PosMiniModels.OrderLine src) {
+        return new PosMiniModels.OrderLine(
+                src.menuItemId, src.optionId, src.itemName, src.optionName,
+                src.unitName, src.quantity, src.unitPrice, src.note);
     }
 
     // -------------------------------------------------------------------------
@@ -726,224 +990,203 @@ public class MainActivity extends Activity {
             wrapper.addView(buildErrorBanner());
         }
 
-        // Active table header strip
-        LinearLayout contextStrip = ui.row();
-        contextStrip.setBackgroundColor(PosUi.SELECTED);
-        contextStrip.setPadding(ui.dp(14), ui.dp(8), ui.dp(10), ui.dp(8));
-        TextView ctxText = ui.text(activeOrderHeaderSubtitle(), 14, true, PosUi.PRIMARY);
-        contextStrip.addView(ctxText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button changeTableBtn = ui.button("Đổi bàn", PosUi.BTN_QUIET);
-        changeTableBtn.setTextSize(13);
-        changeTableBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
-        changeTableBtn.setMinHeight(ui.dp(36));
-        changeTableBtn.setMinimumHeight(ui.dp(36));
-        changeTableBtn.setOnClickListener(v -> switchTab(TAB_TABLES));
-        contextStrip.addView(changeTableBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        wrapper.addView(contextStrip);
-        wrapper.addView(ui.divider());
+        LinearLayout menuGrid = ui.column();
+        menuGrid.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(16));
 
-        // Search box (accent-insensitive Vietnamese search)
-        LinearLayout searchRow = ui.row();
-        searchRow.setBackgroundColor(PosUi.PANEL);
-        searchRow.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        if (searchVisible) {
+            LinearLayout searchRow = ui.row();
+            searchRow.setBackgroundColor(PosUi.PANEL);
+            searchRow.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(4));
+            EditText searchInput = ui.input("Tìm món không dấu (vd: oc huong, bia)...");
+            searchInput.setSingleLine(true);
+            searchInput.setText(searchQuery);
+            searchInput.setSelection(searchQuery.length());
+            searchRow.addView(searchInput, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            searchInput.addTextChangedListener(onTextChange(value -> {
+                searchQuery = value;
+                populateMenuGrid(menuGrid);
+            }));
+            searchInput.requestFocus();
+            wrapper.addView(searchRow);
+        }
 
-        EditText searchInput = ui.input("Tìm món không dấu (vd: oc huong, bia)...");
-        searchInput.setSingleLine(true);
-        searchInput.setText(searchQuery);
-        searchInput.setSelection(searchQuery.length());
-        searchRow.addView(searchInput, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView clearBtn = ui.iconButton("×", "Xóa tìm kiếm", PosUi.MUTED, PosUi.SELECTED);
-        clearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
-        clearBtn.setOnClickListener(v -> {
-            searchQuery = "";
-            searchInput.setText("");
-        });
-        searchRow.addView(clearBtn, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        wrapper.addView(searchRow);
-
-        // Category chips
         if (bootstrap != null && !bootstrap.menuGroups.isEmpty()) {
-            HorizontalScrollView catScroll = new HorizontalScrollView(this);
-            catScroll.setHorizontalScrollBarEnabled(false);
-            catScroll.setBackgroundColor(PosUi.PANEL);
+            Map<Integer, Integer> inCartByGroup = new HashMap<>();
+            for (PosMiniModels.OrderLine line : cart) {
+                for (PosMiniModels.MenuItem item : bootstrap.menuItems) {
+                    if (item.id != line.menuItemId) continue;
+                    Integer prev = inCartByGroup.get(item.menuGroupId);
+                    inCartByGroup.put(item.menuGroupId, (prev == null ? 0 : prev) + line.quantity);
+                    break;
+                }
+            }
             LinearLayout catRow = ui.row();
-            catRow.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(10));
-
-            TextView allChip = ui.chip("Tất cả", selectedGroupId == 0);
-            allChip.setOnClickListener(v -> {
+            View all = ui.tab("Tất cả", 0, selectedGroupId == 0);
+            all.setOnClickListener(v -> {
                 selectedGroupId = 0;
                 renderMenuTab();
             });
-            catRow.addView(allChip);
-
+            catRow.addView(all);
             for (PosMiniModels.MenuGroup group : bootstrap.menuGroups) {
-                TextView gChip = ui.chip(group.name, selectedGroupId == group.id);
-                gChip.setOnClickListener(v -> {
+                Integer count = inCartByGroup.get(group.id);
+                View tab = ui.tab(group.name, count == null ? 0 : count, selectedGroupId == group.id);
+                tab.setOnClickListener(v -> {
                     selectedGroupId = group.id;
                     renderMenuTab();
                 });
-                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                cp.leftMargin = ui.dp(8);
-                catRow.addView(gChip, cp);
+                catRow.addView(tab);
             }
-            catScroll.addView(catRow);
-            wrapper.addView(catScroll);
+            wrapper.addView(tabStrip(catRow));
         }
         wrapper.addView(ui.divider());
-
-        LinearLayout menuGrid = ui.column();
-        menuGrid.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(24));
 
         ScrollView menuScroll = ui.scroll(menuGrid);
         wrapper.addView(menuScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
         populateMenuGrid(menuGrid);
+        contentContainer.addView(wrapper, matchParent());
+    }
 
-        searchInput.addTextChangedListener(new TextWatcher() {
+    private interface TextConsumer {
+        void accept(String value);
+    }
+
+    private static TextWatcher onTextChange(TextConsumer consumer) {
+        return new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                searchQuery = s.toString();
-                clearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
-                populateMenuGrid(menuGrid);
+                consumer.accept(s.toString());
             }
-        });
-
-        contentContainer.addView(wrapper, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        };
     }
 
     private void populateMenuGrid(LinearLayout gridContainer) {
         gridContainer.removeAllViews();
         if (bootstrap == null || bootstrap.menuItems.isEmpty()) {
-            LinearLayout empty = ui.card(PosUi.PANEL, 14, PosUi.LINE, 1);
-            empty.setPadding(ui.dp(18), ui.dp(22), ui.dp(18), ui.dp(22));
-            empty.addView(ui.text("Chưa có thực đơn", 15, true, PosUi.INK));
-            empty.addView(ui.spaceV(6));
-            empty.addView(ui.muted("Bấm nút ↻ ở góc trên để tải thực đơn từ Cloud.", 13));
-            gridContainer.addView(empty);
+            gridContainer.addView(ui.muted("Chưa có thực đơn. Quay lại và bấm nút làm mới để tải từ Cloud.", 14));
             return;
         }
 
         String normQuery = OrderMath.normalizeSearch(searchQuery);
-        List<PosMiniModels.MenuItem> filtered = new ArrayList<>();
-        for (PosMiniModels.MenuItem item : bootstrap.menuItems) {
-            if (selectedGroupId != 0 && item.menuGroupId != selectedGroupId) continue;
-            if (!OrderMath.matchesSearch(normQuery, item.searchKey)) continue;
-            filtered.add(item);
-        }
-
-        if (filtered.isEmpty()) {
-            LinearLayout empty = ui.card(PosUi.PANEL, 14, PosUi.LINE, 1);
-            empty.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(20));
-            empty.addView(ui.text("Không tìm thấy món phù hợp", 15, true, PosUi.INK));
-            empty.addView(ui.spaceV(4));
-            empty.addView(ui.muted("Thử tìm từ khóa khác hoặc chọn nhóm \"Tất cả\".", 13));
-            gridContainer.addView(empty);
-            return;
-        }
-
         Map<Integer, Integer> qtyByItem = new HashMap<>();
         for (PosMiniModels.OrderLine line : cart) {
             Integer prev = qtyByItem.get(line.menuItemId);
             qtyByItem.put(line.menuItemId, (prev == null ? 0 : prev) + line.quantity);
         }
 
-        for (int i = 0; i < filtered.size(); i += 2) {
-            LinearLayout row = ui.row();
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = ui.dp(10);
-
-            PosMiniModels.MenuItem left = filtered.get(i);
-            Integer leftQty = qtyByItem.get(left.id);
-            row.addView(buildMenuTile(left, leftQty == null ? 0 : leftQty, gridContainer),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(ui.spaceH(10));
-
-            if (i + 1 < filtered.size()) {
-                PosMiniModels.MenuItem right = filtered.get(i + 1);
-                Integer rightQty = qtyByItem.get(right.id);
-                row.addView(buildMenuTile(right, rightQty == null ? 0 : rightQty, gridContainer),
-                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            } else {
-                row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-            }
-            gridContainer.addView(row, rowLp);
+        List<View> tiles = new ArrayList<>();
+        for (PosMiniModels.MenuItem item : bootstrap.menuItems) {
+            if (selectedGroupId != 0 && item.menuGroupId != selectedGroupId) continue;
+            if (!OrderMath.matchesSearch(normQuery, item.searchKey)) continue;
+            Integer qty = qtyByItem.get(item.id);
+            tiles.add(buildMenuTile(item, qty == null ? 0 : qty, gridContainer));
         }
+        if (tiles.isEmpty()) {
+            gridContainer.addView(ui.muted("Không tìm thấy món phù hợp. Thử từ khóa khác.", 14));
+            return;
+        }
+        addGrid(gridContainer, tiles, getResources().getConfiguration().screenWidthDp >= 600 ? 4 : 2);
     }
 
     private View buildMenuTile(PosMiniModels.MenuItem item, int inCartQty, LinearLayout gridContainer) {
-        FrameLayout frame = new FrameLayout(this);
         LinearLayout tile = ui.column();
-        tile.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        tile.setMinimumHeight(ui.dp(102));
+        tile.setPadding(ui.dp(11), ui.dp(9), ui.dp(7), ui.dp(7));
+        tile.setMinimumHeight(ui.dp(99));
         tile.setBackground(ui.rippleCard(
-                PosUi.TILE,
-                Color.parseColor("#E0F2FF"),
+                inCartQty > 0 ? PosUi.SELECTED : PosUi.PANEL,
+                PosUi.SELECTED,
                 12,
-                inCartQty > 0 ? PosUi.PRIMARY : PosUi.TILE_LINE,
-                inCartQty > 0 ? 1.5f : 1f));
-        tile.setOnClickListener(v -> {
+                inCartQty > 0 ? PosUi.PRIMARY : PosUi.LINE,
+                1f));
+        Runnable changed = () -> {
+            // Vẽ lại cả tab để số trên nhóm món đổi theo.
+            int scrollY = ((View) gridContainer.getParent()).getScrollY();
+            renderMenuTab();
+            updateCartBar();
+            restoreMenuScroll(scrollY);
+        };
+        Runnable add = () -> {
             if (!item.options.isEmpty()) {
-                showOptionPickerDialog(item, gridContainer);
+                showOptionPickerDialog(item, changed);
             } else {
                 addOrIncrementCartLine(
                         item.id, null, item.name, null, item.unitName, 1, item.basePrice, null);
-                toast("Đã thêm +1 " + item.name);
-                populateMenuGrid(gridContainer);
-                updateCartBar();
+                changed.run();
             }
-        });
+        };
+        tile.setOnClickListener(v -> add.run());
 
-        TextView nameTv = ui.text(item.name, 14, true, PosUi.INK);
+        TextView nameTv = ui.text(item.name, 14.5f, true, PosUi.INK);
         nameTv.setMaxLines(2);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
-        if (inCartQty > 0) {
-            nameTv.setPadding(0, 0, ui.dp(24), 0);
+        tile.addView(nameTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout bottom = ui.row();
+        bottom.addView(ui.text(OrderMath.formatNumberOnly(item.basePrice), 14, true, PosUi.PRIMARY),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (!item.options.isEmpty()) {
+            boolean chosen = inCartQty > 0;
+            TextView choose = ui.text(chosen ? inCartQty + " · Chọn kiểu" : "Chọn kiểu", 13, false,
+                    chosen ? Color.WHITE : PosUi.PRIMARY);
+            choose.setGravity(Gravity.CENTER);
+            choose.setSingleLine(true);
+            choose.setPadding(ui.dp(9), 0, ui.dp(9), 0);
+            choose.setMinHeight(ui.dp(38));
+            choose.setBackground(ui.rippleCard(chosen ? PosUi.PRIMARY : PosUi.PANEL,
+                    chosen ? PosUi.PRIMARY_PRESSED : PosUi.SELECTED, 9, PosUi.TILE_LINE, 1));
+            choose.setOnClickListener(v -> add.run());
+            bottom.addView(choose);
+        } else if (inCartQty > 0) {
+            bottom.addView(stepButton("−", "Bớt " + item.name, () -> {
+                removeOne(item.id);
+                changed.run();
+            }), new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+            TextView qty = ui.text(Integer.toString(inCartQty), 16, true, PosUi.INK);
+            qty.setGravity(Gravity.CENTER);
+            bottom.addView(qty, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(38)));
+            bottom.addView(stepButton("+", "Thêm " + item.name, add),
+                    new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+        } else {
+            bottom.addView(stepButton("+", "Thêm " + item.name, add),
+                    new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
         }
-        tile.addView(nameTv);
-        tile.addView(ui.spaceV(6));
-
-        String priceText = OrderMath.formatVnd(item.basePrice) + " / " + item.unitName;
-        tile.addView(ui.text(priceText, 13, true, PosUi.PRIMARY));
-
-        if (item.hasExtraPrice) {
-            tile.addView(ui.spaceV(4));
-            TextView hint = ui.text("Có phụ thu", 11, true, PosUi.WARNING);
-            tile.addView(hint);
-        } else if (!item.options.isEmpty()) {
-            tile.addView(ui.spaceV(4));
-            TextView hint = ui.muted(item.options.size() + " cách chế biến", 11);
-            tile.addView(hint);
-        }
-
-        frame.addView(tile, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        if (inCartQty > 0) {
-            TextView badge = ui.text(Integer.toString(inCartQty), 12, true, Color.WHITE);
-            badge.setGravity(Gravity.CENTER);
-            badge.setMinWidth(ui.dp(24));
-            badge.setMinHeight(ui.dp(24));
-            badge.setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2));
-            badge.setBackground(ui.shape(PosUi.PRIMARY, 999, Color.WHITE, 1.5f));
-            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP | Gravity.END);
-            bLp.setMargins(0, ui.dp(6), ui.dp(6), 0);
-            frame.addView(badge, bLp);
-        }
-        return frame;
+        tile.addView(bottom);
+        return tile;
     }
 
-    private void showOptionPickerDialog(PosMiniModels.MenuItem item, LinearLayout gridContainer) {
+    private void restoreMenuScroll(int scrollY) {
+        if (contentContainer.getChildCount() == 0) return;
+        ViewGroup wrapper = (ViewGroup) contentContainer.getChildAt(0);
+        View last = wrapper.getChildAt(wrapper.getChildCount() - 1);
+        if (last instanceof ScrollView) last.post(() -> last.setScrollY(scrollY));
+    }
+
+    private TextView stepButton(String symbol, String description, Runnable onClick) {
+        TextView view = ui.text(symbol, 21, false, PosUi.PRIMARY);
+        view.setGravity(Gravity.CENTER);
+        view.setIncludeFontPadding(false);
+        view.setContentDescription(description);
+        view.setBackground(ui.rippleCard(PosUi.PANEL, PosUi.SELECTED, 9, PosUi.TILE_LINE, 1));
+        view.setOnClickListener(v -> onClick.run());
+        return view;
+    }
+
+    /** Bớt 1 phần của món không có kiểu chế biến (lấy dòng thêm sau cùng). */
+    private void removeOne(int menuItemId) {
+        for (int i = cart.size() - 1; i >= 0; i--) {
+            PosMiniModels.OrderLine line = cart.get(i);
+            if (line.menuItemId != menuItemId) continue;
+            if (line.quantity <= 1) cart.remove(i);
+            else line.quantity--;
+            resetOrderAttemptSyncIds();
+            return;
+        }
+    }
+
+    private void showOptionPickerDialog(PosMiniModels.MenuItem item, Runnable changed) {
         dismissCurrentDialog();
         LinearLayout body = ui.column();
         body.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(20));
@@ -1070,9 +1313,7 @@ public class MainActivity extends Activity {
                     chosen.salePrice,
                     noteInput.getText().toString());
             dialog.dismiss();
-            if (gridContainer != null) populateMenuGrid(gridContainer);
-            updateCartBar();
-            toast("Đã thêm " + qty[0] + " " + item.name);
+            changed.run();
         });
         refreshOptionUi[0].run();
         currentDialog = dialog;
@@ -1120,29 +1361,24 @@ public class MainActivity extends Activity {
             wrapper.addView(buildErrorBanner());
         }
 
-        // Filter chips: Đang mở | Đã thanh toán
+        boolean open = ordersFilter == ORDERS_FILTER_OPEN;
         LinearLayout filterRow = ui.row();
         filterRow.setBackgroundColor(PosUi.PANEL);
-        filterRow.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-
-        int openCount = bootstrap == null ? 0 : bootstrap.openOrders.size();
-        int paidCount = bootstrap == null ? 0 : bootstrap.paidOrders.size();
-
-        TextView openChip = ui.chip("Đang mở (" + openCount + ")", ordersFilter == ORDERS_FILTER_OPEN);
-        openChip.setOnClickListener(v -> {
-            ordersFilter = ORDERS_FILTER_OPEN;
-            renderOrdersTab();
-        });
-        filterRow.addView(openChip);
-        filterRow.addView(ui.spaceH(8));
-
-        TextView paidChip = ui.chip("Đã thanh toán (" + paidCount + ")", ordersFilter == ORDERS_FILTER_PAID);
-        paidChip.setOnClickListener(v -> {
-            ordersFilter = ORDERS_FILTER_PAID;
-            renderOrdersTab();
-        });
-        filterRow.addView(paidChip);
-
+        String[] labels = {
+                "Đang mở · " + (bootstrap == null ? 0 : bootstrap.openOrders.size()),
+                "Đã thanh toán · " + (bootstrap == null ? 0 : bootstrap.paidOrders.size())
+        };
+        for (int i = 0; i < 2; i++) {
+            final int filter = i == 0 ? ORDERS_FILTER_OPEN : ORDERS_FILTER_PAID;
+            LinearLayout tab = ui.tab(labels[i], 0, ordersFilter == filter);
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            tab.setOnClickListener(v -> {
+                ordersFilter = filter;
+                renderOrdersTab();
+            });
+            filterRow.addView(tab, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
         wrapper.addView(filterRow);
         wrapper.addView(ui.divider());
 
@@ -1151,20 +1387,16 @@ public class MainActivity extends Activity {
 
         List<PosMiniModels.OrderSummary> source = bootstrap == null
                 ? new ArrayList<PosMiniModels.OrderSummary>()
-                : (ordersFilter == ORDERS_FILTER_OPEN ? bootstrap.openOrders : bootstrap.paidOrders);
+                : (open ? openOrdersOldestFirst() : bootstrap.paidOrders);
 
         if (source.isEmpty()) {
-            LinearLayout empty = ui.card(PosUi.PANEL, 14, PosUi.LINE, 1);
-            empty.setPadding(ui.dp(18), ui.dp(24), ui.dp(18), ui.dp(24));
-            empty.addView(ui.text(
-                    ordersFilter == ORDERS_FILTER_OPEN
-                            ? "Không có đơn nào đang mở"
-                            : "Chưa có đơn đã thanh toán hôm nay",
-                    15, true, PosUi.INK));
-            empty.addView(ui.spaceV(6));
-            empty.addView(ui.muted("Bấm ↻ ở góc trên để cập nhật danh sách mới nhất.", 13));
-            listBody.addView(empty);
+            listBody.addView(ui.muted(
+                    open ? "Không có đơn nào đang mở." : "Chưa có đơn đã thanh toán hôm nay.", 14));
         } else {
+            if (open) {
+                listBody.addView(totalRow("Ngồi lâu nhất ở trên", openTotal()));
+                listBody.addView(ui.spaceV(12));
+            }
             for (PosMiniModels.OrderSummary order : source) {
                 listBody.addView(buildOrderCard(order));
             }
@@ -1172,237 +1404,177 @@ public class MainActivity extends Activity {
 
         wrapper.addView(ui.scroll(listBody), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        contentContainer.addView(wrapper, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentContainer.addView(wrapper, matchParent());
     }
 
     private View buildOrderCard(PosMiniModels.OrderSummary order) {
         boolean isOpen = !order.isPaid();
-        LinearLayout card = ui.column();
-        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        card.setBackground(ui.rippleCard(
-                PosUi.PANEL, PosUi.SELECTED, 14,
-                isOpen ? PosUi.WARNING_DOT : PosUi.LINE,
-                isOpen ? 1.2f : 1f));
+        LinearLayout card = ui.row();
+        card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        card.setBackground(ui.rippleCard(PosUi.PANEL, PosUi.SELECTED, 12, PosUi.LINE, 1));
         card.setOnClickListener(v -> {
             if (isOpen) {
-                loadOrderIntoCart(order);
-                updateCartBar();
-                showCartDialog();
+                openOrder(order, false);
             } else {
                 showReadOnlyOrderDialog(order);
             }
         });
 
-        LinearLayout top = ui.row();
-        String code = order.orderCode.isEmpty() ? "Đơn chưa mã" : order.orderCode;
-        top.addView(ui.text(code, 15, true, PosUi.INK), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        String statusLabel = isOpen ? "Đang mở" : (order.isDebt() ? "Ghi nợ" : "Đã thanh toán");
-        TextView statusPill = ui.pill(
-                statusLabel,
-                isOpen ? PosUi.WARNING : (order.isDebt() ? PosUi.DANGER : PosUi.SUCCESS),
-                isOpen ? PosUi.WARNING_BG : (order.isDebt() ? PosUi.DANGER_BG : PosUi.SUCCESS_BG),
-                isOpen ? PosUi.WARNING_DOT : (order.isDebt() ? PosUi.DANGER_LINE : PosUi.SUCCESS_LINE));
-        top.addView(statusPill);
-        card.addView(top);
-        card.addView(ui.spaceV(6));
-
-        LinearLayout mid = ui.row();
-        String tableLabel = order.isTakeaway()
+        LinearLayout left = ui.column();
+        String tableName = order.isTakeaway()
                 ? "Mang về"
                 : (order.tableName != null ? order.tableName : bootstrap.findTableName(order.tableId));
-        String timeStr = OrderMath.formatTimeShort(isOpen ? order.orderTime : (order.paidAt != null ? order.paidAt : order.orderTime));
-        String subtitle = tableLabel + (timeStr.isEmpty() ? "" : " · " + timeStr)
-                + " · " + order.totalQty() + " món";
-        mid.addView(ui.muted(subtitle, 13), new LinearLayout.LayoutParams(
+        left.addView(ui.text(tableName, 17, true, PosUi.INK));
+        String time = isOpen
+                ? OrderDraft.elapsedLabel(order.orderTime, System.currentTimeMillis())
+                : OrderMath.formatTimeShort(order.paidAt != null ? order.paidAt : order.orderTime);
+        String details = (time.isEmpty() ? "" : time + " · ") + order.totalQty() + " món"
+                + (order.orderCode.isEmpty() ? "" : " · " + order.orderCode);
+        left.addView(ui.muted(details, 13));
+        if (!isOpen && order.isDebt()) {
+            left.addView(ui.text("Ghi nợ", 13, true, PosUi.DANGER));
+        }
+        card.addView(left, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        mid.addView(ui.text(OrderMath.formatVnd(order.totalAmount), 16, true, PosUi.PRIMARY));
-        card.addView(mid);
+        card.addView(ui.text(OrderMath.formatVnd(order.totalAmount), 17, true, PosUi.INK));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = ui.dp(10);
+        lp.bottomMargin = ui.dp(8);
         card.setLayoutParams(lp);
         return card;
     }
 
     // -------------------------------------------------------------------------
-    // Cart & Order Detail Dialog (NO print buttons)
+    // Xem đơn & chi tiết đơn (NO print buttons)
     // -------------------------------------------------------------------------
 
-    private void showCartDialog() {
+    private void showCart() {
         dismissCurrentDialog();
-        LinearLayout body = ui.column();
-        body.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(18));
+        screen = SCREEN_CART;
+        renderCurrentState();
+    }
 
-        // Header
-        LinearLayout header = ui.row();
-        LinearLayout hLeft = ui.column();
-        hLeft.addView(ui.text(activeOrderTitle(), 19, true, PosUi.INK));
-        LinearLayout badgeRow = ui.row();
-        badgeRow.addView(ui.pill(
-                "TAKEAWAY".equals(activeOrderType) ? "Mang về" : "Tại quán",
-                PosUi.PRIMARY, PosUi.SELECTED, PosUi.TILE_LINE));
-        if (editingOrderCode != null && !editingOrderCode.isEmpty()) {
-            badgeRow.addView(ui.spaceH(8));
-            badgeRow.addView(ui.muted(editingOrderCode, 12));
+    private void renderCartScreen() {
+        contentContainer.removeAllViews();
+        LinearLayout wrapper = ui.column();
+        wrapper.setBackgroundColor(PosUi.PANEL);
+
+        LinearLayout list = ui.column();
+        list.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(16));
+        List<PosMiniModels.OrderLine> fresh = new ArrayList<>();
+        List<PosMiniModels.OrderLine> saved = new ArrayList<>();
+        for (PosMiniModels.OrderLine line : cart) {
+            (draft.addedQty(line) > 0 ? fresh : saved).add(line);
         }
-        hLeft.addView(ui.spaceV(4));
-        hLeft.addView(badgeRow);
-        header.addView(hLeft, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView closeX = ui.iconButton("×", "Đóng", PosUi.MUTED, PosUi.SELECTED);
-        header.addView(closeX, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        body.addView(header);
-        body.addView(ui.spaceV(12));
-        body.addView(ui.divider());
+        if (cart.isEmpty()) {
+            list.addView(sectionLabel("Đơn chưa có món nào."));
+        }
+        if (!fresh.isEmpty()) {
+            TextView label = sectionLabel("Mới thêm, chưa lưu");
+            label.setTextColor(PosUi.WARNING);
+            list.addView(label);
+            for (PosMiniModels.OrderLine line : fresh) addCartLine(list, line);
+        }
+        if (!saved.isEmpty()) {
+            list.addView(sectionLabel("Đã lưu"));
+            for (PosMiniModels.OrderLine line : saved) addCartLine(list, line);
+        }
 
-        // Scrollable line items
-        LinearLayout linesWrap = ui.column();
-        linesWrap.setPadding(0, ui.dp(8), 0, ui.dp(8));
-        ScrollView linesScroll = ui.scroll(linesWrap);
-        int maxListHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.40f);
-        body.addView(linesScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight));
-
-        body.addView(ui.divider());
-        body.addView(ui.spaceV(10));
-
-        // Order note
-        EditText orderNoteInput = ui.input("Ghi chú đơn hàng (tùy chọn)...");
-        orderNoteInput.setText(activeOrderNote);
-        orderNoteInput.setSingleLine(true);
-        orderNoteInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                activeOrderNote = s.toString();
-                resetOrderAttemptSyncIds();
-            }
-        });
-        body.addView(orderNoteInput, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        body.addView(ui.spaceV(12));
-
-        // Summary
-        LinearLayout sumRow = ui.row();
-        TextView sumLabel = ui.text("", 14, true, PosUi.SECONDARY);
-        TextView sumValue = ui.text("", 21, true, PosUi.PRIMARY);
-        sumRow.addView(sumLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        sumRow.addView(sumValue);
-        body.addView(sumRow);
-        body.addView(ui.spaceV(14));
-
-        // Action row: Lưu đơn (outline) | Thanh toán (solid)
-        LinearLayout actions = ui.row();
+        list.addView(link("+ Thêm món", () -> switchTab(TAB_MENU)));
         Button saveBtn = ui.button("Lưu đơn", PosUi.BTN_OUTLINE);
-        saveBtn.setMinHeight(ui.dp(50));
         Button payBtn = ui.button("Thanh toán", PosUi.BTN_PRIMARY);
-        payBtn.setMinHeight(ui.dp(50));
+        if (noteVisible) {
+            EditText note = ui.input("Ghi chú đơn hàng (tùy chọn)...");
+            note.setText(activeOrderNote);
+            note.setSingleLine(true);
+            note.addTextChangedListener(onTextChange(value -> {
+                activeOrderNote = value;
+                resetOrderAttemptSyncIds();
+            }));
+            list.addView(ui.spaceV(8));
+            list.addView(note, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            list.addView(link("+ Ghi chú cho đơn", () -> {
+                noteVisible = true;
+                renderCartScreen();
+            }));
+        }
+        wrapper.addView(ui.scroll(list), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        wrapper.addView(ui.divider());
+
+        LinearLayout footer = ui.column();
+        footer.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(16));
+        LinearLayout sum = ui.row();
+        sum.addView(ui.text("Tạm tính · " + cartTotalQty() + " món", 14.5f, false, PosUi.SECONDARY),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sum.addView(ui.text(OrderMath.formatVnd(cartSubtotal()), 23, true, PosUi.INK));
+        footer.addView(sum);
+        footer.addView(ui.spaceV(10));
+
+        LinearLayout actions = ui.row();
+        saveBtn.setMinHeight(ui.dp(54));
+        payBtn.setMinHeight(ui.dp(54));
+        saveBtn.setEnabled(!cart.isEmpty() && !orderActionInFlight);
+        payBtn.setEnabled(!cart.isEmpty() && !orderActionInFlight);
+        saveBtn.setOnClickListener(v -> submitSaveOrder(saveBtn, payBtn, () -> switchTab(TAB_TABLES)));
+        payBtn.setOnClickListener(v -> {
+            screen = SCREEN_PAY;
+            renderCurrentState();
+        });
         actions.addView(saveBtn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         actions.addView(ui.spaceH(10));
         actions.addView(payBtn, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
-        body.addView(actions);
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(actions);
+        wrapper.addView(footer);
+        contentContainer.addView(wrapper, matchParent());
+    }
 
-        // Subtle void action for existing OPEN orders
-        Button voidBtn = null;
-        if (editingOrderId != null || (editingOrderCode != null && !editingOrderCode.isEmpty())) {
-            body.addView(ui.spaceV(8));
-            voidBtn = ui.button("Hủy đơn", PosUi.BTN_DANGER_QUIET);
-            voidBtn.setTextSize(14);
-            body.addView(voidBtn, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+    private TextView link(String label, Runnable onClick) {
+        TextView view = ui.text(label, 15, true, PosUi.PRIMARY);
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setMinHeight(ui.dp(48));
+        view.setOnClickListener(v -> onClick.run());
+        return view;
+    }
 
-        Dialog dialog = ui.createRoundedDialog(body, true);
-        closeX.setOnClickListener(v -> dialog.dismiss());
+    private void addCartLine(LinearLayout parent, PosMiniModels.OrderLine line) {
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(9), 0, ui.dp(9));
 
-        final Runnable[] refreshCartUi = new Runnable[1];
-        refreshCartUi[0] = () -> {
-            linesWrap.removeAllViews();
-            if (cart.isEmpty()) {
-                LinearLayout empty = ui.column();
-                empty.setPadding(ui.dp(8), ui.dp(28), ui.dp(8), ui.dp(28));
-                empty.setGravity(Gravity.CENTER_HORIZONTAL);
-                empty.addView(ui.muted("Giỏ hàng trống. Quay lại tab Gọi món để thêm món.", 14));
-                linesWrap.addView(empty);
-            } else {
-                for (int i = 0; i < cart.size(); i++) {
-                    final int idx = i;
-                    PosMiniModels.OrderLine line = cart.get(i);
-                    LinearLayout row = ui.row();
-                    row.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        LinearLayout info = ui.column();
+        info.addView(ui.text(line.itemName, 15.5f, true, PosUi.INK));
+        String extra = line.optionName == null ? "" : line.optionName;
+        if (line.note != null) extra += (extra.isEmpty() ? "" : " · ") + line.note;
+        if (!extra.isEmpty()) info.addView(ui.muted(extra, 13));
+        int added = draft.addedQty(line);
+        String money = OrderMath.formatVnd(line.lineTotal());
+        if (added > 0 && added < line.quantity) money += " · +" + added + " mới";
+        info.addView(ui.text(money, 14, false, PosUi.SECONDARY));
+        row.addView(info, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                    LinearLayout info = ui.column();
-                    info.addView(ui.text(line.itemName, 15, true, PosUi.INK));
-                    if (line.optionName != null) {
-                        info.addView(ui.text(line.optionName, 12, false, PosUi.PRIMARY));
-                    }
-                    if (line.note != null) {
-                        info.addView(ui.muted("Ghi chú: " + line.note, 12));
-                    }
-                    info.addView(ui.text(OrderMath.formatVnd(line.lineTotal()), 14, true, PosUi.SECONDARY));
-                    row.addView(info, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(stepButton("−", "Bớt " + line.itemName, () -> {
+            if (line.quantity <= 1) cart.remove(line);
+            else line.quantity--;
+            resetOrderAttemptSyncIds();
+            renderCurrentState();
+        }), new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+        TextView qty = ui.text(Integer.toString(line.quantity), 16, true, PosUi.INK);
+        qty.setGravity(Gravity.CENTER);
+        row.addView(qty, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(42)));
+        row.addView(stepButton("+", "Thêm " + line.itemName, () -> {
+            line.quantity++;
+            resetOrderAttemptSyncIds();
+            renderCurrentState();
+        }), new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
 
-                    Button minus = ui.button("−", PosUi.BTN_OUTLINE);
-                    minus.setPadding(0, 0, 0, 0);
-                    minus.setTextSize(17);
-                    minus.setOnClickListener(v -> {
-                        if (line.quantity <= 1) {
-                            cart.remove(idx);
-                        } else {
-                            line.quantity--;
-                        }
-                        resetOrderAttemptSyncIds();
-                        refreshCartUi[0].run();
-                        renderCurrentState();
-                    });
-                    TextView qtyTv = ui.text(Integer.toString(line.quantity), 15, true, PosUi.INK);
-                    qtyTv.setGravity(Gravity.CENTER);
-                    Button plus = ui.button("+", PosUi.BTN_OUTLINE);
-                    plus.setPadding(0, 0, 0, 0);
-                    plus.setTextSize(17);
-                    plus.setOnClickListener(v -> {
-                        line.quantity++;
-                        resetOrderAttemptSyncIds();
-                        refreshCartUi[0].run();
-                        renderCurrentState();
-                    });
-                    row.addView(minus, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
-                    row.addView(qtyTv, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(42)));
-                    row.addView(plus, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
-
-                    linesWrap.addView(row);
-                    if (i < cart.size() - 1) linesWrap.addView(ui.divider());
-                }
-            }
-            int totalQty = cartTotalQty();
-            long subtotal = cartSubtotal();
-            sumLabel.setText("Tổng tạm tính (" + totalQty + " món)");
-            sumValue.setText(OrderMath.formatVnd(subtotal));
-            saveBtn.setEnabled(!cart.isEmpty() && !orderActionInFlight);
-            payBtn.setEnabled(!cart.isEmpty() && !orderActionInFlight);
-        };
-
-        saveBtn.setOnClickListener(v -> submitSaveOrder(dialog, saveBtn, payBtn));
-        payBtn.setOnClickListener(v -> {
-            if (cart.isEmpty()) return;
-            dialog.dismiss();
-            showPaymentDialog();
-        });
-        if (voidBtn != null) {
-            voidBtn.setOnClickListener(v -> confirmVoidOrder(dialog));
-        }
-
-        refreshCartUi[0].run();
-        currentDialog = dialog;
-        dialog.show();
+        parent.addView(row);
+        parent.addView(ui.divider());
     }
 
     private void showReadOnlyOrderDialog(PosMiniModels.OrderSummary order) {
@@ -1486,189 +1658,217 @@ public class MainActivity extends Activity {
     // Payment Dialog (NO print buttons)
     // -------------------------------------------------------------------------
 
-    private void showPaymentDialog() {
-        dismissCurrentDialog();
+    // -------------------------------------------------------------------------
+    // Thanh toán
+    // -------------------------------------------------------------------------
+
+    private void renderPayScreen() {
+        contentContainer.removeAllViews();
         long subtotal = cartSubtotal();
-
+        LinearLayout wrapper = ui.column();
+        wrapper.setBackgroundColor(PosUi.PANEL);
         LinearLayout body = ui.column();
-        body.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(20));
+        body.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
 
-        LinearLayout header = ui.row();
-        LinearLayout hLeft = ui.column();
-        hLeft.addView(ui.text("Thanh toán", 20, true, PosUi.INK));
-        hLeft.addView(ui.muted(activeOrderHeaderSubtitle() + " · " + cartTotalQty() + " món", 13));
-        header.addView(hLeft, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView closeX = ui.iconButton("×", "Đóng", PosUi.MUTED, PosUi.SELECTED);
-        header.addView(closeX, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        body.addView(header);
-        body.addView(ui.spaceV(14));
-
-        // Summary box
-        LinearLayout summaryCard = ui.card(PosUi.SURFACE, 12, PosUi.LINE, 1);
-        summaryCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-        addSummaryRow(summaryCard, "Tổng tiền hàng", OrderMath.formatVnd(subtotal), PosUi.INK, false);
-        summaryCard.addView(ui.spaceV(8));
-
-        // Discount input
-        LinearLayout discRow = ui.row();
-        discRow.addView(ui.text("Giảm giá (đ)", 14, false, PosUi.MUTED), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        EditText discountInput = ui.input("0");
+        TextView dueLabel = ui.muted("Khách cần trả", 14);
+        dueLabel.setGravity(Gravity.CENTER);
+        body.addView(dueLabel);
+        TextView dueValue = ui.text("", 38, true, PosUi.INK);
+        dueValue.setGravity(Gravity.CENTER);
+        body.addView(dueValue);
+        TextView discountLink = link("+ Giảm giá", () -> {});
+        discountLink.setGravity(Gravity.CENTER);
+        body.addView(discountLink);
+        EditText discountInput = ui.input("Số tiền giảm");
         discountInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         discountInput.setGravity(Gravity.END);
         discountInput.setSingleLine(true);
-        discRow.addView(discountInput, new LinearLayout.LayoutParams(ui.dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
-        summaryCard.addView(discRow);
-
-        summaryCard.addView(ui.spaceV(10));
-        summaryCard.addView(ui.divider());
-        summaryCard.addView(ui.spaceV(8));
-
-        LinearLayout netRow = ui.row();
-        netRow.addView(ui.text("Khách cần trả", 16, true, PosUi.INK), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView netValueTv = ui.text(OrderMath.formatVnd(subtotal), 22, true, PosUi.PRIMARY);
-        netRow.addView(netValueTv);
-        summaryCard.addView(netRow);
-        body.addView(summaryCard);
-        body.addView(ui.spaceV(14));
-
-        // Settlement selector chips: active fund accounts + Ghi nợ
-        body.addView(ui.text("Hình thức thanh toán", 14, true, PosUi.SECONDARY));
-        body.addView(ui.spaceV(8));
+        discountInput.setVisibility(View.GONE);
+        body.addView(discountInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        discountLink.setOnClickListener(v -> {
+            discountLink.setVisibility(View.GONE);
+            discountInput.setVisibility(View.VISIBLE);
+            discountInput.requestFocus();
+        });
 
         List<PosMiniModels.FundAccount> accounts = bootstrap == null
                 ? new ArrayList<PosMiniModels.FundAccount>()
                 : bootstrap.fundAccounts;
         PosMiniModels.FundAccount defaultAcc = bootstrap == null ? null : bootstrap.defaultFundAccount();
-        final boolean[] isDebt = {defaultAcc == null};
-        final Integer[] selectedFundId = {defaultAcc == null ? null : defaultAcc.id};
-        final boolean[] manualReceivedEdited = {false};
-        final boolean[] updatingText = {false};
+        // null = Ghi nợ
+        final PosMiniModels.FundAccount[] account = {defaultAcc};
+        final boolean[] edited = {false};
+        final boolean[] updating = {false};
+        final long[] net = {subtotal};
 
+        body.addView(sectionLabel("Hình thức"));
+        LinearLayout funds = ui.row();
         HorizontalScrollView fundScroll = new HorizontalScrollView(this);
         fundScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout fundRow = ui.row();
-        fundScroll.addView(fundRow);
+        fundScroll.setFillViewport(true);
+        fundScroll.addView(funds);
         body.addView(fundScroll);
-        body.addView(ui.spaceV(14));
 
-        // Received amount section (hidden when Ghi nợ)
         LinearLayout receivedSection = ui.column();
-        receivedSection.addView(ui.text("Thực thu (đ)", 14, true, PosUi.SECONDARY));
-        receivedSection.addView(ui.spaceV(6));
+        TextView receivedLabel = sectionLabel("");
+        receivedSection.addView(receivedLabel);
         EditText receivedInput = ui.input("0");
         receivedInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        receivedInput.setText(Long.toString(subtotal));
+        receivedInput.setGravity(Gravity.END);
+        receivedInput.setTextSize(25);
         receivedInput.setSingleLine(true);
         receivedSection.addView(receivedInput, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        receivedSection.addView(ui.spaceV(6));
-        TextView diffHintTv = ui.text("", 13, true, PosUi.SUCCESS);
-        receivedSection.addView(diffHintTv);
+        receivedSection.addView(ui.spaceV(8));
+        LinearLayout quick = ui.row();
+        receivedSection.addView(quick);
+        receivedSection.addView(ui.spaceV(16));
+        LinearLayout changeBox = ui.row();
+        changeBox.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        TextView changeLabel = ui.text("", 16, false, PosUi.SUCCESS);
+        TextView changeValue = ui.text("", 26, true, PosUi.SUCCESS);
+        changeBox.addView(changeLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        changeBox.addView(changeValue);
+        receivedSection.addView(changeBox);
         body.addView(receivedSection);
-        body.addView(ui.spaceV(16));
 
-        Button confirmPayBtn = ui.button("Xác nhận thanh toán", PosUi.BTN_PRIMARY);
-        confirmPayBtn.setMinHeight(ui.dp(52));
-        body.addView(confirmPayBtn, new LinearLayout.LayoutParams(
+        wrapper.addView(ui.scroll(body), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        wrapper.addView(ui.divider());
+        Button confirm = ui.button("", PosUi.BTN_PRIMARY);
+        confirm.setMinHeight(ui.dp(54));
+        LinearLayout footer = ui.column();
+        footer.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(16));
+        footer.addView(confirm, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrapper.addView(footer);
 
-        final Runnable[] refreshPayUi = new Runnable[1];
-        refreshPayUi[0] = () -> {
-            long rawDisc = OrderMath.parseMoneyInput(discountInput.getText().toString());
-            long disc = OrderMath.clampDiscount(subtotal, rawDisc);
-            long net = OrderMath.netTotal(subtotal, disc);
-            netValueTv.setText(OrderMath.formatVnd(net));
+        final Runnable[] refresh = new Runnable[1];
+        refresh[0] = () -> {
+            long disc = OrderMath.clampDiscount(
+                    subtotal, OrderMath.parseMoneyInput(discountInput.getText().toString()));
+            net[0] = OrderMath.netTotal(subtotal, disc);
+            dueValue.setText(OrderMath.formatVnd(net[0]));
 
-            // Rebuild settlement chips
-            fundRow.removeAllViews();
-            for (int i = 0; i < accounts.size(); i++) {
-                final PosMiniModels.FundAccount acc = accounts.get(i);
-                boolean active = !isDebt[0] && selectedFundId[0] != null && selectedFundId[0] == acc.id;
-                TextView chip = ui.chip(acc.name, active);
-                chip.setOnClickListener(v -> {
-                    isDebt[0] = false;
-                    selectedFundId[0] = acc.id;
-                    refreshPayUi[0].run();
+            funds.removeAllViews();
+            for (PosMiniModels.FundAccount acc : accounts) {
+                addSegment(funds, acc.name, account[0] != null && account[0].id == acc.id, () -> {
+                    account[0] = acc;
+                    edited[0] = false;
+                    refresh[0].run();
                 });
-                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                cp.rightMargin = ui.dp(8);
-                fundRow.addView(chip, cp);
             }
-            TextView debtChip = ui.chip("Ghi nợ", isDebt[0]);
-            debtChip.setOnClickListener(v -> {
-                isDebt[0] = true;
-                selectedFundId[0] = null;
-                refreshPayUi[0].run();
+            addSegment(funds, "Ghi nợ", account[0] == null, () -> {
+                account[0] = null;
+                refresh[0].run();
             });
-            fundRow.addView(debtChip);
 
-            receivedSection.setVisibility(isDebt[0] ? View.GONE : View.VISIBLE);
-            receivedInput.setEnabled(!isDebt[0]);
-
-            if (!isDebt[0]) {
-                if (!manualReceivedEdited[0]) {
-                    updatingText[0] = true;
-                    receivedInput.setText(Long.toString(net));
-                    receivedInput.setSelection(receivedInput.getText().length());
-                    updatingText[0] = false;
-                }
-                long actual = OrderMath.parseMoneyInput(receivedInput.getText().toString());
-                long diff = OrderMath.receivedDifference(net, actual);
-                if (diff > 0) {
-                    diffHintTv.setText("Tiền thừa trả khách: " + OrderMath.formatVnd(diff));
-                    diffHintTv.setTextColor(PosUi.SUCCESS);
-                    diffHintTv.setVisibility(View.VISIBLE);
-                } else if (diff < 0) {
-                    diffHintTv.setText("Còn thiếu: " + OrderMath.formatVnd(-diff));
-                    diffHintTv.setTextColor(PosUi.WARNING);
-                    diffHintTv.setVisibility(View.VISIBLE);
-                } else {
-                    diffHintTv.setText("Thu đủ tiền");
-                    diffHintTv.setTextColor(PosUi.SUCCESS);
-                    diffHintTv.setVisibility(View.VISIBLE);
-                }
-            }
-        };
-
-        discountInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                refreshPayUi[0].run();
-            }
-        });
-
-        receivedInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (!updatingText[0]) {
-                    manualReceivedEdited[0] = true;
-                    refreshPayUi[0].run();
-                }
-            }
-        });
-
-        Dialog dialog = ui.createRoundedDialog(ui.scroll(body), true);
-        closeX.setOnClickListener(v -> dialog.dismiss());
-        confirmPayBtn.setOnClickListener(v -> {
-            long disc = OrderMath.clampDiscount(subtotal, OrderMath.parseMoneyInput(discountInput.getText().toString()));
-            long net = OrderMath.netTotal(subtotal, disc);
-            Long actual = isDebt[0] ? null : OrderMath.parseMoneyInput(receivedInput.getText().toString());
-            if (!isDebt[0] && selectedFundId[0] == null) {
-                toast("Vui lòng chọn tài khoản nhận tiền hoặc Ghi nợ.");
+            if (account[0] == null) {
+                receivedSection.setVisibility(View.GONE);
+                confirm.setText("Ghi nợ " + OrderMath.formatVnd(net[0]));
                 return;
             }
-            submitPayOrder(dialog, confirmPayBtn, disc, net, isDebt[0] ? "DEBT" : "PAID", selectedFundId[0], actual);
+            receivedSection.setVisibility(View.VISIBLE);
+            boolean cash = isCash(account[0]);
+            receivedLabel.setText(cash ? "Khách đưa" : "Số tiền đã nhận");
+            if (!edited[0]) {
+                updating[0] = true;
+                receivedInput.setText(OrderMath.formatNumberOnly(net[0]));
+                updating[0] = false;
+            }
+            long received = OrderMath.parseMoneyInput(receivedInput.getText().toString());
+
+            quick.removeAllViews();
+            quick.setVisibility(cash ? View.VISIBLE : View.GONE);
+            if (cash) {
+                addSegment(quick, "Đủ tiền", received == net[0], () -> {
+                    edited[0] = false;
+                    refresh[0].run();
+                });
+                for (long value : OrderDraft.cashSuggestions(net[0])) {
+                    addSegment(quick, OrderMath.formatNumberOnly(value), received == value,
+                            () -> receivedInput.setText(OrderMath.formatNumberOnly(value)));
+                }
+            }
+
+            long diff = OrderMath.receivedDifference(net[0], received);
+            int color = diff < 0 ? PosUi.WARNING : PosUi.SUCCESS;
+            changeBox.setBackground(ui.shape(
+                    diff < 0 ? PosUi.WARNING_BG : PosUi.SUCCESS_BG, 12, Color.TRANSPARENT, 0));
+            changeLabel.setTextColor(color);
+            changeValue.setTextColor(color);
+            if (diff > 0) {
+                changeLabel.setText(cash ? "Trả lại khách" : "Nhận dư");
+            } else {
+                changeLabel.setText(diff < 0 ? "Còn thiếu" : "Thu đủ tiền");
+            }
+            changeValue.setText(diff == 0 ? "" : OrderMath.formatVnd(Math.abs(diff)));
+            confirm.setText("Đã thu " + OrderMath.formatVnd(recordedAmount(account[0], net[0], received)));
+        };
+
+        discountInput.addTextChangedListener(onTextChange(value -> refresh[0].run()));
+        receivedInput.addTextChangedListener(onTextChange(value -> {
+            if (updating[0]) return;
+            edited[0] = true;
+            // Hiện dấu chấm hàng nghìn ngay khi gõ.
+            String formatted = value.isEmpty()
+                    ? ""
+                    : OrderMath.formatNumberOnly(OrderMath.parseMoneyInput(value));
+            if (!formatted.equals(value)) {
+                updating[0] = true;
+                receivedInput.setText(formatted);
+                receivedInput.setSelection(formatted.length());
+                updating[0] = false;
+            }
+            refresh[0].run();
+        }));
+
+        confirm.setOnClickListener(v -> {
+            long disc = OrderMath.clampDiscount(
+                    subtotal, OrderMath.parseMoneyInput(discountInput.getText().toString()));
+            boolean debt = account[0] == null;
+            Long actual = null;
+            if (!debt) {
+                long received = OrderMath.parseMoneyInput(receivedInput.getText().toString());
+                if (net[0] > 0 && received <= 0) {
+                    toast("Nhập số tiền khách đưa, hoặc chọn Ghi nợ.");
+                    return;
+                }
+                actual = recordedAmount(account[0], net[0], received);
+            }
+            submitPayOrder(confirm, disc, net[0], debt ? "DEBT" : "PAID",
+                    debt ? null : account[0].id, actual);
         });
 
-        refreshPayUi[0].run();
-        currentDialog = dialog;
-        dialog.show();
+        refresh[0].run();
+        contentContainer.addView(wrapper, matchParent());
+    }
+
+    private static boolean isCash(PosMiniModels.FundAccount account) {
+        return !"BANK".equalsIgnoreCase(account.type);
+    }
+
+    /** Tiền mặt: tiền thừa đã trả khách nên quỹ chỉ nhận tiền đơn. Ngân hàng: ghi đúng số đã vào tài khoản. */
+    private static long recordedAmount(PosMiniModels.FundAccount account, long net, long received) {
+        return isCash(account) ? OrderDraft.amountToRecord(net, received) : received;
+    }
+
+    private void addSegment(LinearLayout row, String label, boolean selected, Runnable onClick) {
+        TextView view = ui.text(label, 14, selected, selected ? PosUi.PRIMARY : PosUi.INK);
+        view.setGravity(Gravity.CENTER);
+        view.setSingleLine(true);
+        view.setMinHeight(ui.dp(50));
+        view.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        view.setBackground(ui.rippleCard(selected ? PosUi.SELECTED : PosUi.PANEL, PosUi.SELECTED, 11,
+                selected ? PosUi.PRIMARY : PosUi.LINE, selected ? 2 : 1));
+        view.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) lp.leftMargin = ui.dp(8);
+        lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+        row.addView(view, lp);
     }
 
     // -------------------------------------------------------------------------
@@ -1687,7 +1887,7 @@ public class MainActivity extends Activity {
         if (!store.isPaired() || bootstrapInFlight) return;
         bootstrapInFlight = true;
         cloudState = CLOUD_LOADING;
-        updateCloudBadge();
+        updateTopBar();
         final String url = store.getCloudUrl();
         final String token = store.getDeviceToken();
 
@@ -1703,7 +1903,7 @@ public class MainActivity extends Activity {
                     bootstrap = parsed;
                     cloudState = CLOUD_OK;
                     lastError = "";
-                    renderCurrentState();
+                    renderAfterSync();
                     if (userTriggered) toast("Đã đồng bộ dữ liệu Cloud.");
                 });
             } catch (Exception err) {
@@ -1713,7 +1913,7 @@ public class MainActivity extends Activity {
                     if (destroyed || isFinishing()) return;
                     cloudState = CLOUD_ERROR;
                     lastError = message;
-                    renderCurrentState();
+                    renderAfterSync();
                     if (userTriggered) toast(message);
                 });
             }
@@ -1738,7 +1938,8 @@ public class MainActivity extends Activity {
         return body;
     }
 
-    private void submitSaveOrder(Dialog dialog, Button saveBtn, Button payBtn) {
+    /** saveBtn/payBtn = null khi lưu từ hộp thoại chuyển bàn. */
+    private void submitSaveOrder(Button saveBtn, Button payBtn, Runnable onSaved) {
         if (orderActionInFlight || cart.isEmpty()) return;
         if (!store.isPaired()) {
             toast("Chưa kết nối Cloud.");
@@ -1747,18 +1948,30 @@ public class MainActivity extends Activity {
         if (pendingSaveSyncId == null) {
             pendingSaveSyncId = "pm-save-" + UUID.randomUUID().toString();
         }
+        final JSONObject payload;
+        try {
+            payload = buildOrderBasePayload(pendingSaveSyncId);
+        } catch (Exception err) {
+            toast(friendlyError(err));
+            return;
+        }
+        // Bản đúng như đã gửi; món thêm trong lúc chờ vẫn tính là chưa lưu.
+        List<PosMiniModels.OrderLine> sent = new ArrayList<>();
+        for (PosMiniModels.OrderLine line : cart) sent.add(copyLine(line));
+        final OrderDraft sentDraft = new OrderDraft(sent, activeOrderNote);
+
         orderActionInFlight = true;
-        saveBtn.setEnabled(false);
-        payBtn.setEnabled(false);
-        saveBtn.setText("Đang lưu...");
+        if (saveBtn != null) {
+            saveBtn.setEnabled(false);
+            payBtn.setEnabled(false);
+            saveBtn.setText("Đang lưu...");
+        }
 
         final String url = store.getCloudUrl();
         final String token = store.getDeviceToken();
-        final String syncId = pendingSaveSyncId;
 
         executor.execute(() -> {
             try {
-                JSONObject payload = buildOrderBasePayload(syncId);
                 PosMiniApiClient client = new PosMiniApiClient(url, token);
                 JSONObject reply = client.saveOrder(payload);
                 mainHandler.post(() -> {
@@ -1775,10 +1988,9 @@ public class MainActivity extends Activity {
                     if (!code.isEmpty()) editingOrderCode = code;
                     if (src.has("version")) editingOrderVersion = src.optInt("version", editingOrderVersion);
                     pendingSaveSyncId = null;
-                    dialog.dismiss();
+                    draft = sentDraft;
                     toast("✓ Đã lưu đơn lên Cloud" + (code.isEmpty() ? "" : " · " + code));
-                    currentTab = TAB_TABLES;
-                    renderCurrentState();
+                    onSaved.run();
                     fetchBootstrap(false);
                 });
             } catch (Exception err) {
@@ -1786,9 +1998,11 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     orderActionInFlight = false;
                     if (destroyed || isFinishing()) return;
-                    saveBtn.setEnabled(true);
-                    payBtn.setEnabled(true);
-                    saveBtn.setText("Lưu đơn");
+                    if (saveBtn != null) {
+                        saveBtn.setEnabled(true);
+                        payBtn.setEnabled(true);
+                        saveBtn.setText("Lưu đơn");
+                    }
                     lastError = msg;
                     toast(msg);
                 });
@@ -1797,7 +2011,6 @@ public class MainActivity extends Activity {
     }
 
     private void submitPayOrder(
-            Dialog dialog,
             Button confirmBtn,
             long discountAmount,
             long netAmount,
@@ -1813,17 +2026,23 @@ public class MainActivity extends Activity {
         if (pendingPaySyncId == null) {
             pendingPaySyncId = "pm-pay-" + UUID.randomUUID().toString();
         }
+        final JSONObject payload;
+        try {
+            payload = buildOrderBasePayload(pendingPaySyncId);
+        } catch (Exception err) {
+            toast(friendlyError(err));
+            return;
+        }
+        final CharSequence confirmLabel = confirmBtn.getText();
         orderActionInFlight = true;
         confirmBtn.setEnabled(false);
         confirmBtn.setText("Đang thanh toán...");
 
         final String url = store.getCloudUrl();
         final String token = store.getDeviceToken();
-        final String syncId = pendingPaySyncId;
 
         executor.execute(() -> {
             try {
-                JSONObject payload = buildOrderBasePayload(syncId);
                 payload.put("discount_amount", discountAmount);
                 payload.put("total_amount", netAmount);
                 payload.put("settlement_status", settlementStatus);
@@ -1839,11 +2058,9 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     orderActionInFlight = false;
                     if (destroyed || isFinishing()) return;
-                    dialog.dismiss();
                     clearActiveOrder();
                     toast("✓ Đã thanh toán & đồng bộ Cloud" + (code.isEmpty() ? "" : " · " + code));
-                    currentTab = TAB_TABLES;
-                    renderCurrentState();
+                    switchTab(TAB_TABLES);
                     fetchBootstrap(false);
                 });
             } catch (Exception err) {
@@ -1852,7 +2069,7 @@ public class MainActivity extends Activity {
                     orderActionInFlight = false;
                     if (destroyed || isFinishing()) return;
                     confirmBtn.setEnabled(true);
-                    confirmBtn.setText("Xác nhận thanh toán");
+                    confirmBtn.setText(confirmLabel);
                     lastError = msg;
                     toast(msg);
                 });
@@ -1860,7 +2077,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void confirmVoidOrder(Dialog parentDialog) {
+    private void confirmVoidOrder() {
         EditText reasonInput = ui.input("Lý do hủy đơn (tùy chọn)");
         reasonInput.setSingleLine(true);
         LinearLayout wrap = ui.column();
@@ -1874,12 +2091,12 @@ public class MainActivity extends Activity {
                 .setView(wrap)
                 .setNegativeButton("Quay lại", null)
                 .setPositiveButton("Xác nhận hủy", (d, which) ->
-                        submitVoidOrder(parentDialog, reasonInput.getText().toString().trim()))
+                        submitVoidOrder(reasonInput.getText().toString().trim()))
                 .show();
         ui.styleAlertDialog(confirm, true);
     }
 
-    private void submitVoidOrder(Dialog parentDialog, String reason) {
+    private void submitVoidOrder(String reason) {
         if (orderActionInFlight) return;
         orderActionInFlight = true;
         final String url = store.getCloudUrl();
@@ -1902,11 +2119,9 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     orderActionInFlight = false;
                     if (destroyed || isFinishing()) return;
-                    if (parentDialog != null && parentDialog.isShowing()) parentDialog.dismiss();
                     clearActiveOrder();
                     toast("✓ Đã hủy đơn trên Cloud.");
-                    currentTab = TAB_TABLES;
-                    renderCurrentState();
+                    switchTab(TAB_TABLES);
                     fetchBootstrap(false);
                 });
             } catch (Exception err) {
@@ -1927,9 +2142,12 @@ public class MainActivity extends Activity {
         editingOrderCode = null;
         editingOrderVersion = 0;
         activeOrderNote = "";
+        activeOrderTime = "";
+        noteVisible = false;
         pendingSaveSyncId = null;
         pendingPaySyncId = null;
         cart.clear();
+        draft = new OrderDraft(cart, "");
     }
 
     private View buildErrorBanner() {
@@ -2216,20 +2434,23 @@ public class MainActivity extends Activity {
         return "Đơn " + tableName;
     }
 
-    private String activeOrderHeaderSubtitle() {
-        if ("TAKEAWAY".equals(activeOrderType) || activeTableId == null) {
-            return "Đơn mang về";
-        }
-        if (bootstrap == null) return "Bàn " + activeTableId;
-        String tableName = bootstrap.findTableName(activeTableId);
-        String areaName = "";
-        for (PosMiniModels.TableInfo t : bootstrap.tables) {
-            if (t.id == activeTableId) {
-                areaName = bootstrap.findAreaName(t.areaId);
-                break;
+    private String tableLabel() {
+        if ("TAKEAWAY".equals(activeOrderType) || activeTableId == null) return "Mang về";
+        return bootstrap == null ? "Bàn " + activeTableId : bootstrap.findTableName(activeTableId);
+    }
+
+    private String orderingSubtitle() {
+        String area = "";
+        if (bootstrap != null && activeTableId != null) {
+            for (PosMiniModels.TableInfo t : bootstrap.tables) {
+                if (t.id == activeTableId) area = bootstrap.findAreaName(t.areaId);
             }
         }
-        return areaName.isEmpty() ? tableName : (tableName + " · " + areaName);
+        String elapsed = hasExistingOrder()
+                ? OrderDraft.elapsedLabel(activeOrderTime, System.currentTimeMillis())
+                : "đơn mới";
+        if (area.isEmpty()) return elapsed;
+        return elapsed.isEmpty() ? area : area + " · " + elapsed;
     }
 
     private void dismissCurrentDialog() {
