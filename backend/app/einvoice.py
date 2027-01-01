@@ -441,7 +441,7 @@ def request_invoice(order_id: int, buyer: InvoiceBuyer | None = None):
     return {"id": invoice_id, "sales_order_id": order_id, "status": "DRAFT", "can_publish": False}
 
 
-_TAX_CODE_RE = re.compile(r"^[0-9]{10}(?:-[0-9]{3})?$")
+_TAX_CODE_RE = re.compile(r"^(?:[0-9]{10}(?:-[0-9]{3})?|[0-9]{12})$")
 _TAX_CACHE_TTL = 600.0
 _TAX_CACHE_MAX = 200
 _TAX_CACHE: dict[str, tuple[float, dict]] = {}
@@ -452,12 +452,18 @@ def client_for_tax_lookup() -> httpx.Client:
     return httpx.Client(timeout=8.0, follow_redirects=False)
 
 
+def _tax_not_found_message(code: str) -> str:
+    if len(code) == 12:
+        return "Dịch vụ tra cứu chưa có thông tin cho mã 12 số này. Vui lòng nhập tay thông tin người mua."
+    return "Không tìm thấy thông tin mã số thuế trên dịch vụ tra cứu. Vui lòng kiểm tra lại hoặc nhập tay."
+
+
 @admin.get("/tax-lookup/{tax_code}")
 def lookup_tax_code(tax_code: str):
     code = tax_code.strip()
     if not _TAX_CODE_RE.fullmatch(code):
         raise HTTPException(
-            422, "Mã số thuế phải gồm 10 chữ số (hoặc 10 chữ số kèm -3 số chi nhánh)."
+            422, "Mã số thuế phải gồm 10 chữ số (có thể kèm -3 số chi nhánh) hoặc 12 chữ số."
         )
     now = time.monotonic()
     cached = _TAX_CACHE.get(code)
@@ -471,7 +477,7 @@ def lookup_tax_code(tax_code: str):
             502, "Không kết nối được dịch vụ tra cứu mã số thuế. Vui lòng thử lại hoặc nhập thủ công."
         ) from exc
     if resp.status_code == 404:
-        raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+        raise HTTPException(404, _tax_not_found_message(code))
     if resp.status_code != 200:
         raise HTTPException(502, "Dịch vụ tra cứu mã số thuế tạm thời không phản hồi hợp lệ.")
     try:
@@ -483,11 +489,11 @@ def lookup_tax_code(tax_code: str):
     data = body.get("data")
     if body.get("code") != "00" or not isinstance(data, dict):
         if body.get("code") in ("51", "52") or data is None:
-            raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+            raise HTTPException(404, _tax_not_found_message(code))
         raise HTTPException(502, "Không thể tra cứu mã số thuế lúc này.")
     name = str(data.get("name") or "").strip()
     if not name:
-        raise HTTPException(404, "Không tìm thấy thông tin mã số thuế.")
+        raise HTTPException(404, _tax_not_found_message(code))
     result = {
         "tax_code": str(data.get("id") or code).strip(),
         "name": name,
