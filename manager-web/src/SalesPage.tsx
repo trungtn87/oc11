@@ -19,7 +19,7 @@ import type { TableProps } from "antd";
 import { DongInput, positiveDong, positiveDongRule } from "./DongInput";
 import ReceiptImageButton from "./ReceiptImageButton";
 import { receivedAmount, SaleReceivedAmount } from "./SaleReceivedAmount";
-import { addDong, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
+import { addDong, groupOrderItems, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
 import { quantityText } from "./quantity";
 import OrderRevisions from "./reports/OrderRevisions";
 
@@ -1271,6 +1271,7 @@ export function SalesOrdersPage({
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [selected, setSelected] = useState<SaleOrder | null>(null);
+  const selectedItems = useMemo(() => (selected ? groupOrderItems(selected.items) : []), [selected]);
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
   const [paymentOrder, setPaymentOrder] = useState<SaleOrder | null>(null);
   const [paymentAccountType, setPaymentAccountType] =
@@ -1869,7 +1870,7 @@ export function SalesOrdersPage({
               size="small"
               rowKey="id"
               pagination={false}
-              dataSource={selected.items}
+              dataSource={selectedItems}
               columns={[
                 {
                   title: "Món",
