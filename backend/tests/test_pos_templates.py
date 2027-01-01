@@ -420,10 +420,10 @@ def test_kitchen_check_and_reduction_slips_group_matching_items():
         item_lines = [line for line in slip.splitlines() if "Bánh mỳ phô mai" in line]
         prefix = "[ ] " if kind == "CHECK" else ""
         assert item_lines == [
-            f"{prefix}Bánh mỳ phô mai   x 2",
-            f"{prefix}Bánh mỳ phô mai   x 1",
-            f"{prefix}Bánh mỳ phô mai   x 2",
-            f"{prefix}Bánh mỳ phô mai   x 1",
+            f"{prefix}Bánh mỳ phô mai x 2",
+            f"{prefix}Bánh mỳ phô mai x 1",
+            f"{prefix}Bánh mỳ phô mai x 2",
+            f"{prefix}Bánh mỳ phô mai x 1",
         ]
     reduced = [{**bread, "quantity": -1.0}, {**bread, "quantity": -1.0}, {**bread, "note": "Giòn", "quantity": -1.0}]
     red_slip = reduction_slip(order, reduced, "2027-01-01T16:45:00", check=False)
