@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, message } from "antd";
 import { CheckCircleOutlined, EditOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import { MatBaoTest } from "./MatBaoTest";
-import { apiFetch, clientHeaders, request } from "./api";
+import { ApiError, apiFetch, clientHeaders, request } from "./api";
 import { DEFAULT_WALKIN_LABEL, InvoiceBuyer, buyerError, defaultWalkinBuyer } from "./InvoiceBuyer";
 import { ExternalInvoiceModal, type ExternalTarget } from "./ExternalInvoiceModal";
 import type { PosCustomerInput, SaleOrderItem, SaleSurcharge } from "./types";
@@ -46,15 +46,27 @@ type Preview = {
 };
 type Paid = {
   sales_order_id: number; order_code: string; total_amount: number;
-  invoice_status: string; customer_name: string | null;
+  invoice_status: string;
+  customer_id?: number | null;
+  customer_type?: "PERSON" | "ORGANIZATION" | null;
+  customer_name: string | null;
+  customer_tax_code?: string | null;
+  customer_address?: string | null;
+  customer_phone?: string | null;
+  customer_email?: string | null;
+  customer_contact_name?: string | null;
 };
 type MatBaoEnvStatus = {
   mode: "DEMO" | "PRODUCTION";
   api_url: string;
+  tax_code?: string;
+  seller_name?: string;
+  seller_tax_code?: string;
   template_code: string;
   invoice_series: string;
   ready: boolean;
   warning?: string | null;
+  notice?: string | null;
 };
 type DirectIssueResult = {
   id: number;
@@ -166,23 +178,34 @@ function buyerFromSnapshot(customer: CustomerSnapshot): PosCustomerInput {
   };
 }
 
-function hasBuyerFields(value: PosCustomerInput) {
-  return Boolean(
-    value.name.trim() || value.tax_code?.trim() || value.address?.trim() ||
-    value.email?.trim() || value.phone?.trim() || value.contact_name?.trim()
+function buyerFromPaidOrder(order?: Paid): PosCustomerInput {
+  if (!order?.customer_name?.trim()) return defaultWalkinBuyer;
+  return {
+    customer_type: order.customer_type === "ORGANIZATION" ? "ORGANIZATION" : "PERSON",
+    name: order.customer_name,
+    tax_code: order.customer_tax_code ?? null,
+    address: order.customer_address ?? null,
+    phone: order.customer_phone ?? null,
+    email: order.customer_email ?? null,
+    contact_name: order.customer_contact_name ?? null,
+  };
+}
+
+function configChanged(before: MatBaoEnvStatus, after: MatBaoEnvStatus | null): boolean {
+  if (!after) return true;
+  return (
+    before.mode !== after.mode ||
+    before.template_code !== after.template_code ||
+    before.invoice_series !== after.invoice_series ||
+    (before.tax_code ?? "") !== (after.tax_code ?? "") ||
+    before.ready !== after.ready ||
+    (before.warning ?? "") !== (after.warning ?? "")
   );
 }
 
-function isDefaultWalkinBuyer(value: PosCustomerInput) {
-  return (
-    value.customer_type === "PERSON" &&
-    value.name.trim() === DEFAULT_WALKIN_LABEL &&
-    !value.tax_code?.trim() &&
-    (value.address ?? "").trim() === DEFAULT_WALKIN_LABEL &&
-    (value.contact_name ?? "").trim() === DEFAULT_WALKIN_LABEL &&
-    !value.email?.trim() &&
-    !value.phone?.trim()
-  );
+function isConfirmConflict(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  return /thay đổi|xác nhận lại|cấu hình|tổng tiền|chế độ|mẫu số|ký hiệu|MST/i.test(err.message);
 }
 
 export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number) => void }) {
@@ -194,6 +217,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   const [matbaoConfig, setMatbaoConfig] = useState<MatBaoEnvStatus | null>(null);
   const [directBatch, setDirectBatch] = useState<DirectBatchRow[] | null>(null);
   const [directBatchBusy, setDirectBatchBusy] = useState(false);
+  const [batchNotice, setBatchNotice] = useState("");
+  const [reconfirmNotice, setReconfirmNotice] = useState("");
   const [actionInvoiceId, setActionInvoiceId] = useState<number | null>(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
   const [enabled, setEnabled] = useState(false);
@@ -323,16 +348,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   }
   async function create() {
     if (!orderId) return;
-    const provideBuyer = hasBuyerFields(buyer) && !isDefaultWalkinBuyer(buyer);
-    if (provideBuyer) {
-      const errText = buyerError(buyer);
-      if (errText) { api.warning(errText); return; }
-    }
+    const errText = buyerError(buyer);
+    if (errText) { api.warning(errText); return; }
     setSaving(true);
     try {
       await request(`/api/einvoice/orders/${orderId}/request`, {
         method: "POST",
-        body: provideBuyer ? JSON.stringify(buyer) : undefined
+        body: JSON.stringify(buyer),
       });
       api.success("Đã lưu yêu cầu HĐĐT. Chưa phát hành.");
       setOrders(undefined);
@@ -388,17 +410,50 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     setPreview(updated);
   }
 
-  function confirmDirectIssue(invoiceId: number, orderCode: string, salesOrderId: number, buyerName: string, amount: number) {
+  async function reloadMatbaoConfig(): Promise<MatBaoEnvStatus | null> {
+    const cfg = await request<unknown>("/api/einvoice/matbao-config").catch(() => null);
+    const next = isMatBaoEnvStatus(cfg) ? cfg : null;
+    setMatbaoConfig(next);
+    return next;
+  }
+
+  function confirmDirectIssue(
+    invoiceId: number,
+    orderCode: string,
+    salesOrderId: number,
+    buyerName: string,
+    amount: number,
+    sellerNameOverride?: string,
+    replacingDemo = false,
+  ) {
     if (!matbaoConfig) return;
-    const label = isLiveProd ? "Phát hành hóa đơn chính thức" : "Phát hành hóa đơn DEMO";
+    const confirmedCfg = matbaoConfig;
+    const prod = confirmedCfg.mode === "PRODUCTION";
+    const label = prod ? "Phát hành hóa đơn chính thức" : "Phát hành hóa đơn DEMO";
+    const sellerName = confirmedCfg.seller_name || sellerNameOverride || "Chưa khai báo";
+    const sellerTaxCode = confirmedCfg.tax_code || "—";
     modal.confirm({
       title: `${label} · ${orderCode}`,
       content: (
         <Space direction="vertical" size={6}>
+          <div>
+            Người bán: <strong>{sellerName}</strong> · MST: <strong>{sellerTaxCode}</strong>
+          </div>
+          <div>
+            Chế độ: <strong>{prod ? "Chính thức (PRODUCTION)" : "Thử nghiệm (DEMO)"}</strong>
+            {" · "}Mẫu / Ký hiệu: <strong>{confirmedCfg.template_code} / {confirmedCfg.invoice_series}</strong>
+          </div>
           <div>Người mua: <strong>{buyerName || DEFAULT_WALKIN_LABEL}</strong></div>
           <div>Tổng tiền: <strong>{money(amount)}</strong></div>
-          <div>Mẫu / Ký hiệu: <strong>{matbaoConfig.template_code} / {matbaoConfig.invoice_series}</strong></div>
-          {isLiveProd && (
+          {replacingDemo && prod && (
+            <Alert
+              type="info"
+              showIcon
+              message="Đơn này mới phát hành DEMO. Phát hành chính thức sẽ tạo mã tham chiếu mới và giữ kết quả DEMO trong nhật ký."
+            />
+          )}
+          {confirmedCfg.warning && <Alert type="error" showIcon message={confirmedCfg.warning} />}
+          {prod && (
             <Alert
               type="warning"
               showIcon
@@ -407,13 +462,20 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           )}
         </Space>
       ),
-      okText: isLiveProd ? "Xác nhận phát hành" : "Xác nhận phát hành DEMO",
+      okText: prod ? "Xác nhận phát hành" : "Xác nhận phát hành DEMO",
       cancelText: "Quay lại",
       async onOk() {
         setActionInvoiceId(invoiceId);
+        setReconfirmNotice("");
         try {
           const res = await request<DirectIssueResult>(`/api/einvoice/records/${invoiceId}/issue`, {
             method: "POST",
+            body: JSON.stringify({
+              mode: confirmedCfg.mode,
+              template_code: confirmedCfg.template_code,
+              invoice_series: confirmedCfg.invoice_series,
+              total_amount: amount,
+            }),
             timeoutMs: 80000,
           });
           if (res.status === "ISSUED") {
@@ -424,8 +486,21 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           await refreshPreviewIfOpen(invoiceId, salesOrderId);
           setFilters(f => ({ ...f }));
         } catch (err) {
-          api.error(errorText(err));
-          setFilters(f => ({ ...f }));
+          if (err instanceof ApiError && err.status === 409) {
+            const fresh = await reloadMatbaoConfig();
+            await refreshPreviewIfOpen(invoiceId, salesOrderId).catch(() => undefined);
+            setFilters(f => ({ ...f }));
+            if (isConfirmConflict(err) || configChanged(confirmedCfg, fresh)) {
+              const msg = `${errorText(err)} Đã tải lại cấu hình mới — vui lòng kiểm tra và xác nhận lại.`;
+              setReconfirmNotice(msg);
+              api.warning(msg);
+            } else {
+              api.error(errorText(err));
+            }
+          } else {
+            api.error(errorText(err));
+            setFilters(f => ({ ...f }));
+          }
         } finally {
           setActionInvoiceId(null);
         }
@@ -473,9 +548,12 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   }
 
   async function runDirectBatchIssue() {
-    if (!directBatch || directBatchBusy) return;
+    if (!directBatch || directBatchBusy || !matbaoConfig) return;
+    const confirmedCfg = matbaoConfig;
     setDirectBatchBusy(true);
+    setBatchNotice("");
     const next = [...directBatch];
+    let stoppedForReconfirm = false;
     for (let i = 0; i < next.length; i++) {
       if (next[i].status !== "pending") continue;
       next[i] = { ...next[i], status: "issuing", note: "Đang gửi..." };
@@ -483,6 +561,12 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       try {
         const res = await request<DirectIssueResult>(`/api/einvoice/records/${next[i].invoiceId}/issue`, {
           method: "POST",
+          body: JSON.stringify({
+            mode: confirmedCfg.mode,
+            template_code: confirmedCfg.template_code,
+            invoice_series: confirmedCfg.invoice_series,
+            total_amount: next[i].totalAmount,
+          }),
           timeoutMs: 80000,
         });
         next[i] = {
@@ -493,12 +577,38 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           note: res.status === "ISSUED" ? "Đã cấp mã CQT" : "Đã gửi, chờ CQT",
         };
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          const fresh = await reloadMatbaoConfig();
+          if (isConfirmConflict(err) || configChanged(confirmedCfg, fresh)) {
+            next[i] = { ...next[i], status: "pending", note: "Chưa gửi — cần xác nhận lại" };
+            setBatchNotice(
+              `${errorText(err)} Đã dừng các hồ sơ còn lại và tải lại cấu hình mới. Vui lòng kiểm tra và xác nhận lại.`
+            );
+            const query = new URLSearchParams({ ...filters, page: String(filters.page) });
+            const latest = await request<Result>("/api/einvoice/records?" + query).catch(() => null);
+            if (latest) {
+              setResult(latest);
+              const byId = new Map(latest.rows.map(r => [r.id, r]));
+              for (let j = i; j < next.length; j++) {
+                const updatedRow = byId.get(next[j].invoiceId);
+                if (updatedRow && next[j].status === "pending") {
+                  next[j] = { ...next[j], totalAmount: updatedRow.total_amount };
+                }
+              }
+            }
+            setDirectBatch([...next]);
+            stoppedForReconfirm = true;
+            break;
+          }
+        }
         next[i] = { ...next[i], status: "error", note: errorText(err) };
       }
       setDirectBatch([...next]);
     }
     setDirectBatchBusy(false);
-    setFilters(f => ({ ...f }));
+    if (!stoppedForReconfirm) {
+      setFilters(f => ({ ...f }));
+    }
   }
 
   async function runDirectBatchRefresh() {
@@ -528,12 +638,20 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
     setFilters(f => ({ ...f }));
   }
 
+  const isReplaceableDemoRow = (r: RecordRow) =>
+    directReady && isLiveProd && r.environment === "DEMO" && (r.status === "DRAFT" || r.status === "ISSUED");
   const canDemoIssue = (r: RecordRow) =>
-    r.status === "DRAFT" && r.sale_status === "PAID" && r.settlement_status === "PAID" && !r.lookup_code;
+    r.sale_status === "PAID" && r.settlement_status === "PAID" &&
+    ((r.status === "DRAFT" && !r.lookup_code) || isReplaceableDemoRow(r));
+  const isReplaceableDemoPreview = Boolean(
+    preview && directReady && isLiveProd && preview.invoice.environment === "DEMO" &&
+    (preview.invoice.status === "DRAFT" || preview.invoice.status === "ISSUED")
+  );
   const previewCanDemoIssue = Boolean(
-    preview && preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code &&
+    preview &&
     preview.current_sale_status === "PAID" &&
-    preview.current_settlement_status === "PAID"
+    preview.current_settlement_status === "PAID" &&
+    ((preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code) || isReplaceableDemoPreview)
   );
 
   const draftCount = result.rows.filter(r => r.status === "DRAFT").length;
@@ -607,6 +725,15 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
 
         {error && <Alert type="error" showIcon message={error} />}
         {directReady && matbaoConfig?.warning && <Alert type="error" showIcon message={matbaoConfig.warning} />}
+        {reconfirmNotice && (
+          <Alert
+            type="warning"
+            showIcon
+            closable
+            onClose={() => setReconfirmNotice("")}
+            message={reconfirmNotice}
+          />
+        )}
 
         <div className="einv-stats">
           <div className="einv-stat-card is-total">
@@ -687,6 +814,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 type="primary"
                 onClick={() => {
                   if (directReady) {
+                    setBatchNotice("");
                     setDirectBatch(
                       selectedRows.map(r => ({
                         invoiceId: r.id,
@@ -806,7 +934,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 render: (_, r) => (
                   <Space size={4}>
                     <Button size="small" onClick={() => show(r)}>Xử lý</Button>
-                    {directReady && r.status === "DRAFT" && r.lookup_code ? (
+                    {directReady && r.status === "DRAFT" && r.lookup_code && !isReplaceableDemoRow(r) ? (
                       <Button
                         key="refresh"
                         size="small"
@@ -826,7 +954,15 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                         loading={actionInvoiceId === r.id}
                         onClick={() => {
                           if (directReady) {
-                            confirmDirectIssue(r.id, r.order_code, r.sales_order_id, r.buyer, r.total_amount);
+                            confirmDirectIssue(
+                              r.id,
+                              r.order_code,
+                              r.sales_order_id,
+                              r.buyer,
+                              r.total_amount,
+                              undefined,
+                              r.environment === "DEMO",
+                            );
                           } else {
                             openMatBao(r.sales_order_id);
                           }
@@ -870,12 +1006,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         onCancel={() => {
           if (!directBatchBusy) {
             setDirectBatch(null);
+            setBatchNotice("");
             setSelectedRowKeys([]);
           }
         }}
         footer={directBatch && (
           <Space>
-            <Button disabled={directBatchBusy} onClick={() => { setDirectBatch(null); setSelectedRowKeys([]); }}>
+            <Button disabled={directBatchBusy} onClick={() => { setDirectBatch(null); setBatchNotice(""); setSelectedRowKeys([]); }}>
               Đóng
             </Button>
             {directBatch.some(r => r.status === "sent") && (
@@ -887,10 +1024,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               <Button
                 type="primary"
                 danger={isLiveProd}
+                disabled={!matbaoConfig?.ready}
                 loading={directBatchBusy}
                 onClick={() => void runDirectBatchIssue()}
               >
-                {`Xác nhận phát hành (${directBatch.filter(r => r.status === "pending").length} đơn)`}
+                {batchNotice
+                  ? `Xác nhận lại và phát hành (${directBatch.filter(r => r.status === "pending").length} đơn)`
+                  : `Xác nhận phát hành (${directBatch.filter(r => r.status === "pending").length} đơn)`}
               </Button>
             )}
           </Space>
@@ -898,6 +1038,14 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       >
         {directBatch && matbaoConfig && (
           <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+            <div>
+              Người bán: <strong>{matbaoConfig.seller_name || "Chưa khai báo"}</strong>
+              {" · "}MST: <strong>{matbaoConfig.tax_code || "—"}</strong>
+              {" · "}Chế độ: <strong>{isLiveProd ? "Chính thức (PRODUCTION)" : "Thử nghiệm (DEMO)"}</strong>
+              {" · "}Mẫu / Ký hiệu: <strong>{matbaoConfig.template_code} / {matbaoConfig.invoice_series}</strong>
+            </div>
+            {batchNotice && <Alert type="warning" showIcon message={batchNotice} />}
+            {matbaoConfig.warning && <Alert type="error" showIcon message={matbaoConfig.warning} />}
             {isLiveProd && (
               <Alert
                 type="warning"
@@ -933,8 +1081,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                     return (
                       <div>
                         <Tag color={color} style={{ marginInlineEnd: 0 }}>{label}</Tag>
-                        {row.note && row.status === "error" && (
-                          <div style={{ fontSize: 12, color: "#cf1322" }}>{row.note}</div>
+                        {row.note && (row.status === "error" || row.status === "pending") && (
+                          <div style={{ fontSize: 12, color: row.status === "error" ? "#cf1322" : "#d46b08" }}>{row.note}</div>
                         )}
                       </div>
                     );
@@ -967,13 +1115,20 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
             value: row.sales_order_id,
             label: [row.order_code, row.customer_name, money(row.total_amount)].filter(Boolean).join(" · "),
           }))}
-          onChange={id => { setOrderId(id); setBuyer(defaultWalkinBuyer); }}
+          onChange={id => {
+            setOrderId(id);
+            setBuyer(buyerFromPaidOrder(orders?.find(r => r.sales_order_id === id)));
+          }}
         />
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message={`Mặc định là ${DEFAULT_WALKIN_LABEL}. Nhập MST và bấm Tra cứu MST để tự điền thông tin doanh nghiệp.`}
+          message={
+            orders?.find(r => r.sales_order_id === orderId)?.customer_name
+              ? `Đã điền sẵn khách hàng của đơn (${orders.find(r => r.sales_order_id === orderId)?.customer_name}). Hồ sơ sẽ lưu đúng người mua trong biểu mẫu — bấm "${DEFAULT_WALKIN_LABEL}" nếu muốn xuất cho khách lẻ.`
+              : `Hồ sơ sẽ lưu đúng người mua trong biểu mẫu (mặc định là ${DEFAULT_WALKIN_LABEL}). Nhập MST và bấm Tra cứu MST để tự điền thông tin doanh nghiệp.`
+          }
         />
         <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={saving} />
       </Modal>
@@ -1018,7 +1173,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               {preview.invoice.status === "ISSUED" && preview.invoice.provider === "MISA" && !preview.invoice.lookup_code && (
                 <Button disabled={saving} onClick={confirmUndoExternal}>Bỏ ghi nhận MISA</Button>
               )}
-              {directReady && preview.invoice.invoice_number && preview.invoice.lookup_code && (
+              {directReady && preview.invoice.invoice_number && preview.invoice.lookup_code &&
+                (!preview.invoice.environment || preview.invoice.environment === matbaoConfig?.mode) && (
                 <Button
                   disabled={saving}
                   onClick={() => void downloadDirectPdf(preview.invoice.id, preview.invoice.invoice_series, preview.invoice.invoice_number)}
@@ -1026,7 +1182,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                   Tải PDF
                 </Button>
               )}
-              {preview.invoice.status === "DRAFT" && directReady && preview.invoice.lookup_code ? (
+              {preview.invoice.status === "DRAFT" && directReady && preview.invoice.lookup_code && !isReplaceableDemoPreview ? (
                 <Button
                   key="modal-refresh"
                   type="primary"
@@ -1037,7 +1193,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 >
                   Tra trạng thái CQT
                 </Button>
-              ) : preview.invoice.status === "DRAFT" ? (
+              ) : (preview.invoice.status === "DRAFT" || isReplaceableDemoPreview) ? (
                 <Button
                   key="modal-issue"
                   type="primary"
@@ -1052,6 +1208,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                         preview.sales_order_id,
                         preview.customer.name || DEFAULT_WALKIN_LABEL,
                         preview.total_amount,
+                        preview.seller?.name,
+                        preview.invoice.environment === "DEMO",
                       );
                     } else {
                       openMatBao(preview.sales_order_id);
@@ -1093,7 +1251,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           return (
             <div className="einv-modal-body">
               {preview.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
-              {preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code && !!preview.invoice.needs_review && (
+              {((preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code) || isReplaceableDemoPreview) && !!preview.invoice.needs_review && (
                 <div><Button size="small" loading={saving} onClick={() => void resyncDraft()}>Cập nhật theo đơn</Button></div>
               )}
               {directReady && preview.invoice.status === "DRAFT" && preview.invoice.lookup_code &&
@@ -1121,7 +1279,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               <section className="einv-party-card einv-buyer-card">
                 <div className="einv-party-header">
                   <span className="einv-party-label">Người mua hàng</span>
-                  {preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code && !editingBuyer && (
+                  {((preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code) || isReplaceableDemoPreview) && !editingBuyer && (
                     <Button
                       size="small"
                       aria-label="Sửa người mua"
@@ -1132,7 +1290,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                     </Button>
                   )}
                 </div>
-                {editingBuyer && preview.invoice.status === "DRAFT" ? (
+                {editingBuyer && (preview.invoice.status === "DRAFT" || isReplaceableDemoPreview) ? (
                   <Space direction="vertical" size="small" style={{ width: "100%" }}>
                     <InvoiceBuyer value={editBuyer} onChange={setEditBuyer} disabled={saving} />
                     <Space>

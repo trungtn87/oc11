@@ -10,6 +10,7 @@ type Settings = {
   company_tax_code: string;
   seller_address: string;
   connection_id: number | null;
+  warning?: string | null;
 };
 
 type MatBaoEnvConfig = {
@@ -21,7 +22,10 @@ type MatBaoEnvConfig = {
   invoice_series: string;
   has_password: boolean;
   ready: boolean;
+  seller_name?: string;
+  seller_tax_code?: string;
   warning?: string | null;
+  notice?: string | null;
   env_path: string;
   file_exists: boolean;
 };
@@ -85,7 +89,11 @@ export function EinvoiceSettingsPanel() {
     try {
       const result = await request<Settings>(settingsUrl, { method: "PUT", body: JSON.stringify(values) });
       setData(result);
-      api.success(result.enabled ? "Đã bật nhận yêu cầu HĐĐT." : "Đã tắt nhận yêu cầu HĐĐT.");
+      if (result.warning) {
+        api.warning(result.warning);
+      } else {
+        api.success(result.enabled ? "Đã bật nhận yêu cầu HĐĐT." : "Đã tắt nhận yêu cầu HĐĐT.");
+      }
     } catch (err) { api.error(errorText(err)); }
     finally { setSaving(false); }
   }
@@ -106,6 +114,7 @@ export function EinvoiceSettingsPanel() {
         <Input maxLength={40} readOnly={!!data.connection_id} />
       </Form.Item>
       <Form.Item name="seller_address" label="Địa chỉ người bán"><Input maxLength={500} /></Form.Item>
+      {data.warning && <Alert showIcon type="warning" message={data.warning} style={{ marginBottom: 16 }} />}
       <Alert showIcon type="info" message="Chỉ lưu yêu cầu cho đến khi bạn bấm phát hành."
         description="Thiết lập API Mắt Bão (.env cục bộ) trong tab Kết nối HĐĐT. Thanh toán thường luôn hoạt động." />
       <Button type="primary" htmlType="submit" loading={saving} style={{ marginTop: 20 }}>Lưu thay đổi</Button>
@@ -166,7 +175,11 @@ function MatBaoEnvCard() {
       });
       setEnvCfg(updated);
       envForm.setFieldValue("password", "");
-      api.success("Đã lưu cấu hình vào einvoice.env.");
+      if (updated.warning) {
+        api.warning(updated.warning);
+      } else {
+        api.success("Đã lưu cấu hình vào einvoice.env.");
+      }
     } catch (err) {
       api.error(errorText(err));
     } finally {
@@ -214,6 +227,7 @@ function MatBaoEnvCard() {
           </Button>
         </Space>
         {envCfg.warning && <Alert type="error" showIcon message={envCfg.warning} />}
+        {!envCfg.warning && envCfg.notice && <Alert type="info" showIcon message={envCfg.notice} />}
         <Alert
           type="info"
           showIcon

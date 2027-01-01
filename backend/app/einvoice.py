@@ -16,7 +16,7 @@ from .database import connect
 from .business_time import vietnam_now
 from .einvoice_policy import DEFAULT_WALKIN_BUYER, InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
-from .matbao_config import series_year_error
+from .matbao_config import load_matbao_config, seller_tax_code_error, series_year_error
 from .matbao_live import router as matbao_live_router
 from .matbao_test import router as matbao_router
 
@@ -56,11 +56,15 @@ class Selection(Input):
 
 def _settings(db):
     row = db.execute("SELECT * FROM einvoice_integration_settings WHERE id=1").fetchone()
+    cfg = load_matbao_config()
     return {
         **dict(row), "enabled": bool(row["enabled"]), "issuance_source": "MANUAL",
         "live_enabled": False, "sandbox_publish_enabled": False,
         "credential_storage": "NOT_CONFIGURED",
         "message": "Chỉ lưu yêu cầu." if row["enabled"] else "HĐĐT đang tạm dừng.",
+        "warning": seller_tax_code_error(
+            cfg.mode, cfg.tax_code, row["company_tax_code"], source_label="Cài đặt HĐĐT"
+        ),
     }
 
 
@@ -222,7 +226,10 @@ def list_invoice_orders():
         rows = db.execute("""
             SELECT so.id AS sales_order_id, so.order_code, so.order_time,
                    so.total_amount, so.status AS sale_status, so.settlement_status,
+                   c.id AS customer_id, c.customer_type AS customer_type,
                    c.name AS customer_name, c.tax_code AS customer_tax_code,
+                   c.address AS customer_address, c.phone AS customer_phone,
+                   c.email AS customer_email, c.contact_name AS customer_contact_name,
                    ei.id AS invoice_id, COALESCE(ei.status,'NOT_REQUESTED') AS invoice_status,
                    ei.invoice_series, ei.invoice_number, ei.issued_at, ei.created_at AS requested_at
             FROM sales_orders so LEFT JOIN customers c ON c.id=so.customer_id
@@ -290,9 +297,11 @@ def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
-        if row["status"] != "DRAFT" or row["issued_at"] is not None:
-            raise HTTPException(409, "Chỉ sửa thông tin người mua cho hồ sơ chờ phát hành.")
-        if row["lookup_code"]:
+        unsent = row["status"] == "DRAFT" and row["issued_at"] is None and not row["lookup_code"]
+        replaceable_demo = row["environment"] == "DEMO" and row["status"] in ("DRAFT", "ISSUED")
+        if not (unsent or replaceable_demo):
+            if row["status"] != "DRAFT" or row["issued_at"] is not None:
+                raise HTTPException(409, "Chỉ sửa thông tin người mua cho hồ sơ chờ phát hành.")
             raise HTTPException(409, "Hồ sơ đã gửi sang Mắt Bão nên không thể sửa người mua.")
         data = json.loads(row["snapshot"]) if row["snapshot"] else order_snapshot(db, row["sales_order_id"])
         fields = buyer.model_dump()
@@ -417,7 +426,9 @@ def resync_draft(invoice_id: int):
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
-        if row["status"] != "DRAFT" or row["issued_at"] is not None or row["lookup_code"]:
+        unsent = row["status"] == "DRAFT" and row["issued_at"] is None and not row["lookup_code"]
+        replaceable_demo = row["environment"] == "DEMO" and row["status"] in ("DRAFT", "ISSUED")
+        if not (unsent or replaceable_demo):
             raise HTTPException(409, "Chỉ cập nhật được hồ sơ chưa gửi phát hành.")
         old, data = _refreshed_snapshot(db, row)
         db.execute(

@@ -258,7 +258,13 @@ def test_direct_production_issue_refresh_and_pdf(tmp_path, monkeypatch):
         rows = client.get("/api/einvoice/records").json()["rows"]
         invoice_id = rows[0]["id"]
 
-        issued = client.post(f"/api/einvoice/records/{invoice_id}/issue")
+        confirm = {
+            "mode": "PRODUCTION",
+            "template_code": "2",
+            "invoice_series": "C26MHS",
+            "total_amount": rows[0]["total_amount"],
+        }
+        issued = client.post(f"/api/einvoice/records/{invoice_id}/issue", json=confirm)
         assert issued.status_code == 200, issued.text
         body = issued.json()
         assert body["status"] == "DRAFT"  # tax_status=3 waits for CQT
@@ -273,7 +279,7 @@ def test_direct_production_issue_refresh_and_pdf(tmp_path, monkeypatch):
         assert "GChu" not in sent_payloads[0]
 
         # Double-issue must be rejected.
-        assert client.post(f"/api/einvoice/records/{invoice_id}/issue").status_code == 409
+        assert client.post(f"/api/einvoice/records/{invoice_id}/issue", json=confirm).status_code == 409
 
         # Refresh updates status to ISSUED once CQT approves (tax_status == 4).
         refreshed = client.post(f"/api/einvoice/records/{invoice_id}/refresh")
