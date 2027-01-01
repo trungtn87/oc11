@@ -24,7 +24,7 @@ const sections: Section[] = [
   { name: "Thu chi", icon: WalletOutlined,
     pages: ["money-ledgers", "fund-vouchers", "fund-accounts", "cash-categories"] },
   { name: "Nhân viên", icon: TeamOutlined,
-    pages: ["employee-list", "employee-attendance", "employee-payroll"] },
+    pages: ["employee-list", "employee-payroll"] },
   { name: "Báo cáo", icon: BarChartOutlined,
     pages: ["report-closing", "report-revenue", "report-profit", "report-cash", "report-purchases",
       "report-stock", "report-kitchen", "report-tax-ledger"] }

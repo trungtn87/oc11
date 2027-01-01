@@ -244,3 +244,71 @@ def test_pos_batch_is_atomic_and_preserves_web_edits(clock):
         assert rows["NV01"]["state"] == "ABSENT"
         assert not rows["NV02"]["editable"]
         assert rows["NV02"]["source"] == "WEB" and rows["NV02"]["paid_minutes"] == 480
+
+
+def test_payroll_counts_unrecorded_days_as_full_from_2027(clock):
+    clock[0] = datetime(2027, 1, 3, 9, 0)
+    with TestClient(app) as client:
+        create_staff(client)  # joined 2026-10-01
+        # The POS day screen starts ticked, so saving it cannot record everyone as absent.
+        assert client.get("/api/pos/attendance/day").json()["default_present"] is True
+        old = client.get("/api/payroll?month=2026-12").json()["rows"][0]
+        assert old["total_minutes"] == 0
+
+        saved = client.put("/api/attendance/2027-01-02", json={"entries": [
+            {"employee_id": "NV01", "state": "ABSENT", "expected_revision": 0},
+        ]})
+        assert saved.is_success, saved.text
+        row = client.get("/api/payroll?month=2027-01").json()["rows"][0]
+        assert [day["work_date"] for day in row["days"]] == ["2027-01-01", "2027-01-02", "2027-01-03"]
+        assert (row["total_minutes"], row["amount"]) == (960, 600_000)
+
+        # Back to UNRECORDED means a normal full day again.
+        client.put("/api/attendance/2027-01-02", json={"entries": [
+            {"employee_id": "NV01", "state": "UNRECORDED", "expected_revision": 1},
+        ]})
+        assert client.get("/api/payroll?month=2027-01").json()["total_amount"] == 900_000
+
+
+def test_attendance_day_batch_is_atomic(clock):
+    with TestClient(app) as client:
+        create_staff(client, code="NV01")
+        create_staff(client, code="NV02")
+        response = client.put("/api/attendance/2026-10-30", json={"entries": [
+            {"employee_id": "NV01", "state": "ABSENT", "expected_revision": 0},
+            {"employee_id": "NV02", "state": "ABSENT", "expected_revision": 5},
+        ]})
+        assert response.status_code == 409
+        rows = client.get("/api/attendance?work_date=2026-10-30").json()["rows"]
+        assert [row["state"] for row in rows] == ["UNRECORDED", "UNRECORDED"]
+
+
+def test_salary_advance_leaves_the_fund_and_reduces_remaining_pay(clock):
+    with TestClient(app) as client:
+        create_staff(client)
+        client.put("/api/attendance/2026-10-30/NV01", json={"state": "PRESENT", "expected_revision": 0})
+        fund = client.post("/api/fund-accounts", json={"name": "Két quầy", "type": "CASH"}).json()
+        voucher = {
+            "account_type": "CASH", "fund_account_id": fund["id"], "direction": "IN",
+            "transaction_type": "OPENING_BALANCE", "amount": 1_000_000,
+            "transaction_time": "2026-10-01T08:00",
+        }
+        assert client.post("/api/fund-transactions", json=voucher).status_code == 201
+        advance = {**voucher, "direction": "OUT", "transaction_type": "NORMAL", "amount": 200_000,
+                   "transaction_time": "2026-10-30T10:00", "employee_id": "NV01"}
+        created = client.post("/api/fund-transactions", json=advance)
+        assert created.status_code == 201, created.text
+        # Too much for the fund: nothing is recorded.
+        assert client.post("/api/fund-transactions", json={**advance, "amount": 5_000_000}).status_code == 409
+        assert client.post("/api/fund-transactions", json={**advance, "employee_id": "NOPE"}).status_code == 404
+
+        row = client.get("/api/payroll?month=2026-10").json()["rows"][0]
+        assert (row["amount"], row["advance_total"], row["remaining"]) == (300_000, 200_000, 100_000)
+        assert row["advances"][0]["fund_name"] == "Két quầy"
+        balance = lambda: client.get("/api/fund-accounts").json()[0]["current_balance"]
+        assert balance() == 800_000
+
+        # Cancelling uses the normal voucher delete and puts the money back.
+        assert client.delete(f"/api/fund-transactions/{created.json()['created_ids'][0]}").is_success
+        assert client.get("/api/payroll?month=2026-10").json()["rows"][0]["advance_total"] == 0
+        assert balance() == 1_000_000

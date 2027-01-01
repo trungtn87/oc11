@@ -29,29 +29,6 @@ export type AttendanceRow = {
   revision: number;
 };
 
-export type AttendanceDay = {
-  today: string;
-  shift_start: string;
-  rows: AttendanceRow[];
-};
-
-export type AttendanceMonthDay = {
-  date: string;
-  total_staff: number;
-  present_count: number;
-  pending_count: number;
-  absent_count: number;
-  unrecorded_count: number;
-  total_minutes: number;
-};
-
-export type AttendanceMonth = {
-  today: string;
-  shift_start: string;
-  month: string;
-  days: AttendanceMonthDay[];
-};
-
 export type AttendanceEdit = {
   state: AttendanceState;
   clock_in: string | null;
@@ -64,6 +41,7 @@ export type PosAttendanceRow = AttendanceRow & { editable: boolean };
 export type PosAttendanceDay = {
   work_date: string;
   shift_start: string;
+  default_present: boolean;
   rows: PosAttendanceRow[];
 };
 
@@ -78,11 +56,27 @@ export type PayrollRow = {
   total_minutes: number;
   pending_days: number;
   amount: number | null;
-  attendance: Omit<AttendanceRow, "employee_name">[];
+  days: AttendanceRow[];
+  advances: SalaryAdvance[];
+  advance_total: number;
+  remaining: number | null;
+};
+
+export type SalaryAdvance = {
+  id: number;
+  employee_id: string;
+  business_day: string;
+  amount: number;
+  reference_code: string;
+  fund_name: string;
 };
 
 export type PayrollMonth = {
   month: string;
+  today: string;
+  shift_start: string;
+  default_from: string;
   rows: PayrollRow[];
   total_amount: number;
+  total_advance: number;
 };

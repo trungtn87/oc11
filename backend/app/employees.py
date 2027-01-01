@@ -14,6 +14,9 @@ WORK_MINUTES = 8 * 60
 MONTH_MINUTES = 30 * WORK_MINUTES
 SHOP_TIMEZONE = timezone(timedelta(hours=7))
 DEFAULT_SHIFT_START = "08:00"
+# From this day on, an employed day nobody edited counts as a full shift.
+# Earlier months keep "no record, no pay" so past payrolls do not change.
+FULL_ATTENDANCE_FROM = date(2027, 1, 1)
 ShiftTime = Annotated[str, StringConstraints(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
 ClockAction = Literal["IN", "OUT"]
 AttendanceState = Literal["PRESENT", "ABSENT", "UNRECORDED"]
@@ -40,6 +43,14 @@ class AttendanceEdit(BaseModel):
     clock_in: datetime | None = None
     clock_out: datetime | None = None
     expected_revision: int = Field(ge=0)
+
+
+class AttendanceDayEntry(AttendanceEdit):
+    employee_id: str
+
+
+class AttendanceDaySave(BaseModel):
+    entries: list[AttendanceDayEntry]
 
 
 class PosClock(BaseModel):
@@ -387,32 +398,53 @@ def saved_attendance(
     return attendance_output(employee, work_date, stored_attendance(connection, employee_id, work_date), shift_start)
 
 
-@router.put("/attendance/{work_date}/{employee_id}")
-def edit_attendance(work_date: date, employee_id: str, payload: AttendanceEdit) -> dict:
+def apply_edit(
+    connection: sqlite3.Connection, work_date: date, employee_id: str, payload: AttendanceEdit,
+) -> dict:
+    employee = read_employee(connection, employee_id)
+    record = stored_attendance(connection, employee_id, work_date)
+    if not record and not employed_on(employee, work_date):
+        raise HTTPException(422, "Nhân viên không làm việc trong ngày này.")
+    if payload.expected_revision != (record["revision"] if record else 0):
+        raise HTTPException(409, "Dữ liệu chấm công vừa thay đổi. Vui lòng tải lại.")
+    shift_start = record["shift_start"] if record else get_shift_start(connection)
+    clock_in = clock_out = None
+    minutes = 0 if payload.state == "ABSENT" else None
+    if payload.state == "PRESENT":
+        start, end = shift_bounds(work_date, shift_start)
+        if payload.clock_in is None and payload.clock_out is None and (not record or not record["clock_in"]):
+            clock_in, clock_out = start, end
+        else:
+            clock_in, clock_out = validate_clock_range(work_date, end, payload.clock_in, payload.clock_out)
+        minutes = paid_minutes(work_date, shift_start, clock_in, clock_out)
+    return saved_attendance(
+        connection, employee, work_date, payload.state, "WEB",
+        shift_start, clock_in, clock_out, minutes,
+    )
+
+
+def reject_future(work_date: date) -> None:
     if work_date > shop_now().date():
         raise HTTPException(422, "Không thể chấm công ngày trong tương lai.")
+
+
+@router.put("/attendance/{work_date}")
+def edit_attendance_day(work_date: date, payload: AttendanceDaySave) -> dict:
+    reject_future(work_date)
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        employee = read_employee(connection, employee_id)
-        record = stored_attendance(connection, employee_id, work_date)
-        if not record and not employed_on(employee, work_date):
-            raise HTTPException(422, "Nhân viên không làm việc trong ngày này.")
-        if payload.expected_revision != (record["revision"] if record else 0):
-            raise HTTPException(409, "Dữ liệu chấm công vừa thay đổi. Vui lòng tải lại.")
-        shift_start = record["shift_start"] if record else get_shift_start(connection)
-        clock_in = clock_out = None
-        minutes = 0 if payload.state == "ABSENT" else None
-        if payload.state == "PRESENT":
-            start, end = shift_bounds(work_date, shift_start)
-            if payload.clock_in is None and payload.clock_out is None and (not record or not record["clock_in"]):
-                clock_in, clock_out = start, end
-            else:
-                clock_in, clock_out = validate_clock_range(work_date, end, payload.clock_in, payload.clock_out)
-            minutes = paid_minutes(work_date, shift_start, clock_in, clock_out)
-        result = saved_attendance(
-            connection, employee, work_date, payload.state, "WEB",
-            shift_start, clock_in, clock_out, minutes,
-        )
+        rows = [apply_edit(connection, work_date, entry.employee_id, entry) for entry in payload.entries]
+    if rows:
+        request_backup(reason="employee-attendance-updated")
+    return {"rows": rows}
+
+
+@router.put("/attendance/{work_date}/{employee_id}")
+def edit_attendance(work_date: date, employee_id: str, payload: AttendanceEdit) -> dict:
+    reject_future(work_date)
+    with closing(connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        result = apply_edit(connection, work_date, employee_id, payload)
     request_backup(reason="employee-attendance-updated")
     return result
 
@@ -463,6 +495,7 @@ def get_pos_attendance_day() -> dict:
         work_date = pos_work_date(shop_now(), shift_start)
         return {
             "work_date": work_date.isoformat(), "shift_start": shift_start,
+            "default_present": work_date >= FULL_ATTENDANCE_FROM,
             "rows": pos_day_rows(connection, work_date, shift_start),
         }
 
@@ -515,6 +548,7 @@ def save_pos_attendance_day(payload: PosDaySave) -> dict:
 
         result = {
             "work_date": work_date.isoformat(), "shift_start": shift_start,
+            "default_present": work_date >= FULL_ATTENDANCE_FROM,
             "rows": pos_day_rows(connection, work_date, shift_start),
         }
     if changed:
@@ -592,37 +626,66 @@ def monthly_payroll(month: Annotated[str, Query(pattern=r"^\d{4}-(?:0[1-9]|1[0-2
         month_end = next_month(month_start)
     except (ValueError, OverflowError) as error:
         raise HTTPException(422, "Tháng tính lương không hợp lệ.") from error
-    if month_start > shop_now().date():
+    today = shop_now().date()
+    if month_start > today:
         raise HTTPException(422, "Không thể tính lương cho tháng trong tương lai.")
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN")
+        shift_start = get_shift_start(connection)
         employees = employee_profiles(connection, month_start)
         records = connection.execute(
             """
             SELECT * FROM employee_attendance
-            WHERE work_date >= ? AND work_date < ? AND state <> 'UNRECORDED'
+            WHERE work_date >= ? AND work_date < ?
             ORDER BY work_date
             """,
             (month_start.isoformat(), month_end.isoformat()),
         ).fetchall()
+        advance_rows = connection.execute(
+            """
+            SELECT t.id, t.employee_id, t.business_day, t.amount, t.reference_code, f.name AS fund_name
+            FROM fund_transactions t JOIN fund_accounts f ON f.id = t.fund_account_id
+            WHERE t.employee_id IS NOT NULL AND t.is_void = 0 AND t.direction = 'OUT'
+              AND t.business_day >= ? AND t.business_day < ?
+            ORDER BY t.business_day, t.id
+            """,
+            (month_start.isoformat(), month_end.isoformat()),
+        ).fetchall()
+    advances_by_employee: dict[str, list[dict]] = {}
+    for advance in advance_rows:
+        advances_by_employee.setdefault(advance["employee_id"], []).append(dict(advance))
     attendance_by_employee: dict[str, list[dict]] = {}
     for record in records:
         attendance_by_employee.setdefault(record["employee_id"], []).append(dict(record))
 
     rows = []
     for employee in employees:
-        attendance = attendance_by_employee.get(employee["id"], [])
-        if not attendance and (
+        saved = attendance_by_employee.get(employee["id"], [])
+        attendance = [row for row in saved if row["state"] != "UNRECORDED"]
+        advances = advances_by_employee.get(employee["id"], [])
+        if not attendance and not advances and (
             (employee["start_date"] is not None and employee["start_date"] >= month_end.isoformat())
             or (not employee["is_active"] and (
                 employee["last_work_date"] is None or employee["last_work_date"] < month_start.isoformat()
             ))
         ):
             continue
-        minutes_day_31 = sum(
-            row["paid_minutes"] or 0 for row in attendance if row["work_date"].endswith("-31")
-        )
-        total_minutes = sum(row["paid_minutes"] or 0 for row in attendance)
+        records_by_date = {row["work_date"]: row for row in saved}
+        days = []
+        total_minutes = minutes_day_31 = 0
+        cursor = month_start
+        while cursor < month_end and cursor <= today:
+            record = records_by_date.get(cursor.isoformat())
+            if record or employed_on(employee, cursor):
+                day = attendance_output(employee, cursor, record, shift_start)
+                days.append(day)
+                minutes = day["paid_minutes"] or 0
+                if day["state"] == "UNRECORDED" and cursor >= FULL_ATTENDANCE_FROM:
+                    minutes = WORK_MINUTES
+                total_minutes += minutes
+                if cursor.day == 31:
+                    minutes_day_31 += minutes
+            cursor += timedelta(days=1)
         pending_days = sum(row["state"] == "PRESENT" and row["paid_minutes"] is None for row in attendance)
         salary = employee["monthly_salary"]
         # Round once per employee, to the nearest VND with exact integer arithmetic.
@@ -637,5 +700,14 @@ def monthly_payroll(month: Annotated[str, Query(pattern=r"^\d{4}-(?:0[1-9]|1[0-2
             "pending_days": pending_days,
             "amount": amount,
             "attendance": attendance,
+            "days": days,
+            "advances": advances,
+            "advance_total": sum(row["amount"] for row in advances),
+            "remaining": None if amount is None else amount - sum(row["amount"] for row in advances),
         })
-    return {"month": month, "rows": rows, "total_amount": sum(row["amount"] or 0 for row in rows)}
+    return {
+        "month": month, "today": today.isoformat(), "shift_start": shift_start,
+        "default_from": FULL_ATTENDANCE_FROM.isoformat(), "rows": rows,
+        "total_amount": sum(row["amount"] or 0 for row in rows),
+        "total_advance": sum(row["advance_total"] for row in rows),
+    }

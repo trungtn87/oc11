@@ -29,7 +29,6 @@ export const pageTitles = {
   "report-profit": "Báo cáo lợi nhuận",
   "report-tax-ledger": "Sổ kế toán (S2a-HKD)",
   "employee-list": "Danh sách nhân viên",
-  "employee-attendance": "Chấm công",
   "employee-payroll": "Bảng lương",
   "audit-log": "Nhật ký thao tác",
   settings: "Cài đặt"

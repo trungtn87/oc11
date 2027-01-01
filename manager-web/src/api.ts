@@ -1,5 +1,5 @@
 import type {
-  AttendanceDay, AttendanceEdit, AttendanceMonth, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
+  AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
   PosAttendanceDay, PosDayEntry
 } from "./employeeTypes";
 import type {
@@ -1102,23 +1102,15 @@ export function stopEmployee(id: string) {
   return request<Employee>("/api/employees/" + encodeURIComponent(id) + "/stop", { method: "POST" });
 }
 
-export function getAttendance(workDate: string) {
-  return request<AttendanceDay>("/api/attendance?work_date=" + encodeURIComponent(workDate));
-}
-
-export function getAttendanceMonth(month: string) {
-  return request<AttendanceMonth>("/api/attendance/month?month=" + encodeURIComponent(month));
-}
-
 export function updateAttendanceShift(shift_start: string) {
   return request<{ shift_start: string }>("/api/attendance/settings", {
     method: "PUT", body: JSON.stringify({ shift_start })
   });
 }
 
-export function updateAttendance(workDate: string, id: string, input: AttendanceEdit) {
-  return request<AttendanceRow>(`/api/attendance/${encodeURIComponent(workDate)}/${encodeURIComponent(id)}`, {
-    method: "PUT", body: JSON.stringify(input)
+export function saveAttendanceDay(workDate: string, entries: (AttendanceEdit & { employee_id: string })[]) {
+  return request<{ rows: AttendanceRow[] }>(`/api/attendance/${encodeURIComponent(workDate)}`, {
+    method: "PUT", body: JSON.stringify({ entries })
   });
 }
 
