@@ -24,42 +24,6 @@
   flex-wrap: wrap;
 }
 
-.tl-metrics {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.tl-metric {
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tl-metric.is-primary {
-  border-color: #1955a5;
-  background: #f5f9ff;
-}
-
-.tl-metric small {
-  color: #6b7280;
-  font-size: 12px;
-}
-
-.tl-metric strong {
-  font-size: 20px;
-  color: #111827;
-}
-
-.tl-metric span {
-  font-size: 12px;
-  color: #4b5563;
-}
-
 .tl-panel {
   background: #fff;
   border: 1px solid #e5e7eb;
@@ -74,18 +38,6 @@
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 12px;
-}
-
-.tl-bulk {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 8px;
 }
 
 /* Official S2a-HKD sheet styling */
@@ -191,11 +143,6 @@
   white-space: nowrap;
 }
 
-.tl-book-table tr.is-clickable:hover td {
-  background: #f0f7ff;
-  cursor: pointer;
-}
-
 .tl-book-table tr.is-total td {
   font-weight: 700;
   background: #f9fafb;
@@ -209,29 +156,6 @@
 .tl-book-table tr.is-tax-total td {
   font-weight: 700;
   background: #f0f7ff;
-}
-
-.tl-history-entry {
-  display: grid;
-  gap: 4px;
-  padding: 12px 0;
-  border-bottom: 1px solid #e5e7eb;
-  overflow-wrap: anywhere;
-}
-
-.tl-history-entry time {
-  color: #6b7280;
-  font-size: 12px;
-}
-
-.tl-missing {
-  color: #b42318;
-}
-
-.tl-reconciliation {
-  margin-top: 12px;
-  font-weight: 600;
-  break-inside: avoid;
 }
 
 .tl-sheet-note {
@@ -256,18 +180,7 @@
   height: 64px;
 }
 
-.tl-excluded-row {
-  background: #fff7ed;
-}
-
-.tl-excluded-row td {
-  color: #6b7280;
-}
-
 @media (max-width: 960px) {
-  .tl-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .tl-sheet {
     padding: 16px;
   }
@@ -276,10 +189,6 @@
 @media (max-width: 560px) {
   .tl-bar .ant-segmented-group {
     flex-wrap: wrap;
-  }
-
-  .tl-metrics {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -294,7 +203,6 @@
   body:has(.tl) .app-shell :is(.sidebar, .topbar),
   body:has(.tl) .tl-no-print,
   body:has(.tl) .tl-head,
-  body:has(.tl) .tl-metrics,
   body:has(.tl) .ant-tabs-nav,
   body:has(.tl) .ant-alert,
   body:has(.tl) .ant-modal-footer {
@@ -330,25 +238,5 @@
   .tl-sheet-sign {
     break-inside: avoid;
   }
-  body:has(.tl-snapshot-modal .tl-sheet) .tl {
-    display: none !important;
-  }
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-header,
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-close,
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-mask,
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-footer {
-    display: none !important;
-  }
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-wrap,
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal {
-    position: static !important;
-    width: auto !important;
-    max-width: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-  }
-  body:has(.tl-snapshot-modal .tl-sheet) .ant-modal-content {
-    box-shadow: none !important;
-    padding: 0 !important;
-  }
 }
+
