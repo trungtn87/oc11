@@ -195,6 +195,7 @@ export type PurchaseBatch = {
 
 export type FundTransactionCreateInput = {
   client_sync_id?: string;
+  employee_id?: string;
   expected_supplier_id?: number;
   purchase_batch?: PurchaseBatch;
   shipping_fund_account_id?: number;

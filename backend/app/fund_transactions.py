@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .audit import record
 from .backup import request_backup
-from .cloud_sync import enqueue_fund_tx, enqueue_outbox, notify_cloud_sync
+from .cloud_sync import enqueue_catalog_row, enqueue_fund_tx, enqueue_outbox, notify_cloud_sync
 from .business_time import business_day, edited_day, vietnam_time
 from .daily_close import ensure_business_day_open
 from .database import connect
@@ -130,6 +130,8 @@ class FundTransactionCreateInput(VoucherInput):
     source_id: str | None = Field(default=None, max_length=80)
     shipping_fund_account_id: int | None = Field(default=None, gt=0)
     expected_shipping_fee: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    # Set for a salary advance: payroll subtracts this voucher from that employee.
+    employee_id: str | None = Field(default=None, max_length=24)
 
 
 class FundTransactionCreateOutput(BaseModel):
@@ -231,6 +233,21 @@ def get_category(
     return row
 
 
+def salary_advance_category_id(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT id FROM fund_transaction_categories "
+        "WHERE name = 'Ứng lương' COLLATE NOCASE AND direction = 'OUT'"
+    ).fetchone()
+    if row is not None:
+        return int(row["id"])
+    category_id = int(connection.execute(
+        "INSERT INTO fund_transaction_categories (name, direction, is_active, sort_order) "
+        "VALUES ('Ứng lương', 'OUT', 1, 0)"
+    ).lastrowid)
+    enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
+    return category_id
+
+
 def next_reference_code(
     connection: sqlite3.Connection,
     direction: str,
@@ -278,6 +295,7 @@ def insert_transaction(
     source_type: str | None = None,
     source_id: str | None = None,
     source_component: str | None = None,
+    employee_id: str | None = None,
 ) -> int:
     cursor = connection.execute(
         """
@@ -296,10 +314,11 @@ def insert_transaction(
             source_component,
             description,
             note,
+            employee_id,
             created_at,
             is_void
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
         """,
         (
             fund_account_id,
@@ -316,6 +335,7 @@ def insert_transaction(
             source_component,
             description,
             note,
+            employee_id,
         ),
     )
 
@@ -430,6 +450,8 @@ def voucher_hash(payload: FundTransactionCreateInput) -> str:
     # Keep hashes of requests already recorded before the balance check was added.
     if payload.expected_balance is None:
         del data["expected_balance"]
+    if payload.employee_id is None:
+        del data["employee_id"]
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -491,6 +513,17 @@ def create_fund_transaction(
             entity_type="FUND_TRANSACTION_CREATE",
         )
         account = get_account(connection, payload.fund_account_id)
+
+        employee_name = None
+        if payload.employee_id is not None:
+            if direction != "OUT" or transaction_type != "NORMAL" or source_type:
+                raise HTTPException(422, "Ứng lương phải là phiếu chi thông thường.")
+            employee = connection.execute(
+                "SELECT name FROM employees WHERE id = ?", (payload.employee_id,)
+            ).fetchone()
+            if employee is None:
+                raise HTTPException(404, "Không tìm thấy nhân viên.")
+            employee_name = employee["name"]
 
         if account["type"] != account_type:
             raise HTTPException(
@@ -706,13 +739,17 @@ def create_fund_transaction(
                     detail="Nhập số tiền.",
                 )
 
-            if payload.category_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="Chọn loại thu/chi.",
-                )
-
-            get_category(connection, payload.category_id, direction)
+            category_id = payload.category_id
+            if payload.employee_id is not None:
+                category_id = salary_advance_category_id(connection)
+                description = description or f"Ứng lương · {employee_name}"
+            else:
+                if category_id is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="Chọn loại thu/chi.",
+                    )
+                get_category(connection, category_id, direction)
 
             parts: list[tuple[str | None, int, int]] = [(None, payload.fund_account_id, payload.amount)]
             batch_group_id: str | None = None
@@ -747,7 +784,8 @@ def create_fund_transaction(
                         transaction_time=payload.transaction_time,
                         transaction_day=transaction_day,
                         transaction_type=transaction_type,
-                        category_id=payload.category_id,
+                        category_id=category_id,
+                        employee_id=payload.employee_id,
                         direction=direction,
                         amount=amount,
                         reference_code=reference,

@@ -44,7 +44,6 @@ const CostRecipesPage = lazy(() => import("./CostRecipesPage"));
 const PurchaseOrdersPage = lazy(() => import("./PurchaseOrdersPage"));
 const MenuItemsPage = lazy(() => import("./MenuItemsPage"));
 const EmployeesPage = lazy(() => import("./EmployeesPage"));
-const AttendancePage = lazy(() => import("./AttendancePage"));
 const PayrollPage = lazy(() => import("./PayrollPage"));
 const AccountsPage = lazy(() => import("./AccountsPage"));
 const AndroidSettings = lazy(() => import("./AndroidSettings"));
@@ -294,7 +293,6 @@ function App() {
     }
 
     if (page === "employee-list") return <EmployeesPage />;
-    if (page === "employee-attendance") return <AttendancePage />;
     if (page === "employee-payroll") return <PayrollPage />;
 
     if (page === "settings") {
