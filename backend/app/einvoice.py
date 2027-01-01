@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from .audit import record
 from .backup import request_backup
 from .database import connect
-from .einvoice_policy import InvoiceBuyer, create_draft, log_event, order_snapshot
+from .einvoice_policy import DEFAULT_WALKIN_BUYER, InvoiceBuyer, create_draft, log_event, order_snapshot
 from .sync_service import local_only
 from .matbao_live import router as matbao_live_router
 from .matbao_test import router as matbao_router
@@ -289,6 +289,8 @@ def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
         if row["status"] != "DRAFT" or row["issued_at"] is not None:
             raise HTTPException(409, "Chỉ sửa thông tin người mua cho hồ sơ chờ phát hành.")
+        if row["lookup_code"]:
+            raise HTTPException(409, "Hồ sơ đã gửi sang Mắt Bão nên không thể sửa người mua.")
         data = json.loads(row["snapshot"]) if row["snapshot"] else order_snapshot(db, row["sales_order_id"])
         fields = buyer.model_dump()
         data["customer"] = {"id": None, "type": fields.pop("customer_type"), **fields}
@@ -303,6 +305,34 @@ def update_buyer(invoice_id: int, buyer: InvoiceBuyer):
         record(db, "EINVOICE_BUYER_UPDATE", "EINVOICE", invoice_id, code=str(row["sales_order_id"]))
     request_backup(reason="einvoice-buyer-updated")
     return {"id": invoice_id, "sales_order_id": row["sales_order_id"], "customer": data["customer"]}
+
+
+@admin.post("/records/{invoice_id}/resync")
+def resync_draft(invoice_id: int):
+    """Take the edited order into an unsent draft. The buyer and seller stay as recorded."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+        if row["status"] != "DRAFT" or row["issued_at"] is not None or row["lookup_code"]:
+            raise HTTPException(409, "Chỉ cập nhật được hồ sơ chưa gửi phát hành.")
+        old = json.loads(row["snapshot"]) if row["snapshot"] else {}
+        data = {**old, **order_snapshot(db, row["sales_order_id"])}
+        if old.get("customer"):
+            data["customer"] = old["customer"]
+        elif not data["customer"]["id"]:
+            data["customer"] = dict(DEFAULT_WALKIN_BUYER)
+        db.execute(
+            "UPDATE electronic_invoices SET snapshot=?, needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (json.dumps(data, ensure_ascii=False), invoice_id),
+        )
+        log_event(db, "RESYNCED", invoice_id, {
+            "order_id": row["sales_order_id"], "from": old.get("total_amount"), "to": data["total_amount"],
+        })
+        record(db, "EINVOICE_RESYNC", "EINVOICE", invoice_id, code=str(row["sales_order_id"]))
+    request_backup(reason="einvoice-draft-resynced")
+    return {"id": invoice_id, "total_amount": data["total_amount"]}
 
 
 @admin.post("/orders/{order_id}/request", status_code=201)

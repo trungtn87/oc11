@@ -180,6 +180,7 @@ class SaleOrderOutput(BaseModel):
     updated_at: str | None
     stock_deducted: bool
     has_einvoice: bool
+    einvoice_sent: bool
     einvoice_issued_at: str | None
     can_edit: bool
     can_delete: bool
@@ -645,6 +646,14 @@ SELECT
           AND COALESCE(ei.environment, '') != 'DEMO'
     ) AS has_einvoice,
     EXISTS (
+        SELECT 1
+        FROM electronic_invoices AS ei
+        WHERE ei.sales_order_id = so.id
+          AND ei.status = 'DRAFT'
+          AND COALESCE(ei.lookup_code, '') != ''
+          AND COALESCE(ei.environment, '') != 'DEMO'
+    ) AS einvoice_sent,
+    EXISTS (
         SELECT 1 FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id AND ei.status = 'DRAFT'
     ) AS einvoice_requested,
@@ -856,13 +865,16 @@ def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOr
         updated_at=row["updated_at"],
         stock_deducted=bool(row["stock_deducted"]),
         has_einvoice=bool(row["has_einvoice"]),
+        einvoice_sent=bool(row["einvoice_sent"]),
         einvoice_issued_at=row["einvoice_issued_at"],
         can_edit=(
             not bool(row["has_einvoice"])
+            and not bool(row["einvoice_sent"])
             and row["status"] != "VOID"
         ),
         can_delete=(
             not bool(row["has_einvoice"])
+            and not bool(row["einvoice_sent"])
             and row["status"] != "VOID"
         ),
         items=items,
@@ -896,6 +908,12 @@ def ensure_not_invoiced(row: sqlite3.Row) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Đơn đã phát hành hóa đơn điện tử nên không thể sửa hoặc xóa.",
+        )
+    if bool(row["einvoice_sent"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Hóa đơn của đơn này đã gửi sang Mắt Bão và đang chờ kết quả nên không thể sửa hoặc xóa. "
+                   "Hãy tra trạng thái trong mục Hóa đơn điện tử.",
         )
 
 

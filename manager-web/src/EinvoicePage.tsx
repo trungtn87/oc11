@@ -40,6 +40,7 @@ type Preview = {
     status: string; id: number; invoice_series: string | null; invoice_number: string | null;
     issued_at: string | null; environment?: string | null; template_code?: string | null;
     tax_authority_code?: string | null; tax_status?: number | null; lookup_code?: string | null;
+    external_id?: string | null; needs_review?: number;
   };
 };
 type Paid = {
@@ -52,6 +53,7 @@ type MatBaoEnvStatus = {
   template_code: string;
   invoice_series: string;
   ready: boolean;
+  warning?: string | null;
 };
 type DirectIssueResult = {
   id: number;
@@ -84,6 +86,18 @@ const labels: Record<string, string> = {
   DRAFT: "Chờ phát hành", CANCELLED: "Đã hủy", ISSUED: "Đã phát hành",
   ADJUSTED: "Đã điều chỉnh", REPLACED: "Đã thay thế"
 };
+// Once sent, a draft is no longer "waiting to be issued": show what Mắt Bão or the tax office said.
+function statusTag(status: string, lookupCode?: string | null, taxStatus?: number | null) {
+  if (status === "DRAFT" && lookupCode) {
+    if (taxStatus === 6) return { color: "red", label: "Bị từ chối cấp mã" };
+    if (taxStatus === 2) return { color: "red", label: "Lỗi ký" };
+    return { color: "blue", label: "Đã gửi, chờ mã" };
+  }
+  return {
+    color: status === "DRAFT" ? "orange" : status === "ISSUED" ? "green" : undefined,
+    label: labels[status] ?? status,
+  };
+}
 const paymentLabels: Record<string, string> = {
   CASH: "Tiền mặt", BANK: "Chuyển khoản", DEBT: "Ghi nợ"
 };
@@ -242,6 +256,41 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
       setFilters(f => ({ ...f }));
     } catch (err) { api.error(errorText(err)); }
     finally { setSaving(false); }
+  }
+  async function resyncDraft() {
+    if (!preview) return;
+    setSaving(true);
+    try {
+      const { id } = preview.invoice;
+      await request(`/api/einvoice/records/${id}/resync`, { method: "POST" });
+      setPreview(await request<Preview>(
+        `/api/einvoice/orders/${preview.sales_order_id}/preview?invoice_id=${id}`
+      ));
+      api.success("Đã cập nhật hồ sơ theo đơn hiện tại. Kiểm tra lại số tiền trước khi phát hành.");
+      setFilters(f => ({ ...f }));
+    } catch (err) { api.error(errorText(err)); }
+    finally { setSaving(false); }
+  }
+  function confirmReopen() {
+    if (!preview) return;
+    const { id, tax_status } = preview.invoice;
+    const orderId = preview.sales_order_id;
+    modal.confirm({
+      title: `Lập lại hóa đơn · ${preview.order_code}`,
+      content: tax_status === 6
+        ? "Cơ quan thuế đã từ chối cấp mã. Hồ sơ sẽ trở về Chờ phát hành để bạn sửa thông tin và gửi hóa đơn mới."
+        : "OC11 sẽ hỏi lại Mắt Bão. Chỉ khi Mắt Bão không có hóa đơn này, hồ sơ mới trở về Chờ phát hành. Hãy kiểm tra thêm trên cổng Mắt Bão.",
+      okText: "Xác nhận lập lại",
+      cancelText: "Quay lại",
+      async onOk() {
+        try {
+          await request(`/api/einvoice/records/${id}/reopen`, { method: "POST", timeoutMs: 80000 });
+          api.success("Hồ sơ đã trở về Chờ phát hành.");
+        } catch (err) { api.error(errorText(err)); }
+        await refreshPreviewIfOpen(id, orderId).catch(() => undefined);
+        setFilters(f => ({ ...f }));
+      },
+    });
   }
   async function start() {
     try {
@@ -459,9 +508,9 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
   }
 
   const canDemoIssue = (r: RecordRow) =>
-    r.status === "DRAFT" && r.sale_status === "PAID" && r.settlement_status === "PAID" && (!directReady || !r.lookup_code);
+    r.status === "DRAFT" && r.sale_status === "PAID" && r.settlement_status === "PAID" && !r.lookup_code;
   const previewCanDemoIssue = Boolean(
-    preview && preview.invoice.status === "DRAFT" &&
+    preview && preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code &&
     preview.current_sale_status === "PAID" &&
     preview.current_settlement_status === "PAID"
   );
@@ -478,8 +527,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         <div className="einv-modal-title-left">
           <span className="einv-modal-id">HĐ-{data.invoice.id}</span>
           <Tag color="blue">{data.order_code}</Tag>
-          <Tag color={data.invoice.status === "DRAFT" ? "orange" : data.invoice.status === "ISSUED" ? "green" : undefined}>
-            {labels[data.invoice.status] ?? data.invoice.status}
+          <Tag color={statusTag(data.invoice.status, data.invoice.lookup_code, data.invoice.tax_status).color}>
+            {statusTag(data.invoice.status, data.invoice.lookup_code, data.invoice.tax_status).label}
           </Tag>
           {data.invoice.environment === "DEMO" && <Tag color="cyan">DEMO</Tag>}
         </div>
@@ -535,6 +584,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
         </header>
 
         {error && <Alert type="error" showIcon message={error} />}
+        {directReady && matbaoConfig?.warning && <Alert type="error" showIcon message={matbaoConfig.warning} />}
 
         <div className="einv-stats">
           <div className="einv-stat-card is-total">
@@ -705,8 +755,8 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
                 width: 152,
                 render: (_, r) => (
                   <Space size={[4, 4]} wrap>
-                    <Tag color={r.status === "DRAFT" ? "orange" : r.status === "ISSUED" ? "green" : undefined} style={{ marginInlineEnd: 0 }}>
-                      {labels[r.status]}
+                    <Tag color={statusTag(r.status, r.lookup_code, r.tax_status).color} style={{ marginInlineEnd: 0 }}>
+                      {statusTag(r.status, r.lookup_code, r.tax_status).label}
                     </Tag>
                     {r.status === "ISSUED" && r.environment === "DEMO" && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>DEMO</Tag>}
                     {r.settlement_status === "DEBT" && <Tag color="gold" style={{ marginInlineEnd: 0 }}>Chưa thu nợ</Tag>}
@@ -995,6 +1045,13 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
           return (
             <div className="einv-modal-body">
               {preview.warnings.map(w => <Alert key={w} type="warning" showIcon message={w} />)}
+              {preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code && !!preview.invoice.needs_review && (
+                <div><Button size="small" loading={saving} onClick={() => void resyncDraft()}>Cập nhật theo đơn</Button></div>
+              )}
+              {directReady && preview.invoice.status === "DRAFT" && preview.invoice.lookup_code &&
+                (preview.invoice.tax_status === 6 || !preview.invoice.external_id) && (
+                <div><Button size="small" danger disabled={saving} onClick={confirmReopen}>Lập lại hóa đơn</Button></div>
+              )}
 
               {preview.demo_run && (
                 <div className={`einv-demo-banner${preview.demo_run.tax_status === 4 ? " is-success" : ""}`}>
@@ -1016,7 +1073,7 @@ export function EinvoiceRequestsPage({ onOpenOrder }: { onOpenOrder: (id: number
               <section className="einv-party-card einv-buyer-card">
                 <div className="einv-party-header">
                   <span className="einv-party-label">Người mua hàng</span>
-                  {preview.invoice.status === "DRAFT" && !editingBuyer && (
+                  {preview.invoice.status === "DRAFT" && !preview.invoice.lookup_code && !editingBuyer && (
                     <Button
                       size="small"
                       aria-label="Sửa người mua"

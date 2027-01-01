@@ -963,6 +963,7 @@ export type SaleOrder = {
   updated_at: string | null;
   stock_deducted: boolean;
   has_einvoice: boolean;
+  einvoice_sent?: boolean;
   einvoice_issued_at: string | null;
   can_edit: boolean;
   can_delete: boolean;

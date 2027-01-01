@@ -65,6 +65,16 @@ Trên máy thu ngân, đăng nhập **Quản lý → Cài đặt → Kết nối
 - `einvoice_integration_settings` lưu lựa chọn chung, `einvoice_connections` lưu cấu hình và `einvoice_logs` lưu sự kiện cục bộ. Sao lưu thư mục dữ liệu trước khi nâng cấp. Database cũ được bổ sung cột mà không xóa dữ liệu. Hồ sơ cũ thiếu bản chụp hiển thị cảnh báo và dùng dữ liệu đơn hiện tại để tham khảo. Không tự chọn kết nối từ tên nhà cung cấp mặc định của phiên bản cũ.
 - Với đơn bán thật, giai đoạn sau mới kết nối tài khoản chính thức Mắt Bão, xử lý thuế từng dòng (nếu cần), phát hành và tải hóa đơn. Cần kiểm thử riêng trên môi trường thử nghiệm trước khi chuyển nguồn phát hành.
 
+## An toàn khi phát hành trực tiếp
+
+- **Khóa sau khi gửi.** Từ lúc gửi hóa đơn chính thức, đơn bán và người mua bị khóa, kể cả khi chưa có mã cơ quan thuế. API đơn bán trả thêm `einvoice_sent`.
+- **DEMO và chính thức tách máy chủ.** DEMO chỉ nhận máy chủ thử của Mắt Bão, PRODUCTION không nhận máy chủ thử. Kiểm tra cả khi lưu lẫn khi phát hành, vì file `einvoice.env` có thể được sửa tay. Hồ sơ đã gửi chỉ tra được bằng đúng môi trường đã gửi.
+- **Ký hiệu theo năm.** Hai chữ số sau C/K phải trùng năm hiện tại theo giờ Việt Nam. Đầu năm cần lấy ký hiệu mới từ Mắt Bão.
+- **Kiểm tra trước khi gửi.** OC11 đăng nhập và kiểm tra số còn lại trước khi đánh dấu đã gửi. Lỗi mật khẩu, hết số hoặc không kết nối được giữ hồ sơ ở trạng thái chờ phát hành.
+- **Đơn sửa sau khi lập hồ sơ.** Không phát hành được cho tới khi bấm **Cập nhật theo đơn** (`POST /api/einvoice/records/{id}/resync`). Người mua được giữ nguyên.
+- **Lập lại hóa đơn** (`POST /api/einvoice/records/{id}/reopen`). Chỉ dùng khi cơ quan thuế từ chối cấp mã (trạng thái 6), hoặc khi Mắt Bão xác nhận không có mã tham chiếu sau ít nhất 10 phút. Trường hợp sau gửi lại đúng mã tham chiếu cũ để Mắt Bão chặn trùng. Lỗi ký (trạng thái 2) xử lý trên cổng Mắt Bão.
+- **Sao lưu** được yêu cầu ngay khi hồ sơ được đánh dấu đã gửi và sau mỗi lần cập nhật kết quả.
+
 ## Kiểm thử
 
 Chạy `python -m pytest backend/tests` ở thư mục gốc. Trong `manager-web`, chạy `npm ci`, `npm run build`, `node scripts/verify-pos-styles.mjs` và `npm run test:e2e` với Chromium của Playwright. Thử nghiệm trên dữ liệu giả, sau đó kiểm tra lại bản Portable với máy in của quán.

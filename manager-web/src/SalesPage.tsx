@@ -287,7 +287,7 @@ export function SalesPosPage({
     }
 
     if (!editingOrder.can_edit) {
-      messageApi.error("Đơn đã phát hành hóa đơn điện tử hoặc đã xóa.");
+      messageApi.error("Đơn đã gửi hoặc phát hành hóa đơn điện tử, hoặc đã xóa.");
       onEditDone?.();
       return;
     }
@@ -1628,6 +1628,8 @@ export function SalesOrdersPage({
       render: (value: boolean, row) =>
         value ? (
           <Tag color="blue">Đã xuất</Tag>
+        ) : row.einvoice_sent ? (
+          <Tag color="blue">Đã gửi, chờ mã</Tag>
         ) : row.einvoice_requested ? (
           <Tag color="processing">Chờ phát hành</Tag>
         ) : (
@@ -1818,6 +1820,7 @@ export function SalesOrdersPage({
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>
                   {selected.has_einvoice ? "Đã phát hành" :
+                    selected.einvoice_sent ? "Đã gửi, chờ mã" :
                     selected.einvoice_requested ? "Chờ phát hành" : "Chưa ghi nhận"}
                 </strong>
               </div>

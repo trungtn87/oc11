@@ -21,6 +21,7 @@ type MatBaoEnvConfig = {
   invoice_series: string;
   has_password: boolean;
   ready: boolean;
+  warning?: string | null;
   env_path: string;
   file_exists: boolean;
 };
@@ -212,6 +213,7 @@ function MatBaoEnvCard() {
             Tải lại từ file
           </Button>
         </Space>
+        {envCfg.warning && <Alert type="error" showIcon message={envCfg.warning} />}
         <Alert
           type="info"
           showIcon
@@ -241,7 +243,7 @@ function MatBaoEnvCard() {
                 ]}
                 onChange={nextMode => {
                   const curUrl = (envForm.getFieldValue("api_url") ?? "").trim();
-                  if (nextMode === "DEMO" && !curUrl) {
+                  if (nextMode === "DEMO" && curUrl !== DEMO_URL) {
                     envForm.setFieldValue("api_url", DEMO_URL);
                   } else if (nextMode === "PRODUCTION" && curUrl === DEMO_URL) {
                     envForm.setFieldValue("api_url", "");

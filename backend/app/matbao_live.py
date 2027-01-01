@@ -17,18 +17,21 @@ from .audit import record as audit_record
 from .backup import request_backup
 from .business_time import vietnam_now
 from .database import connect
-from .einvoice_policy import DEFAULT_WALKIN_BUYER, log_event
+from .einvoice_policy import DEFAULT_WALKIN_BUYER, log_event, order_snapshot, snapshot_is_stale
 from .matbao_config import (
     MatBaoEnvConfig,
     load_matbao_config,
+    mode_url_error,
     public_config,
     save_matbao_config,
+    series_year_error,
 )
 from .sandbox_orders import OrderSelection, paid_sale
 
 router = APIRouter()
 
 _TOKEN_TTL = 1200.0
+TAX_REJECTED = 6  # "Không đủ điều kiện cấp mã": final, a new invoice is needed
 _token_lock = threading.Lock()
 _cached_token: tuple[tuple[str, str, str, str], str, float] | None = None
 
@@ -81,7 +84,34 @@ def _require_ready() -> MatBaoEnvConfig:
             409,
             "Chưa cấu hình đủ API Mắt Bão trong Cài đặt → Kết nối HĐĐT (hoặc file data/einvoice.env).",
         )
+    # The file can also be edited by hand, so the check on save is not enough.
+    mismatch = mode_url_error(cfg.mode, cfg.api_url)
+    if mismatch:
+        raise HTTPException(409, mismatch)
     return cfg
+
+
+def _check_series_year(cfg: MatBaoEnvConfig, day: str) -> None:
+    error = series_year_error(cfg.invoice_series, day)
+    if error:
+        raise HTTPException(409, error)
+
+
+def _check_environment(cfg: MatBaoEnvConfig, row) -> None:
+    """A reference is only known to the server it was sent to."""
+    if row["environment"] and row["environment"] != cfg.mode:
+        raise HTTPException(
+            409,
+            f"Hồ sơ này thuộc môi trường {row['environment']} nhưng cấu hình đang là {cfg.mode}. "
+            "Đổi lại cấu hình trong Cài đặt → Kết nối HĐĐT rồi thử lại.",
+        )
+
+
+def _public(cfg: MatBaoEnvConfig) -> dict:
+    return {
+        **public_config(cfg),
+        "warning": mode_url_error(cfg.mode, cfg.api_url) or series_year_error(cfg.invoice_series, mb.today()),
+    }
 
 
 class MatBaoConfigInput(BaseModel):
@@ -98,7 +128,7 @@ class MatBaoConfigInput(BaseModel):
 
 @router.get("/matbao-config")
 def read_matbao_config():
-    return public_config(load_matbao_config())
+    return _public(load_matbao_config())
 
 
 @router.put("/matbao-config")
@@ -137,12 +167,13 @@ def write_matbao_config(body: MatBaoConfigInput):
                 },
             )
     request_backup(reason="einvoice-matbao-config")
-    return public_config(after)
+    return _public(after)
 
 
 @router.post("/matbao-config/test")
 def test_matbao_config():
     cfg = _require_ready()
+    _check_series_year(cfg, mb.today())
     year = mb.today()[:4]
     token = _get_token(cfg, force_fresh=True)
     left = mb.remaining(
@@ -280,17 +311,50 @@ def _persist_result(
                 "tax_authority_code": effective_tax_code,
             })
         updated = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
-    if became_issued:
-        request_backup(reason="einvoice-issued")
+    request_backup(reason="einvoice-issued" if became_issued else "einvoice-synced")
     return _record_summary(updated)
+
+
+def _release(db, invoice_id: int, ref: str, action: str, details: dict) -> None:
+    """Return a sent draft to the unsent state. The reference stays in the log."""
+    updated = db.execute(
+        """UPDATE electronic_invoices
+              SET lookup_code=NULL, external_id=NULL, invoice_number=NULL, tax_status=NULL,
+                  tax_authority_code=NULL, environment=NULL, template_code=NULL,
+                  invoice_series=NULL, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status='DRAFT' AND issued_at IS NULL AND lookup_code=?""",
+        (invoice_id, ref),
+    )
+    if updated.rowcount != 1:
+        raise HTTPException(409, "Hồ sơ vừa thay đổi. Hãy tải lại.")
+    log_event(db, action, invoice_id, details)
 
 
 @router.post("/records/{invoice_id}/issue")
 def issue_record(invoice_id: int):
     cfg = _require_ready()
     day = mb.today()
+    _check_series_year(cfg, day)
+    # Login and quota problems must surface before the record is claimed as sent.
+    left = _with_token(
+        cfg,
+        lambda token: mb.remaining(
+            token,
+            base_url=cfg.api_url,
+            template=cfg.template_code,
+            series=cfg.invoice_series,
+            year=day[:4],
+        ),
+    )
+    if not left:
+        raise HTTPException(
+            409,
+            f"Mắt Bão chưa cấp mẫu {cfg.template_code} / ký hiệu {cfg.invoice_series} cho năm {day[:4]} hoặc đã hết số.",
+        )
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        if mb.today() != day:
+            raise HTTPException(409, "Vừa sang ngày mới. Hãy bấm phát hành lại.")
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
@@ -309,11 +373,24 @@ def issue_record(invoice_id: int):
             raise HTTPException(404, "Không tìm thấy đơn bán gốc.")
         sale = paid_sale(db, OrderSelection(order_id=row["sales_order_id"], order_version=order_row["version"]))
         snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
+        if snapshot_is_stale(snapshot, order_snapshot(db, row["sales_order_id"])):
+            raise HTTPException(
+                409,
+                "Đơn đã sửa sau khi lập hồ sơ. Mở Xử lý, bấm Cập nhật theo đơn và kiểm tra lại trước khi phát hành.",
+            )
         buyer = snapshot.get("customer") if isinstance(snapshot, dict) else None
         if not isinstance(buyer, dict) or not str(buyer.get("name") or "").strip():
             buyer = dict(DEFAULT_WALKIN_BUYER)
 
-        ref = f"OC11{invoice_id:06d}{secrets.token_hex(5).upper()}"
+        # After an unknown outcome the old reference is reused: Mắt Bão refuses duplicates
+        # (KTraMTChieuTrung), so even a late first request cannot become a second invoice.
+        reopened = db.execute(
+            "SELECT details FROM einvoice_logs WHERE invoice_id=? AND action='REOPENED' ORDER BY id DESC LIMIT 1",
+            (invoice_id,),
+        ).fetchone()
+        ref = (json.loads(reopened["details"]).get("reuse_ref") if reopened else None) or (
+            f"OC11{invoice_id:06d}{secrets.token_hex(5).upper()}"
+        )
         body = mb.payload(
             ref,
             day,
@@ -340,18 +417,30 @@ def issue_record(invoice_id: int):
             "template_code": cfg.template_code,
             "invoice_series": cfg.invoice_series,
             "lookup_code": ref,
+            "seller_tax_code": cfg.tax_code,
         })
+    # A backup without the claim would let a restored draft be issued twice.
+    request_backup(reason="einvoice-sent")
 
-    result = _with_token(
-        cfg,
-        lambda token: mb.issue(
-            token,
-            body,
-            base_url=cfg.api_url,
-            template=cfg.template_code,
-            series=cfg.invoice_series,
-        ),
-    )
+    try:
+        result = _with_token(
+            cfg,
+            lambda token: mb.issue(
+                token,
+                body,
+                base_url=cfg.api_url,
+                template=cfg.template_code,
+                series=cfg.invoice_series,
+            ),
+        )
+    except HTTPException as exc:
+        # Only these two prove nothing was created. Any other failure keeps the claim.
+        if isinstance(exc, mb.NotSent) or exc.status_code == 401:
+            with connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                _release(db, invoice_id, ref, "ISSUE_NOT_SENT", {"lookup_code": ref, "reason": exc.detail})
+            request_backup(reason="einvoice-not-sent")
+        raise
     return _persist_result(
         invoice_id,
         result,
@@ -374,6 +463,7 @@ def refresh_record(invoice_id: int):
         ref = (row["lookup_code"] or "").strip()
         if not ref:
             raise HTTPException(409, "Hồ sơ chưa được gửi sang Mắt Bão.")
+        _check_environment(cfg, row)
         snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
         total = snapshot.get("total_amount") if isinstance(snapshot, dict) else None
         if total is None:
@@ -407,6 +497,49 @@ def refresh_record(invoice_id: int):
     )
 
 
+@router.post("/records/{invoice_id}/reopen")
+def reopen_record(invoice_id: int):
+    """Make a sent draft issuable again, once Mắt Bão confirms that no valid invoice exists for it."""
+    try:
+        summary = refresh_record(invoice_id)
+        reason = "TAX_REJECTED"
+    except mb.NotFound:
+        summary = None
+        reason = "NOT_FOUND"
+    if summary and (summary["status"] != "DRAFT" or summary["tax_status"] != TAX_REJECTED):
+        raise HTTPException(409, "Hóa đơn chưa bị từ chối cấp mã nên không thể lập lại.")
+
+    cfg = _require_ready()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        ref = row["lookup_code"]
+        details = {
+            "order_id": row["sales_order_id"], "reason": reason, "lookup_code": ref,
+            "invoice_series": row["invoice_series"], "invoice_number": row["invoice_number"],
+            "external_id": row["external_id"],
+        }
+        if reason == "NOT_FOUND":
+            sent = db.execute(
+                """SELECT details, created_at > datetime('now','-10 minutes') AS recent
+                     FROM einvoice_logs WHERE invoice_id=? AND action='ISSUE_SENT' ORDER BY id DESC LIMIT 1""",
+                (invoice_id,),
+            ).fetchone()
+            seller = json.loads(sent["details"]).get("seller_tax_code") if sent else None
+            if seller and seller != cfg.tax_code:
+                raise HTTPException(409, f"Hồ sơ đã gửi bằng MST {seller}. Dùng lại cấu hình đó để đối soát.")
+            if row["external_id"]:
+                raise HTTPException(409, "Mắt Bão từng nhận hóa đơn này. Hãy kiểm tra trên cổng Mắt Bão.")
+            if sent and sent["recent"]:
+                raise HTTPException(409, "Vừa gửi chưa đủ 10 phút. Hãy chờ rồi thử lại.")
+            details["reuse_ref"] = ref
+        _release(db, invoice_id, ref, "REOPENED", details)
+        audit_record(db, "EINVOICE_REOPENED", "EINVOICE", invoice_id, code=ref)
+        updated = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+    request_backup(reason="einvoice-reopened")
+    return _record_summary(updated)
+
+
 @router.get("/records/{invoice_id}/files/{kind}")
 def download_record_file(invoice_id: int, kind: Literal["xml", "pdf"]):
     cfg = _require_ready()
@@ -419,6 +552,7 @@ def download_record_file(invoice_id: int, kind: Literal["xml", "pdf"]):
         raw_number = (row["invoice_number"] or "").strip()
         if not ref or not external_id or not raw_number:
             raise HTTPException(409, "Hóa đơn chưa được Mắt Bão cấp số để tải tệp.")
+        _check_environment(cfg, row)
         number = int(raw_number)
         snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
         total = snapshot.get("total_amount") if isinstance(snapshot, dict) else None
