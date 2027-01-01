@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pos_topbar">#064F73</color>
+    <color name="pos_surface">#F1F5F9</color>
+    <color name="pos_panel">#FFFFFF</color>
+    <color name="pos_line">#CBD9E4</color>
+    <color name="pos_primary">#0369A1</color>
+    <color name="pos_primary_hover">#075985</color>
+    <color name="pos_selected">#E7F5FF</color>
+    <color name="pos_tile">#EFF8FF</color>
+    <color name="pos_tile_line">#B7DCF4</color>
+    <color name="pos_warning_bg">#FEF3C7</color>
+    <color name="pos_warning">#92400E</color>
+    <color name="pos_warning_dot">#D97706</color>
+    <color name="pos_success_bg">#DCFCE7</color>
+    <color name="pos_success">#166534</color>
+    <color name="pos_success_line">#86EFAC</color>
+    <color name="pos_danger_bg">#FEE2E2</color>
+    <color name="pos_danger">#B91C1C</color>
+    <color name="pos_danger_line">#DC2626</color>
+    <color name="pos_ink">#0F172A</color>
+    <color name="pos_secondary">#334155</color>
+    <color name="pos_muted">#475569</color>
+</resources>

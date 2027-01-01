@@ -616,3 +616,471 @@ def test_pay_order_with_item_surcharges_and_einvoice_enqueues_cloud_sync(tmp_pat
         assert payload["surcharges"] == [
             {"item_line_index": 0, "name": "Thêm sốt", "amount": 60000}
         ]
+
+
+def test_debounce_wakeup_override_for_open_orders(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_debounce_wake.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    assert cloud_sync.OPEN_ORDER_DEBOUNCE_NORMAL_SECONDS == 2.0
+    assert cloud_sync.OPEN_ORDER_DEBOUNCE_CONSERVE_SECONDS == 8.0
+
+    with connect() as db, db:
+        _seed_basic(db)
+        cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-open-now",
+            payload={"order_code": "BH000888", "status": "OPEN", "total_amount": 50000},
+            occurred_at=cloud_sync.vietnam_now(),
+        )
+
+    calls: list[tuple[str, str]] = []
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return 200, {}, json.dumps({"latest_seq": 0, "open_conflicts": 0, "events": []}).encode("utf-8")
+        raise AssertionError(f"OPEN order should have been debounced, got {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    status = worker.sync_once()
+    assert status["online"] is True
+    assert status["pending_outbox"] == 1
+    assert worker._next_wakeup_override is not None
+    assert 0.25 <= worker._next_wakeup_override <= 2.5
+    assert all("/push" not in url for _, url in calls)
+
+
+def test_hard_error_quarantine_and_per_row_backoff(tmp_path: Path, monkeypatch) -> None:
+    import time as _time
+
+    db_path = tmp_path / "test_quarantine.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        bad_id = cloud_sync.enqueue_outbox(
+            db,
+            op_type="FUND_TX_SYNC",
+            entity_type="FUND_TRANSACTION",
+            entity_uid="uid-poison-1",
+            payload={"transaction": {"category_id": 99}},
+            occurred_at="2020-01-01T10:00:00",
+        )
+        good_id = cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-good-1",
+            payload={"order_code": "BH000101", "status": "PAID", "total_amount": 100000},
+            occurred_at="2020-01-01T10:00:01",
+        )
+
+    push_attempts: list[list[str]] = []
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "POST" and url.endswith("/api/cloud-sync/push"):
+            data = json.loads(body.decode("utf-8"))
+            push_attempts.append([op["client_sync_id"] for op in data["operations"]])
+            results = []
+            for op in data["operations"]:
+                if op["client_sync_id"] == bad_id:
+                    results.append(
+                        {
+                            "client_sync_id": bad_id,
+                            "status": "ERROR",
+                            "error": "FOREIGN KEY constraint failed",
+                        }
+                    )
+                else:
+                    results.append(
+                        {
+                            "client_sync_id": op["client_sync_id"],
+                            "status": "APPLIED",
+                            "server_seq": 50,
+                        }
+                    )
+            return 200, {}, json.dumps({"results": results}).encode("utf-8")
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return 200, {}, json.dumps({"latest_seq": 50, "open_conflicts": 0, "events": []}).encode("utf-8")
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    # Attempt 1: bad fails (retry_count=1, backoff set), good succeeds
+    worker.sync_once()
+    with connect() as db:
+        bad_row = db.execute("SELECT id, status, retry_count, last_error FROM sync_outbox WHERE client_sync_id = ?", (bad_id,)).fetchone()
+        good_row = db.execute("SELECT status FROM sync_outbox WHERE client_sync_id = ?", (good_id,)).fetchone()
+        assert bad_row["status"] == "PENDING"
+        assert bad_row["retry_count"] == 1
+        assert good_row["status"] == "SYNCED"
+        bad_db_id = int(bad_row["id"])
+    assert bad_db_id in worker._row_retry_after
+
+    # Immediate second sync skips backed-off poison row
+    old_activity = worker._last_activity_mono
+    worker.sync_once()
+    assert len(push_attempts) == 1
+    assert worker._last_activity_mono == old_activity
+
+    # Force expiry through retries 2..5 -> quarantined to FAILED without advancing _last_activity_mono
+    for expected_retry in range(2, cloud_sync.MAX_HARD_ERROR_RETRIES + 1):
+        worker._row_retry_after[bad_db_id] = _time.monotonic() - 1.0
+        worker.sync_once()
+        with connect() as db:
+            row = db.execute("SELECT status, retry_count FROM sync_outbox WHERE id = ?", (bad_db_id,)).fetchone()
+            assert row["retry_count"] == expected_retry
+            if expected_retry < cloud_sync.MAX_HARD_ERROR_RETRIES:
+                assert row["status"] == "PENDING"
+            else:
+                assert row["status"] == "FAILED"
+        assert worker._last_activity_mono == old_activity
+    assert bad_db_id not in worker._row_retry_after
+
+
+def test_catalog_sync_priority_before_orders_and_fund_tx(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_catalog_prio.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        sale_id = cloud_sync.enqueue_outbox(
+            db,
+            op_type="SALE_ORDER_SYNC",
+            entity_type="SALES_ORDER",
+            entity_uid="uid-sale-first",
+            payload={"order_code": "BH000201", "status": "PAID"},
+            occurred_at="2020-01-01T10:00:00",
+        )
+        tx_id = cloud_sync.enqueue_outbox(
+            db,
+            op_type="FUND_TX_SYNC",
+            entity_type="FUND_TRANSACTION",
+            entity_uid="uid-tx-second",
+            payload={"transaction": {"amount": 10000}},
+            occurred_at="2020-01-01T10:00:01",
+        )
+        cat_id = cloud_sync.enqueue_outbox(
+            db,
+            op_type="CATALOG_SYNC",
+            entity_type="CUSTOMERS",
+            entity_uid="uid-cat-third",
+            payload={"table": "customers", "local_id": 1, "record": {"name": "Anh A"}},
+            occurred_at="2020-01-01T10:00:02",
+        )
+
+    sent_order: list[str] = []
+
+    def mock_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "POST" and url.endswith("/api/cloud-sync/push"):
+            data = json.loads(body.decode("utf-8"))
+            sent_order.extend(op["client_sync_id"] for op in data["operations"])
+            return (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "results": [
+                            {"client_sync_id": op["client_sync_id"], "status": "APPLIED", "server_seq": i + 1}
+                            for i, op in enumerate(data["operations"])
+                        ]
+                    }
+                ).encode("utf-8"),
+            )
+        if method == "GET" and "/api/cloud-sync/pull" in url:
+            return 200, {}, json.dumps({"latest_seq": 3, "open_conflicts": 0, "events": []}).encode("utf-8")
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    worker = cloud_sync.CloudSyncWorker(transport=mock_transport)
+    worker.sync_once()
+    assert sent_order == [cat_id, sale_id, tx_id]
+
+
+def test_repair_outbox_enqueues_prerequisites_and_resets_rows(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.main import app
+
+    db_path = tmp_path / "test_repair.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        client=("127.0.0.1", 50000),
+        headers={"x-oc11-local": "1"},
+    ) as client:
+        with connect() as db, db:
+            _seed_basic(db)
+            db.execute("INSERT INTO menu_groups(id, name, display_order, is_active) VALUES (1, 'Ốc', 1, 1)")
+            db.execute("INSERT INTO units(id, name, is_active) VALUES (3, 'Phần', 1)")
+            db.execute(
+                "INSERT INTO menu_items(id, name, menu_group_id, sale_unit_id, base_price, is_active) "
+                "VALUES (7, 'Ốc len', 1, 3, 60000, 1)"
+            )
+            db.execute(
+                "INSERT INTO fund_transaction_categories(id, name, direction, is_active, sort_order) "
+                "VALUES (12, 'Chi gas', 'OUT', 1, 0)"
+            )
+            db.execute(
+                "INSERT INTO customers(id, customer_code, customer_type, name, is_active) "
+                "VALUES (4, 'KH000004', 'PERSON', 'Chị Mai', 1)"
+            )
+            db.execute(
+                """
+                INSERT INTO sync_outbox (
+                    client_sync_id, op_type, entity_type, entity_uid,
+                    payload_json, payload_hash, occurred_at, status, retry_count, last_error
+                ) VALUES (
+                    'op-broken-fk-1', 'SALE_ORDER_SYNC', 'SALES_ORDER', 'uid-broken-1',
+                    ?, 'h1', '2026-12-29T10:00:00', 'FAILED', 5, 'FOREIGN KEY constraint failed'
+                )
+                """,
+                (
+                    json.dumps(
+                        {
+                            "order_code": "BH000301",
+                            "customer_id": 4,
+                            "items": [{"menu_item_id": 7, "quantity": 1}],
+                            "inventory_deltas": [{"item_id": 1, "quantity_delta": -100}],
+                            "fund_transactions": [{"category_id": 12, "fund_account_id": 1, "amount": 60000}],
+                        }
+                    ),
+                ),
+            )
+            broken_id = int(
+                db.execute("SELECT id FROM sync_outbox WHERE client_sync_id = 'op-broken-fk-1'").fetchone()[0]
+            )
+        cloud_sync.worker._row_retry_after[broken_id] = 999999999.0
+
+        resp = client.post("/api/cloud-sync/repair-outbox")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["repaired_outbox_ids"] == [broken_id]
+        assert data["enqueued_catalog"] == {
+            "fund_transaction_categories": [12],
+            "customers": [4],
+            "menu_items": [7],
+            "items": [1],
+        }
+        assert broken_id not in cloud_sync.worker._row_retry_after
+
+    with connect() as db:
+        repaired = db.execute(
+            "SELECT status, retry_count, last_error FROM sync_outbox WHERE id = ?", (broken_id,)
+        ).fetchone()
+        assert (repaired["status"], repaired["retry_count"], repaired["last_error"]) == ("PENDING", 0, None)
+        cat_rows = db.execute(
+            "SELECT entity_type FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' AND status = 'PENDING'"
+        ).fetchall()
+        assert {r["entity_type"] for r in cat_rows} == {
+            "FUND_TRANSACTION_CATEGORIES",
+            "CUSTOMERS",
+            "MENU_ITEMS",
+            "ITEMS",
+        }
+
+
+def test_fund_categories_and_customers_enqueue_catalog_sync(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.main import app
+
+    db_path = tmp_path / "test_catalog_hooks.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        with connect() as db, db:
+            _seed_basic(db)
+
+        c_resp = client.post(
+            "/api/fund-transaction-categories",
+            json={"name": "Mua đá viên", "direction": "OUT", "is_active": True, "sort_order": 5},
+        )
+        assert c_resp.status_code == 201, c_resp.text
+        cat_id = c_resp.json()["id"]
+
+        u_resp = client.put(
+            f"/api/fund-transaction-categories/{cat_id}",
+            json={"name": "Mua đá sạch", "direction": "OUT", "is_active": True, "sort_order": 6},
+        )
+        assert u_resp.status_code == 200, u_resp.text
+
+        cust_resp = client.post(
+            "/api/pos/customers",
+            json={"customer_type": "PERSON", "name": "Anh Tuấn", "phone": "0909123456"},
+        )
+        assert cust_resp.status_code == 201, cust_resp.text
+        cust_id = cust_resp.json()["id"]
+
+    with connect() as db:
+        rows = db.execute(
+            "SELECT op_type, entity_type, payload_json FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' ORDER BY id"
+        ).fetchall()
+        by_type = {r["entity_type"]: json.loads(r["payload_json"]) for r in rows}
+        assert "FUND_TRANSACTION_CATEGORIES" in by_type
+        assert by_type["FUND_TRANSACTION_CATEGORIES"]["local_id"] == cat_id
+        assert by_type["FUND_TRANSACTION_CATEGORIES"]["record"]["name"] == "Mua đá sạch"
+        assert "CUSTOMERS" in by_type
+        assert by_type["CUSTOMERS"]["local_id"] == cust_id
+        assert by_type["CUSTOMERS"]["record"]["name"] == "Anh Tuấn"
+
+
+def test_pull_mobile_pos_order_upsert_open_paid_void_idempotent(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_mobile_order_pull.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+
+    with connect() as db, db:
+        _seed_basic(db)
+        db.execute("INSERT INTO menu_groups(id, name, display_order, is_active) VALUES (1, 'Ốc', 1, 1)")
+        db.execute("INSERT INTO units(id, name, is_active) VALUES (3, 'Phần', 1)")
+        db.execute(
+            "INSERT INTO menu_items(id, name, menu_group_id, sale_unit_id, base_price, is_active) "
+            "VALUES (1, 'Ốc hương', 1, 3, 75000, 1)"
+        )
+
+    base_order = {
+        "sync_uid": "mb-order-001",
+        "order_code": "MB-20261230-001",
+        "order_time": "2026-12-30T19:00:00",
+        "business_day": "2026-12-30",
+        "order_type": "DINE_IN",
+        "guest_count": 2,
+        "total_amount": 150000,
+        "discount_amount": 10000,
+        "discount_reason": "Khách quen",
+        "items": [
+            {
+                "menu_item_id": 1,
+                "item_name_snapshot": "Ốc hương",
+                "unit_name_snapshot": "Phần",
+                "quantity": 2,
+                "unit_price": 75000,
+                "line_total": 150000,
+                "print_to_kitchen": 1,  # Must be forced to 0 on pull
+            }
+        ],
+    }
+
+    # 1. OPEN create
+    cloud_sync._apply_mobile_pos_order_event(
+        {
+            "server_seq": 100,
+            "op_type": "MOBILE_POS_ORDER_UPSERT",
+            "entity_uid": "mb-order-001",
+            "payload": {**base_order, "status": "OPEN", "settlement_status": "DEBT", "version": 1},
+        }
+    )
+    with connect() as db:
+        so = db.execute("SELECT * FROM sales_orders WHERE order_code = 'MB-20261230-001'").fetchone()
+        assert so is not None
+        assert so["status"] == "OPEN"
+        assert so["discount_amount"] == 10000
+        assert so["version"] == 1
+        soi = db.execute("SELECT print_to_kitchen, quantity FROM sales_order_items WHERE sales_order_id = ?", (so["id"],)).fetchall()
+        assert len(soi) == 1 and soi[0]["print_to_kitchen"] == 0 and soi[0]["quantity"] == 2.0
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+
+    # 2. PAID update with fund_transactions & inventory_deltas (+ replay idempotency)
+    paid_event = {
+        "server_seq": 101,
+        "op_type": "MOBILE_POS_ORDER_UPSERT",
+        "entity_uid": "mb-order-001",
+        "payload": {
+            **base_order,
+            "status": "PAID",
+            "settlement_status": "PAID",
+            "fund_account_id": 1,
+            "actual_received_amount": 140000,
+            "received_difference": 0,
+            "payment_reference_code": "PT-MB-001",
+            "paid_at": "2026-12-30T19:30:00",
+            "version": 2,
+            "fund_transactions": [
+                {
+                    "sync_uid": "mb-ft-001",
+                    "fund_account_id": 1,
+                    "transaction_time": "2026-12-30T19:30:00",
+                    "business_day": "2026-12-30",
+                    "transaction_type": "SALE",
+                    "direction": "IN",
+                    "amount": 140000,
+                    "reference_code": "PT-MB-001",
+                    "description": "Thu tiền đơn MB-20261230-001",
+                }
+            ],
+            "inventory_deltas": [
+                {
+                    "item_id": 1,
+                    "movement_time": "2026-12-30T19:30:00",
+                    "quantity_delta": -500.0,
+                    "source_type": "SALE",
+                    "note": "Trừ kho đơn di động",
+                }
+            ],
+        },
+    }
+    cloud_sync._apply_mobile_pos_order_event(paid_event)
+    cloud_sync._apply_mobile_pos_order_event(paid_event)  # replay MUST be idempotent
+
+    with connect() as db:
+        so = db.execute("SELECT * FROM sales_orders WHERE order_code = 'MB-20261230-001'").fetchone()
+        assert so["status"] == "PAID"
+        assert so["settlement_status"] == "PAID"
+        assert so["actual_received_amount"] == 140000
+        bal = db.execute("SELECT current_balance FROM fund_accounts WHERE id = 1").fetchone()[0]
+        assert bal == 5140000  # Added exactly once, never double-counted
+        ft_cnt = db.execute("SELECT COUNT(*) FROM fund_transactions WHERE sync_uid = 'mb-ft-001'").fetchone()[0]
+        assert ft_cnt == 1
+        inv_sum = db.execute(
+            "SELECT SUM(quantity_delta) FROM inventory_movements WHERE source_type = 'SALE' AND source_id = ?",
+            (str(so["id"]),),
+        ).fetchone()[0]
+        assert inv_sum == -500.0
+        assert db.execute("SELECT print_to_kitchen FROM sales_order_items WHERE sales_order_id = ?", (so["id"],)).fetchone()[0] == 0
+
+    # 3. VOID update
+    cloud_sync._apply_mobile_pos_order_event(
+        {
+            "server_seq": 102,
+            "op_type": "MOBILE_POS_ORDER_UPSERT",
+            "entity_uid": "mb-order-001",
+            "payload": {
+                **base_order,
+                "status": "VOID",
+                "void_reason": "Khách đổi ý",
+                "voided_at": "2026-12-30T19:45:00",
+                "version": 3,
+                "inventory_deltas": [
+                    {
+                        "item_id": 1,
+                        "movement_time": "2026-12-30T19:45:00",
+                        "quantity_delta": 0.0,
+                        "source_type": "SALE_VOID",
+                        "note": "Hủy đơn di động",
+                    }
+                ],
+            },
+        }
+    )
+    with connect() as db:
+        so = db.execute("SELECT * FROM sales_orders WHERE order_code = 'MB-20261230-001'").fetchone()
+        assert so["status"] == "VOID"
+        assert so["void_reason"] == "Khách đổi ý"
+        assert so["version"] == 3
+        inv_rows = db.execute(
+            "SELECT source_type, quantity_delta FROM inventory_movements WHERE source_id = ?",
+            (str(so["id"]),),
+        ).fetchall()
+        assert len(inv_rows) == 1 and inv_rows[0]["source_type"] == "SALE_VOID"
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0

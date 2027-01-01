@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .backup import request_backup
 from .bank_catalog import bank_name_for_bin
 from .business_time import business_day, vietnam_now
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 from .payment_qr import build_vietqr_payload, payment_qr_print_lines
 from .pos_printing import item_identity, reduced_items, reduction_slip, thermal_text, unsent_items
@@ -135,8 +136,10 @@ def create_pos_customer(payload: PosCustomerInput) -> dict:
                       address, email, contact_name FROM customers
                WHERE customer_code = ?""", (code,)
         ).fetchone()
+        enqueue_catalog_row(connection, "customers", int(row["id"]))
         connection.commit()
         result = dict(row)
+    notify_cloud_sync()
     request_backup(reason="pos-customer-created")
     return result
 

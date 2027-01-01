@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(
@@ -148,6 +149,7 @@ def create_category(
                 (name, direction, int(payload.is_active), payload.sort_order),
             )
             category_id = int(cursor.lastrowid)
+            enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
             connection.commit()
             result = category_output(connection, category_id)
     except sqlite3.IntegrityError:
@@ -156,6 +158,7 @@ def create_category(
             detail="Tên loại thu/chi đã tồn tại.",
         )
 
+    notify_cloud_sync()
     request_backup(reason="fund-transaction-category-created")
     return result
 
@@ -211,6 +214,7 @@ def update_category(
                     category_id,
                 ),
             )
+            enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
             connection.commit()
             result = category_output(connection, category_id)
     except sqlite3.IntegrityError:
@@ -219,5 +223,6 @@ def update_category(
             detail="Tên loại thu/chi đã tồn tại.",
         )
 
+    notify_cloud_sync()
     request_backup(reason="fund-transaction-category-updated")
     return result

@@ -1,0 +1,130 @@
+name: Build POS Mini Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Build and sign the release APK"
+        type: boolean
+        default: true
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "pos-mini-app/**"
+      - ".github/workflows/pos-mini-apk.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "pos-mini-app/**"
+      - ".github/workflows/pos-mini-apk.yml"
+
+concurrency:
+  group: oc11-pos-mini-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Run Android unit tests
+        working-directory: pos-mini-app
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build debug APK and check release build
+        working-directory: pos-mini-app
+        run: gradle :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OC11-POS-Mini-APK-Debug
+          path: pos-mini-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  build-signed-release:
+    needs: build-apk
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build and verify signed release APK
+        working-directory: pos-mini-app
+        env:
+          OC11_POSMINI_KEYSTORE_BASE64: ${{ secrets.OC11_POSMINI_KEYSTORE_BASE64 }}
+          OC11_POSMINI_KEYSTORE_PASSWORD: ${{ secrets.OC11_POSMINI_KEYSTORE_PASSWORD }}
+          OC11_POSMINI_KEY_ALIAS: ${{ secrets.OC11_POSMINI_KEY_ALIAS }}
+          OC11_POSMINI_KEY_PASSWORD: ${{ secrets.OC11_POSMINI_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$OC11_POSMINI_KEYSTORE_BASE64" ]]; then
+            echo "::error::Missing secret OC11_POSMINI_KEYSTORE_BASE64."
+            exit 1
+          fi
+          if [[ -z "$OC11_POSMINI_KEYSTORE_PASSWORD" ]]; then
+            echo "::error::Missing secret OC11_POSMINI_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          if [[ -z "$OC11_POSMINI_KEY_ALIAS" ]]; then
+            echo "::error::Missing secret OC11_POSMINI_KEY_ALIAS."
+            exit 1
+          fi
+          if [[ -z "$OC11_POSMINI_KEY_PASSWORD" ]]; then
+            echo "::error::Missing secret OC11_POSMINI_KEY_PASSWORD."
+            exit 1
+          fi
+          umask 077
+          export OC11_POSMINI_KEYSTORE="$(mktemp "$RUNNER_TEMP/oc11-posmini-release.XXXXXX.p12")"
+          trap 'rm -f "$OC11_POSMINI_KEYSTORE"' EXIT
+          printf '%s' "$OC11_POSMINI_KEYSTORE_BASE64" | base64 --decode > "$OC11_POSMINI_KEYSTORE"
+          gradle :app:assembleRelease --stacktrace
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$signer"
+          "$signer" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee "$RUNNER_TEMP/oc11-posmini-cert.txt"
+          actual="$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/oc11-posmini-cert.txt" | sort -u)"
+          expected="fad19bbe74c165f152fc08ade4050754512464754959317ce159dc8eb465a5fe"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Release signing certificate SHA-256 ($actual) does not match pinned digest ($expected)."
+            exit 1
+          fi
+
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OC11-POS-Mini-APK-Release
+          path: pos-mini-app/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
