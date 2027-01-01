@@ -21,6 +21,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -298,6 +299,46 @@ final class PosUi {
         tv.setMinHeight(dp(44));
         tv.setBackground(rippleCard(Color.TRANSPARENT, pressedBg, 10, Color.TRANSPARENT, 0));
         return tv;
+    }
+
+    /** Nút biểu tượng 44dp, dùng vector trong res/drawable. */
+    ImageView icon(int drawable, String contentDesc, int color, int pressedBg) {
+        ImageView view = new ImageView(activity);
+        view.setImageResource(drawable);
+        view.setImageTintList(ColorStateList.valueOf(color));
+        view.setContentDescription(contentDesc);
+        view.setScaleType(ImageView.ScaleType.CENTER);
+        view.setBackground(rippleCard(Color.TRANSPARENT, pressedBg, 10, Color.TRANSPARENT, 0));
+        return view;
+    }
+
+    /** Thẻ lọc kiểu gạch chân; badge > 0 hiện số nhỏ bên cạnh tên. */
+    LinearLayout tab(String label, int badge, boolean selected) {
+        LinearLayout view = column();
+        view.setContentDescription(badge > 0 ? label + " " + badge : label);
+        view.setBackground(rippleCard(Color.TRANSPARENT, SELECTED, 0, Color.TRANSPARENT, 0));
+        LinearLayout line = row();
+        line.setGravity(Gravity.CENTER);
+        line.setPadding(dp(11), dp(12), dp(11), dp(9));
+        TextView name = text(label, 14, selected, selected ? PRIMARY : SECONDARY);
+        name.setSingleLine(true);
+        line.addView(name);
+        if (badge > 0) {
+            TextView count = text(Integer.toString(badge), 11, true, Color.WHITE);
+            count.setGravity(Gravity.CENTER);
+            count.setMinWidth(dp(18));
+            count.setPadding(dp(5), 0, dp(5), 0);
+            count.setBackground(shape(PRIMARY, 999, Color.TRANSPARENT, 0));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(5);
+            line.addView(count, lp);
+        }
+        view.addView(line);
+        View underline = new View(activity);
+        underline.setBackgroundColor(selected ? PRIMARY : Color.TRANSPARENT);
+        view.addView(underline, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+        return view;
     }
 
     /** Edge-to-edge safe area with #064F73 top inset so topbar blends seamlessly under the status bar. */
