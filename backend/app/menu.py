@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
-from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
+from .cloud_sync import enqueue_catalog_row, enqueue_menu_option_delete, notify_cloud_sync
 from .cost_recipes import (
     calculate_recipe,
     get_item_conversion,
@@ -1110,6 +1110,7 @@ def replace_menu_item_options(
                 "DELETE FROM menu_item_options WHERE id = ?",
                 (option_id,),
             )
+            enqueue_menu_option_delete(connection, option_id)
 
     for option in options:
         option_id = existing_by_service.get(option.service_option_id)
@@ -1168,8 +1169,16 @@ def replace_menu_item_options(
         if option_id not in existing_by_service.values() or definition_changed:
             set_menu_reference_to_current(connection, option_id)
 
-        enqueue_catalog_row(connection, "service_options", option.service_option_id)
-        enqueue_catalog_row(connection, "menu_item_options", option_id)
+
+def enqueue_menu_item(connection: sqlite3.Connection, menu_item_id: int) -> None:
+    """Queue a dish, then its options: the Cloud needs the parent rows first."""
+    enqueue_catalog_row(connection, "menu_items", menu_item_id)
+    for row in connection.execute(
+        "SELECT id, service_option_id FROM menu_item_options WHERE menu_item_id = ? ORDER BY id",
+        (menu_item_id,),
+    ).fetchall():
+        enqueue_catalog_row(connection, "service_options", int(row["service_option_id"]))
+        enqueue_catalog_row(connection, "menu_item_options", int(row["id"]))
 
 
 @router.get("/groups", response_model=list[MenuGroupOutput])
@@ -1440,7 +1449,7 @@ def create_menu_item(payload: MenuItemInput) -> MenuItemOutput:
         replace_menu_item_ingredients(connection, menu_item_id, payload.ingredients)
         replace_menu_item_options(connection, menu_item_id, payload.options)
         set_menu_item_base_reference_to_current(connection, menu_item_id)
-        enqueue_catalog_row(connection, "menu_items", menu_item_id)
+        enqueue_menu_item(connection, menu_item_id)
         connection.commit()
 
         row = select_menu_item(connection, menu_item_id)
@@ -1533,7 +1542,7 @@ def update_menu_item(
             for option in select_options(connection, menu_item_id):
                 set_menu_reference_to_current(connection, int(option["id"]))
         refresh_menu_item_alert(connection, menu_item_id)
-        enqueue_catalog_row(connection, "menu_items", menu_item_id)
+        enqueue_menu_item(connection, menu_item_id)
         connection.commit()
 
         row = select_menu_item(connection, menu_item_id)

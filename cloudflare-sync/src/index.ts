@@ -37,6 +37,7 @@ import {
   handleListConflicts,
   handlePosPull,
   handlePosPush,
+  handleAlignFunds,
   handleReconcile,
   handleResolveConflict,
 } from "./pos_sync";
@@ -315,6 +316,11 @@ export default {
           receivedCount: 0,
         });
         return response;
+      }
+
+      if (method === "POST" && path === "/api/cloud-sync/align-funds") {
+        const device = await authenticateDevice(request, env, ctx, ["POS_NODE"]);
+        return await handleAlignFunds(request, env, device);
       }
 
       if (method === "GET" && path === "/api/cloud-sync/status") {

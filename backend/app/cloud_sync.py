@@ -64,6 +64,7 @@ BACKOFF_MAX_SECONDS = 60.0
 MAX_HARD_ERROR_RETRIES = 5
 ROW_BACKOFF_SECONDS = (10.0, 30.0, 60.0, 180.0, 300.0)
 PUSH_BATCH_SIZE = 25
+PULL_LIMIT = 100
 COALESCABLE_OP_TYPES = frozenset({"SALE_ORDER_SYNC", "CATALOG_SYNC"})
 
 _HARD_ERROR_PATTERNS = (
@@ -166,6 +167,8 @@ def pause_cloud_sync_after_restore(db: sqlite3.Connection) -> None:
     _meta_set(db, "cloud_sync_enabled", "0")
     _meta_set(db, "cloud_sync_paused_reason", "RESTORED_BACKUP")
     _meta_set(db, "cloud_sync_paused_at", vietnam_now())
+    # An old backup must not overwrite the Cloud's newer balances either.
+    _meta_set(db, "cloud_fund_align_blocked", "1")
     tables = {
         row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
@@ -370,9 +373,10 @@ def enqueue_sale_order(db: sqlite3.Connection, order_id: int) -> str | None:
     )
 
 
-def enqueue_catalog_row(db: sqlite3.Connection, table: str, row_id: int) -> str | None:
-    if suppress_outbox.get() or not _is_enabled(db):
-        return None
+def _catalog_snapshot(
+    db: sqlite3.Connection, table: str, row_id: int
+) -> tuple[str, dict[str, Any], int] | None:
+    """Return (entity_uid, payload, expected_version) for a catalog row as it is now."""
     row = db.execute(f'SELECT * FROM "{table}" WHERE id = ?', (row_id,)).fetchone()
     if row is None:
         return None
@@ -388,7 +392,13 @@ def enqueue_catalog_row(db: sqlite3.Connection, table: str, row_id: int) -> str 
     record.pop("id", None)
     record.pop("sync_uid", None)
     record.pop("updated_at", None)
+    if table == "fund_accounts":
+        # Balances travel with the vouchers; a copy here would count queued sales twice.
+        record.pop("current_balance", None)
     payload: dict[str, Any] = {"table": table, "local_id": int(row_id), "record": record}
+    if table == "menu_item_options":
+        # Lets the Cloud reject this row when a manager edited the dish on the web after this point.
+        payload["known_seq"] = int(_meta_get(db, "cloud_sync_last_seq", "0") or "0")
     if table == "items":
         payload["conversions"] = [
             {
@@ -401,13 +411,34 @@ def enqueue_catalog_row(db: sqlite3.Connection, table: str, row_id: int) -> str 
                 (row_id,),
             )
         ]
+    return uid, payload, max(1, row_version - 1)
+
+
+def enqueue_catalog_row(db: sqlite3.Connection, table: str, row_id: int) -> str | None:
+    if suppress_outbox.get() or not _is_enabled(db):
+        return None
+    snapshot = _catalog_snapshot(db, table, row_id)
+    if snapshot is None:
+        return None
+    uid, payload, expected_version = snapshot
     return enqueue_outbox(
         db,
         op_type="CATALOG_SYNC",
         entity_type=table.upper(),
         entity_uid=uid,
         payload=payload,
-        expected_version=max(1, row_version - 1),
+        expected_version=expected_version,
+    )
+
+
+def enqueue_menu_option_delete(db: sqlite3.Connection, option_id: int) -> str | None:
+    """Tell the Cloud that a cooking option was removed from a dish."""
+    return enqueue_outbox(
+        db,
+        op_type="CATALOG_SYNC",
+        entity_type="MENU_ITEM_OPTIONS",
+        entity_uid=f"menu_item_options-{int(option_id)}",
+        payload={"table": "menu_item_options", "local_id": int(option_id), "deleted": True},
     )
 
 
@@ -947,6 +978,29 @@ def _apply_manager_menu_update_event(event: dict[str, Any]) -> None:
         suppress_outbox.reset(token)
 
 
+def _paid_here_separately(db: sqlite3.Connection, order_id: int, body: dict[str, Any]) -> bool:
+    """True when this order has an active receipt made on this PC that the event does not know.
+
+    Receipts pulled from POS Mini keep its sync_uid; the PC's own have none or a backfilled one.
+    """
+    receipts = db.execute(
+        """
+        SELECT sync_uid, reference_code FROM fund_transactions
+        WHERE source_type = 'SALE' AND source_id = ? AND direction = 'IN' AND is_void = 0
+          AND (sync_uid IS NULL OR sync_uid LIKE 'legacy-%' OR sync_uid LIKE 'fund_transactions-%')
+        """,
+        (str(order_id),),
+    ).fetchall()
+    if not receipts:
+        return False
+    incoming = [ft for ft in body.get("fund_transactions") or [] if isinstance(ft, dict)]
+    known = {str(ft.get("sync_uid") or "") for ft in incoming}
+    known |= {str(ft.get("reference_code") or "") for ft in incoming}
+    known.add(str(body.get("payment_reference_code") or ""))
+    known.discard("")
+    return not any(r["sync_uid"] in known or r["reference_code"] in known for r in receipts)
+
+
 def _apply_mobile_pos_order_event(event: dict[str, Any]) -> None:
     """Apply a remote MOBILE_POS_ORDER_UPSERT event into local SQLite without printing or echoing."""
     body = event.get("payload") or {}
@@ -984,6 +1038,12 @@ def _apply_mobile_pos_order_event(event: dict[str, Any]) -> None:
                 and "version" in so_cols
                 and int(existing["version"] or 0) > incoming_version
             ):
+                return
+
+            if existing is not None and _paid_here_separately(db, int(existing["id"]), body):
+                # Both devices took this payment. Keep the PC order and its receipt together;
+                # the Cloud raises VERSION_CONFLICT when the PC's own copy is pushed.
+                logger.warning("Order %s was paid on both the PC and POS Mini; kept the PC payment.", order_code)
                 return
 
             order_time = str(body.get("order_time") or vietnam_now())
@@ -1105,6 +1165,12 @@ def _apply_mobile_pos_order_event(event: dict[str, Any]) -> None:
                         "print_to_kitchen": 0,
                         "stock_skipped": int(bool(line.get("stock_skipped", 0))),
                     }
+                    option_id = item_values["menu_item_option_id"]
+                    if option_id is not None and not db.execute(
+                        "SELECT 1 FROM menu_item_options WHERE id = ?", (option_id,)
+                    ).fetchone():
+                        # Removed on the PC meanwhile; the line keeps its name and price snapshot.
+                        item_values["menu_item_option_id"] = None
                     line_cols = [col for col in item_values if col in soi_cols]
                     line_placeholders = ", ".join("?" for _ in line_cols)
                     item_cur = db.execute(
@@ -1254,6 +1320,7 @@ class CloudSyncWorker:
         self._backoff = BACKOFF_MIN_SECONDS
         self._next_wakeup_override: float | None = None
         self._row_retry_after: dict[int, float] = {}
+        self._funds_dirty = True
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -1507,7 +1574,7 @@ class CloudSyncWorker:
                 since_seq = int(_meta_get(db, "cloud_sync_last_seq", "0") or "0")
 
             code, pull = self._http_json(
-                "GET", url, token, f"/api/cloud-sync/pull?since_seq={since_seq}&limit=100"
+                "GET", url, token, f"/api/cloud-sync/pull?since_seq={since_seq}&limit={PULL_LIMIT}"
             )
             if code != 200:
                 raise RuntimeError(str(pull.get("detail") or f"Pull HTTP {code}"))
@@ -1534,7 +1601,10 @@ class CloudSyncWorker:
                 if ev_seq > max_seq:
                     max_seq = ev_seq
 
-            latest_seq = max(max_seq, int(pull.get("latest_seq") or 0))
+            latest_seq = max_seq
+            if len(pull.get("events") or []) < PULL_LIMIT:
+                # A full page may have more behind it; jumping to the end would skip those events.
+                latest_seq = max(max_seq, int(pull.get("latest_seq") or 0))
             open_conflicts = int(pull.get("open_conflicts") or 0)
             if pull.get("quota_mode") in ("NORMAL", "CONSERVE", "PROTECT"):
                 self._quota_mode = str(pull["quota_mode"])
@@ -1542,6 +1612,10 @@ class CloudSyncWorker:
                 self._last_activity_mono = time.monotonic()
             with closing(connect()) as db, db:
                 _meta_set(db, "cloud_sync_last_seq", str(latest_seq))
+            if any_succeeded or (pull.get("events") or []):
+                self._funds_dirty = True
+            if self._funds_dirty and self._align_fund_balances(url, token):
+                self._funds_dirty = False
 
             if affected_items:
                 from .cost_recipes import refresh_cost_alerts_for_items
@@ -1566,6 +1640,34 @@ class CloudSyncWorker:
             return self.status()
         finally:
             self._lock.release()
+
+    def _align_fund_balances(self, url: str, token: str) -> bool:
+        """Correct drifted Cloud fund balances, only once every money movement is on both sides."""
+        with closing(connect()) as db, db:
+            db.execute("BEGIN")
+            if _meta_get(db, "cloud_fund_align_blocked") == "1" or db.execute(
+                """
+                SELECT 1 FROM sync_outbox
+                WHERE status IN ('PENDING', 'FAILED')
+                  AND op_type IN ('SALE_ORDER_SYNC', 'PURCHASE_RECEIPT_SYNC', 'FUND_TX_SYNC')
+                LIMIT 1
+                """
+            ).fetchone():
+                return False
+            body = {
+                "since_seq": int(_meta_get(db, "cloud_sync_last_seq", "0") or "0"),
+                "fund_balances": {
+                    str(r[0]): int(r[1])
+                    for r in db.execute("SELECT id, current_balance FROM fund_accounts ORDER BY id")
+                },
+            }
+        try:
+            code, resp = self._http_json("POST", url, token, "/api/cloud-sync/align-funds", body)
+        except Exception as exc:
+            logger.warning("Could not align Cloud fund balances: %s", exc)
+            return False
+        # Any refusal (such as a Worker that is not updated yet) waits for the next money movement.
+        return code != 200 or bool(resp.get("aligned"))
 
     def status(self) -> dict[str, Any]:
         with closing(connect()) as db:
@@ -1664,6 +1766,26 @@ def _collect_positive_int(target: set[int], value: Any) -> None:
         target.add(num)
 
 
+def _refresh_catalog_outbox_row(db: sqlite3.Connection, row_id: int, payload: dict[str, Any]) -> None:
+    """Resend the row as it is now, so a repair never restores an old price or name."""
+    table = str(payload.get("table") or "")
+    local_id = payload.get("local_id")
+    if not table.replace("_", "").isalpha() or not isinstance(local_id, int):
+        return
+    snapshot = _catalog_snapshot(db, table, local_id)
+    if snapshot is not None:
+        fresh, expected_version = snapshot[1], snapshot[2]
+    elif table == "menu_item_options":
+        fresh, expected_version = {"table": table, "local_id": local_id, "deleted": True}, None
+    else:
+        return
+    encoded = _canonical_json(fresh)
+    db.execute(
+        "UPDATE sync_outbox SET payload_json = ?, payload_hash = ?, expected_version = ? WHERE id = ?",
+        (encoded, _sha256_hex(encoded), expected_version, row_id),
+    )
+
+
 @router.post("/repair-outbox", dependencies=[Depends(_local_only)])
 def repair_cloud_sync_outbox() -> dict[str, Any]:
     """Re-enqueue missing prerequisite catalog rows and reset FAILED/FK-blocked outbox entries."""
@@ -1703,6 +1825,9 @@ def repair_cloud_sync_outbox() -> dict[str, Any]:
             except ValueError:
                 payload = {}
             if not isinstance(payload, dict):
+                continue
+            if row["op_type"] == "CATALOG_SYNC" and not payload.get("deleted"):
+                _refresh_catalog_outbox_row(db, row_id, payload)
                 continue
 
             _collect_positive_int(needed["fund_transaction_categories"], payload.get("category_id"))

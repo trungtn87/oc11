@@ -1156,3 +1156,149 @@ def test_enqueue_catalog_row_without_sync_uid_and_mobile_ref_collision(tmp_path:
         assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE sync_uid = 'sale-ft-MB000099-PT-20270102-001'").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' AND entity_type IN ('SERVICE_OPTIONS', 'MENU_ITEM_OPTIONS')").fetchone()[0] == 2
         assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' AND entity_uid = 'menu_item_options-98'").fetchone()[0] == 1
+
+
+def _enabled_db(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OC11_DB_PATH", str(tmp_path / "sync.db"))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+    with connect() as db, db:
+        _seed_basic(db)
+        for key, value in (("enabled", "1"), ("url", "https://example.workers.dev"), ("token", "tok")):
+            cloud_sync._meta_set(db, f"cloud_sync_{key}", value)
+        db.execute("INSERT INTO units (id, name, is_active) VALUES (3, 'Đĩa', 1)")
+        db.execute("INSERT INTO menu_groups (id, name, display_order, is_active) VALUES (1, 'Hải sản', 1, 1)")
+        db.execute("INSERT INTO service_options (id, name) VALUES (5, 'Me')")
+
+
+def _catalog_outbox() -> list[tuple[str, dict]]:
+    with connect() as db, db:
+        rows = [
+            (r["entity_type"], json.loads(r["payload_json"]))
+            for r in db.execute("SELECT * FROM sync_outbox WHERE status = 'PENDING' ORDER BY id")
+        ]
+        db.execute("UPDATE sync_outbox SET status = 'SYNCED'")
+    return rows
+
+
+def test_menu_options_sync_after_their_dish_and_removal_is_sent(tmp_path: Path, monkeypatch) -> None:
+    from backend.app import cost_recipes, menu
+
+    _enabled_db(tmp_path, monkeypatch)
+    dish = dict(name="Ốc", menu_group_id=1, sale_unit_id=3, base_price=60000, display_order=1, is_active=True)
+    option = dict(service_option_id=5, extra_price=10000, display_order=1, is_active=True, components=[])
+    item = menu.create_menu_item(menu.MenuItemInput(**dish, options=[option]))
+    rows = _catalog_outbox()
+    assert [t for t, _ in rows] == ["MENU_ITEMS", "SERVICE_OPTIONS", "MENU_ITEM_OPTIONS"]
+    option_id = rows[2][1]["local_id"]
+    assert rows[2][1]["known_seq"] == 0
+
+    menu.update_menu_item(item.id, menu.MenuItemInput(**dish, options=[]))
+    assert ("MENU_ITEM_OPTIONS", {"table": "menu_item_options", "local_id": option_id, "deleted": True}) in _catalog_outbox()
+
+    cost_recipes.update_service_option(5, cost_recipes.ServiceOptionInput(name="Me cay"))
+    rows = _catalog_outbox()
+    assert [(t, p["record"]["name"]) for t, p in rows] == [("SERVICE_OPTIONS", "Me cay")]
+
+
+def test_repair_resends_the_current_option_price(tmp_path: Path, monkeypatch) -> None:
+    _enabled_db(tmp_path, monkeypatch)
+    with connect() as db, db:
+        db.execute("INSERT INTO menu_items (id, name, menu_group_id, sale_unit_id, base_price) VALUES (1, 'Ốc', 1, 3, 60000)")
+        db.execute("INSERT INTO menu_item_options (id, menu_item_id, service_option_id, extra_price) VALUES (98, 1, 5, 10000)")
+        cloud_sync.enqueue_catalog_row(db, "menu_item_options", 98)
+        db.execute("UPDATE sync_outbox SET status = 'FAILED'")
+        db.execute("UPDATE menu_item_options SET extra_price = 15000 WHERE id = 98")
+    cloud_sync.repair_cloud_sync_outbox()
+    assert [p["record"]["extra_price"] for _, p in _catalog_outbox()] == [15000]
+
+
+def test_order_paid_on_both_devices_keeps_the_pc_order_and_receipt_together(tmp_path: Path, monkeypatch) -> None:
+    _enabled_db(tmp_path, monkeypatch)
+    with connect() as db, db:
+        order_id = db.execute(
+            """INSERT INTO sales_orders (order_code, order_time, business_day, status, order_type, total_amount,
+                   settlement_status, fund_account_id, payment_reference_code, version, sync_uid)
+               VALUES ('BH000001', '2027-01-02T18:00:00', '2027-01-02', 'PAID', 'TAKEAWAY', 250000, 'PAID', 1, 'PT-1', 4, 'so-1')"""
+        ).lastrowid
+        db.execute(
+            """INSERT INTO fund_transactions (fund_account_id, transaction_time, business_day, transaction_type,
+                   direction, amount, source_type, source_id, reference_code, is_void)
+               VALUES (1, '2027-01-02T18:00:00', '2027-01-02', 'NORMAL', 'IN', 250000, 'SALE', ?, 'PT-1', 0)""",
+            (str(order_id),),
+        )
+        before = [tuple(r) for r in db.execute("SELECT id, current_balance FROM fund_accounts ORDER BY id")]
+    for version, status in ((4, "PAID"), (5, "VOID")):
+        cloud_sync._apply_mobile_pos_order_event({
+            "server_seq": version, "entity_uid": "so-1",
+            "payload": {
+                "order_code": "BH000001", "sync_uid": "so-1", "order_time": "2027-01-02T18:00:00",
+                "status": status, "order_type": "TAKEAWAY", "fund_account_id": 2, "total_amount": 250000,
+                "payment_reference_code": "PT-MB-1", "version": version, "items": [],
+                "fund_transactions": [] if status == "VOID" else [{
+                    "sync_uid": "sale-ft-BH000001-PT-MB-1", "fund_account_id": 2, "direction": "IN",
+                    "amount": 250000, "reference_code": "PT-MB-1",
+                }],
+            },
+        })
+    with connect() as db:
+        order = db.execute("SELECT status, fund_account_id, payment_reference_code FROM sales_orders").fetchone()
+        assert tuple(order) == ("PAID", 1, "PT-1")
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions").fetchone()[0] == 1
+        assert [tuple(r) for r in db.execute("SELECT id, current_balance FROM fund_accounts ORDER BY id")] == before
+
+
+def test_mobile_line_with_a_removed_option_does_not_block_pulling(tmp_path: Path, monkeypatch) -> None:
+    _enabled_db(tmp_path, monkeypatch)
+    with connect() as db, db:
+        db.execute("INSERT INTO menu_items (id, name, menu_group_id, sale_unit_id, base_price) VALUES (1, 'Ốc', 1, 3, 60000)")
+    cloud_sync._apply_mobile_pos_order_event({
+        "server_seq": 1, "entity_uid": "mb-1",
+        "payload": {
+            "order_code": "MB000001", "order_time": "2027-01-02T18:00:00", "status": "OPEN", "version": 1,
+            "items": [{"menu_item_id": 1, "menu_item_option_id": 999, "item_name_snapshot": "Ốc",
+                       "option_name_snapshot": "Me", "quantity": 1, "unit_price": 1, "line_total": 1}],
+        },
+    })
+    with connect() as db:
+        line = db.execute("SELECT menu_item_option_id, option_name_snapshot FROM sales_order_items").fetchone()
+        assert tuple(line) == (None, "Me")
+
+
+def test_fund_balances_align_only_when_all_money_moves_are_synced(tmp_path: Path, monkeypatch) -> None:
+    _enabled_db(tmp_path, monkeypatch)
+    sent: list[dict] = []
+    events: list[dict] = []
+
+    def transport(method, url, headers, body, timeout):
+        if url.endswith("/align-funds"):
+            sent.append(json.loads(body))
+            return 200, {}, b'{"aligned": true}'
+        return 200, {}, json.dumps({"latest_seq": 500, "open_conflicts": 0, "events": events}).encode()
+
+    worker = cloud_sync.CloudSyncWorker(transport=transport)
+    with connect() as db, db:
+        db.execute("INSERT INTO sync_outbox (client_sync_id, op_type, entity_type, entity_uid, payload_json, payload_hash, occurred_at, status) "
+                   "VALUES ('f1', 'FUND_TX_SYNC', 'FUND_TRANSACTION', 'x', '{}', 'h', '2027-01-02T18:00:00', 'FAILED')")
+    worker.sync_once()
+    assert sent == []  # a failed voucher is in the PC balance but not on the Cloud
+    with connect() as db, db:
+        db.execute("DELETE FROM sync_outbox")
+        balance = db.execute("SELECT current_balance FROM fund_accounts WHERE id = 1").fetchone()[0]
+    worker.sync_once()
+    worker.sync_once()
+    assert len(sent) == 1 and sent[0]["since_seq"] == 500 and sent[0]["fund_balances"]["1"] == balance
+
+    # A full page of events must not jump to the end and skip the rest.
+    with connect() as db, db:
+        cloud_sync._meta_set(db, "cloud_sync_last_seq", "0")
+    events.extend({"server_seq": n, "op_type": "OTHER", "payload": {}} for n in range(1, cloud_sync.PULL_LIMIT + 1))
+    worker.sync_once()
+    with connect() as db, db:
+        assert cloud_sync._meta_get(db, "cloud_sync_last_seq") == str(cloud_sync.PULL_LIMIT)
+        cloud_sync.pause_cloud_sync_after_restore(db)
+        cloud_sync._meta_set(db, "cloud_sync_enabled", "1")
+    count = len(sent)
+    worker._funds_dirty = True
+    worker.sync_once()
+    assert len(sent) == count  # an old backup never overwrites newer Cloud balances
