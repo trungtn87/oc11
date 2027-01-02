@@ -47,6 +47,11 @@ _CASHIER = {
     ("POST", "/api/pos/orders/{order_id}/print-estimate"),
     ("POST", "/api/pos/orders/{order_id}/print-receipt"),
     ("POST", "/api/backup/pos-reports"),
+    ("GET", "/api/pos/attendance/day"),
+    ("PUT", "/api/pos/attendance/day"),
+    ("GET", "/api/pos/salary-advances/today"),
+    ("POST", "/api/pos/salary-advances"),
+    ("DELETE", "/api/pos/salary-advances/{transaction_id}"),
     ("GET", "/api/cloud-sync/status"),
     ("POST", "/api/cloud-sync/sync-now"),
 }

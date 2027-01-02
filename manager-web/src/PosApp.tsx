@@ -233,7 +233,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
-  const [attendanceOpen, setAttendanceOpen] = useState(false);
+  const [attendanceTab, setAttendanceTab] = useState<"attendance" | "advance" | null>(null);
   const [quickAction, setQuickAction] = useState<PosQuickAction>(null);
   const [dashboardRevision, setDashboardRevision] = useState(0);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
@@ -1292,7 +1292,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         <PosUtilityMenu
           dark={posTheme === "dark"}
           onToggleTheme={onToggleTheme}
-          onAttendance={() => setAttendanceOpen(true)}
+          onAttendance={() => setAttendanceTab("attendance")}
+          onAdvance={() => setAttendanceTab("advance")}
           onTransfer={() => setQuickAction("TRANSFER")}
           onPurchase={() => setQuickAction("PURCHASE")}
           onKitchen={() => setKitchenSettingsOpen(true)}
@@ -1653,7 +1654,13 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         </div>
       </Modal>
 
-      {attendanceOpen && <PosAttendance onClose={() => setAttendanceOpen(false)} />}
+      {attendanceTab && (
+        <PosAttendance
+          initialTab={attendanceTab}
+          onClose={() => setAttendanceTab(null)}
+          onAdvanceChanged={() => setDashboardRevision((current) => current + 1)}
+        />
+      )}
       <PosQuickActions
         action={quickAction}
         onClose={() => setQuickAction(null)}

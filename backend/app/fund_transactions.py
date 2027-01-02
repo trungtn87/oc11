@@ -1149,6 +1149,39 @@ def void_purchase_batch(transaction_id: int) -> PurchaseBatchDetail:
     return batch
 
 
+def void_voucher_in_tx(
+    connection: sqlite3.Connection,
+    voucher: sqlite3.Row,
+    *,
+    allow_closed_day: bool = False,
+    closed_day_reason: str | None = None,
+) -> None:
+    """Void a validated manual NORMAL voucher inside an open write transaction."""
+    transaction_id = int(voucher["id"])
+    ensure_business_day_open(
+        connection, voucher["business_day"],
+        allow_closed_day=allow_closed_day,
+        override_reason=closed_day_reason,
+        entity_type="FUND_TRANSACTION_VOID",
+        entity_id=str(transaction_id),
+    )
+    account = get_account(connection, voucher["fund_account_id"])
+    delta = voucher["amount"] if voucher["direction"] == "IN" else -voucher["amount"]
+    new_balance = int(account["current_balance"]) - delta
+    ensure_nonnegative_balance(account, new_balance)
+    connection.execute(
+        "UPDATE fund_accounts SET current_balance = ? WHERE id = ?",
+        (new_balance, account["id"]),
+    )
+    connection.execute(
+        "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
+        (transaction_id,),
+    )
+    record(connection, "VOUCHER_VOID", "VOUCHER", transaction_id, code=voucher["reference_code"],
+           amount=voucher["amount"], direction=voucher["direction"])
+    enqueue_fund_tx(connection, transaction_id, "VOID")
+
+
 @router.delete("/{transaction_id}")
 def void_fund_voucher(
     transaction_id: int,
@@ -1159,28 +1192,11 @@ def void_fund_voucher(
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         voucher = editable_voucher(connection, transaction_id)
-        ensure_business_day_open(
-            connection, voucher["business_day"],
+        void_voucher_in_tx(
+            connection, voucher,
             allow_closed_day=allow_closed_day,
-            override_reason=closed_day_reason,
-            entity_type="FUND_TRANSACTION_VOID",
-            entity_id=str(transaction_id),
+            closed_day_reason=closed_day_reason,
         )
-        account = get_account(connection, voucher["fund_account_id"])
-        delta = voucher["amount"] if voucher["direction"] == "IN" else -voucher["amount"]
-        new_balance = int(account["current_balance"]) - delta
-        ensure_nonnegative_balance(account, new_balance)
-        connection.execute(
-            "UPDATE fund_accounts SET current_balance = ? WHERE id = ?",
-            (new_balance, account["id"]),
-        )
-        connection.execute(
-            "UPDATE fund_transactions SET is_void = 1 WHERE id = ?",
-            (transaction_id,),
-        )
-        record(connection, "VOUCHER_VOID", "VOUCHER", transaction_id, code=voucher["reference_code"],
-               amount=voucher["amount"], direction=voucher["direction"])
-        enqueue_fund_tx(connection, transaction_id, "VOID")
         connection.commit()
 
     notify_cloud_sync()

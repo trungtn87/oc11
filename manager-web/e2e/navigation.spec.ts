@@ -62,7 +62,7 @@ test("POS utilities work with keyboard, pointer and a short screen", async ({ pa
   const popup = page.getByRole("group", { name: "Tiện ích POS" });
   await trigger.press("ArrowDown");
   const buttons = popup.getByRole("button");
-  await expect(buttons).toHaveCount(8);
+  await expect(buttons).toHaveCount(9);
   await expect(buttons.first()).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(buttons.last()).toBeFocused();
@@ -88,15 +88,18 @@ test("POS utilities work with keyboard, pointer and a short screen", async ({ pa
 test("each POS shortcut closes the popup and opens its original dialog", async ({ page }) => {
   await page.context().route("**/api/**", route => {
     const path = new URL(route.request().url()).pathname;
-    const json = path === "/api/pos/attendance/day" ? { work_date: "2026-10-05", rows: [] }
-      : path === "/api/pos/settings" ? { kitchen_printer_name: "", cashier_printer_name: "" }
-      : [];
+    const json = path === "/api/pos/attendance/day"
+      ? { work_date: "2026-10-05", shift_start: "08:00", default_present: false, default_from: "2027-01-01", rows: [] }
+      : path === "/api/pos/salary-advances/today"
+        ? { work_date: "2026-10-05", employees: [], accounts: [], advances: [], total_amount: 0 }
+        : path === "/api/pos/settings" ? { kitchen_printer_name: "", cashier_printer_name: "" }
+        : [];
     return route.fulfill({ json });
   });
   await openAsManager(page, "/?mode=pos");
   const trigger = page.getByRole("button", { name: "Menu", exact: true });
   const popup = page.getByRole("group", { name: "Tiện ích POS" });
-  for (const name of ["Chấm công", "Chuyển tiền đi chợ", "Nhập hàng nhanh", "Cấu hình in bếp", "Cài đặt máy in"]) {
+  for (const name of ["Chấm công", "Ứng lương", "Chuyển tiền đi chợ", "Nhập hàng nhanh", "Cấu hình in bếp", "Cài đặt máy in"]) {
     await trigger.click();
     await popup.getByRole("button", { name, exact: true }).click();
     await expect(popup).toBeHidden();
