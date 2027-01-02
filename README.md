@@ -124,7 +124,9 @@ Khi kiểm nhiều mặt hàng, để trống những dòng chưa kiểm. Nhập
 
 ### Cần đặt hàng
 
-Trong **Web quản lý → Hàng hóa & kho → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Để trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
+Trong **Web quản lý → Hàng hóa & kho → Danh sách hàng hóa**, mở một mặt hàng và nhập **Tồn tối thiểu** và **Tồn mục tiêu** theo đơn vị mặc định. Dùng `1,5` hoặc `1.5` cho một thùng rưỡi. Nếu mỗi thùng có 24 lon, mức tối thiểu `1,5` thùng là 36 lon và mục tiêu `2,5` thùng là 60 lon. Kiểm tra lại các mức từng nhập bằng dấu phẩy trên bản cũ vì bản cập nhật giữ nguyên số lượng đã lưu.
+
+Nhập `0` ở mức tối thiểu để cảnh báo khi tồn bằng 0 hoặc âm. Xóa trống mức tối thiểu để tắt cảnh báo. Nếu bỏ trống mục tiêu, hệ thống dùng mức tối thiểu để tính lượng cần mua.
 
 Mở **Hàng hóa & kho → Cần đặt hàng** hoặc bấm số mặt hàng sắp hết ở **Tổng quan**. Hàng đang dùng và có theo dõi tồn sẽ xuất hiện khi tồn kho bằng hoặc dưới mức tối thiểu. Ví dụ, còn 24 lon, mục tiêu 60 lon và lần nhập gần nhất là thùng 24 lon thì cần thêm 36 lon, tương ứng 2 thùng. Nếu chưa có phiếu nhập hợp lệ, trang chỉ hiện lượng thiếu theo đơn vị nhỏ nhất.
 

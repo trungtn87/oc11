@@ -1,8 +1,8 @@
 import { openAsManager } from "./signedIn";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-test("manager edits reorder levels in the default unit and can clear them", async ({ page }) => {
+async function openCatalog(page: Page) {
   const group = { id: 1, name: "Đồ uống", is_active: true };
   const units = [{ id: 1, name: "lon", is_active: true }, { id: 2, name: "thùng", is_active: true }];
   const item = {
@@ -17,6 +17,10 @@ test("manager edits reorder levels in the default unit and can clear them", asyn
     const path = new URL(req.url()).pathname;
     if (path === "/api/units") return route.fulfill({ json: units });
     if (path === "/api/item-groups") return route.fulfill({ json: [group] });
+    if (path === "/api/items" && req.method() === "POST") {
+      saves.push(req.postDataJSON());
+      return route.fulfill({ status: 201, json: { id: 2, ...req.postDataJSON() } });
+    }
     if (path === "/api/items") return route.fulfill({ json: [item] });
     if (path === "/api/items/1" && req.method() === "PUT") {
       saves.push(req.postDataJSON());
@@ -29,6 +33,11 @@ test("manager edits reorder levels in the default unit and can clear them", asyn
   await menu.getByText("Hàng hóa & kho", { exact: true }).click();
   await menu.getByText("Danh sách hàng hóa").click();
   const edit = page.getByRole("button", { name: "Sửa", exact: true });
+  return { edit, saves };
+}
+
+test("manager edits reorder levels in the default unit and can clear them", async ({ page }) => {
+  const { edit, saves } = await openCatalog(page);
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Sửa hàng hóa" });
   const min = dialog.getByLabel("Tồn tối thiểu (thùng)");
@@ -51,6 +60,79 @@ test("manager edits reorder levels in the default unit and can clear them", asyn
   await save.click();
   await expect(dialog).toBeHidden();
   expect(saves[1]).toMatchObject({ min_stock_quantity: null, target_stock_quantity: null });
+});
+
+test("comma reorder levels keep their quantities when the default pack changes", async ({ page }) => {
+  const { edit, saves } = await openCatalog(page);
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Sửa hàng hóa" });
+  const min = dialog.getByLabel("Tồn tối thiểu (thùng)");
+  const target = dialog.getByLabel("Tồn mục tiêu (thùng)");
+  const save = dialog.getByRole("button", { name: /Lưu$/ });
+  await min.clear();
+  await min.pressSequentially("1,5");
+  await target.fill("2,5");
+  await target.blur();
+  await expect(min).toHaveValue("1,5");
+  await expect(target).toHaveValue("2,5");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(saves[0]).toMatchObject({ min_stock_quantity: 36, target_stock_quantity: 60 });
+  await edit.click();
+  await expect(min).toHaveValue("1.5");
+  await expect(target).toHaveValue("2.5");
+  await target.fill("3,5");
+  const factor = dialog.getByLabel("Hệ số quy đổi thùng");
+  await factor.clear();
+  await expect(save).toBeDisabled();
+  await factor.fill("12");
+  await expect(min).toHaveValue("3");
+  await expect(target).toHaveValue("7");
+  await dialog.locator(".ant-select:has(#default_unit_id) .ant-select-selector").click();
+  await page.locator(".ant-select-item-option:visible").filter({ hasText: /^lon$/ }).click();
+  await expect(dialog.getByLabel("Tồn tối thiểu (lon)")).toHaveValue("36");
+  await expect(dialog.getByLabel("Tồn mục tiêu (lon)")).toHaveValue("84");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(saves[1]).toMatchObject({ default_unit_id: 1, min_stock_quantity: 36, target_stock_quantity: 84 });
+});
+
+test("invalid stock levels cannot reuse saved numbers or clear a warning", async ({ page }) => {
+  const { edit, saves } = await openCatalog(page);
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Sửa hàng hóa" });
+  const save = dialog.getByRole("button", { name: /Lưu$/ });
+  const min = dialog.getByLabel("Tồn tối thiểu (thùng)");
+  const target = dialog.getByLabel("Tồn mục tiêu (thùng)");
+  for (const value of ["1,5x", "-1", "1,2.3", "1e3", "2,", "9007199254740993", "900719925474099", " "]) {
+    await min.fill(value);
+    await min.blur();
+    await expect(min).toHaveValue(value);
+    await expect(min).toHaveAttribute("aria-invalid", "true");
+    await expect(save).toBeDisabled();
+  }
+  await min.fill("0");
+  await target.fill("2 thùng");
+  await target.press("Enter");
+  await expect(target).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  expect(saves).toEqual([]);
+  await target.clear();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(saves).toEqual([expect.objectContaining({ min_stock_quantity: 0, target_stock_quantity: null })]);
+});
+
+test("new items accept decimal reorder levels with either separator", async ({ page }) => {
+  const { saves } = await openCatalog(page);
+  await page.getByRole("button", { name: /Thêm hàng hóa/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Thêm hàng hóa" });
+  await dialog.getByLabel("Tên hàng hóa").fill("Nước cốt");
+  await dialog.getByLabel("Tồn tối thiểu (lon)").fill("0,25");
+  await dialog.getByLabel("Tồn mục tiêu (lon)").fill("1.5");
+  await dialog.getByRole("button", { name: /Lưu$/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(saves).toEqual([expect.objectContaining({ min_stock_quantity: 0.25, target_stock_quantity: 1.5 })]);
 });
 
 test("manager dashboard links to a read-only supplier list with text and CSV export", async ({ page, context }) => {

@@ -1,6 +1,6 @@
 import { buildItemPayload, ensureDefaultRow, ensureSmallestRow, stockLevelBinding, type InventoryItemForm, type ConversionDraft } from "./itemConversions";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, Form, Input, InputNumber, message, Modal, Select, Switch, Table, Tag, Typography } from "antd";
+import { Button, Card, Form, Input, message, Modal, Select, Switch, Table, Tag, Typography } from "antd";
 import type { TableProps } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { createInventoryItem, createItemGroup, createUnit, getInventoryItems, getItemGroups, getUnits, setItemStockTracking, updateInventoryItem } from "./api";
@@ -20,6 +20,42 @@ type UnitForm = {
   is_active: boolean;
 };
 
+// Saved numbers are already in the smallest unit. Keep an edit with the pack
+// size at the time of entry so changing the pack never rescales that quantity.
+type StockLevel = number | null | { text: string; factor: number | null };
+type ItemEditor = Omit<InventoryItemForm, "min_stock_quantity" | "target_stock_quantity"> & {
+  min_stock_quantity?: StockLevel;
+  target_stock_quantity?: StockLevel;
+};
+
+// null clears the level. undefined represents invalid input and must not be sent.
+function readLevel(level?: StockLevel) {
+  if (level == null || typeof level === "number") return level ?? null;
+  const amount = parseQuantity(level.text);
+  if (amount === null || !level.factor) return undefined;
+  const quantity = stockLevelBinding(level.factor).normalize(amount);
+  if (quantity === null || quantity > Number.MAX_SAFE_INTEGER || (quantity === 0 && amount > 0)) return undefined;
+  return quantity;
+}
+
+function levelField(factor: number | null) {
+  return {
+    normalize: (text: string): StockLevel => text === "" ? null : { text, factor },
+    getValueProps: (level?: StockLevel) => {
+      const quantity = readLevel(level);
+      if (level != null && typeof level === "object" && (level.factor === factor || quantity === undefined)) {
+        return { value: level.text };
+      }
+      const { value } = stockLevelBinding(factor).getValueProps(quantity);
+      return { value: value === null ? "" : quantityText.format(value) };
+    },
+    rules: [{
+      validator: async (_: unknown, level?: StockLevel) => {
+        if (readLevel(level) === undefined) throw new Error("Nhập số không âm, ví dụ 1,5 hoặc 1.5.");
+      }
+    }]
+  };
+}
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -40,7 +76,7 @@ export default function InventoryItemsPage() {
   const [quickGroupOpen, setQuickGroupOpen] = useState(false);
   const [quickUnitOpen, setQuickUnitOpen] = useState(false);
   const [quickSaving, setQuickSaving] = useState(false);
-  const [form] = Form.useForm<InventoryItemForm>();
+  const [form] = Form.useForm<ItemEditor>();
   const [quickGroupForm] = Form.useForm<GroupForm>();
   const [quickUnitForm] = Form.useForm<UnitForm>();
   const [messageApi, messageContext] = message.useMessage();
@@ -317,7 +353,12 @@ export default function InventoryItemsPage() {
   const saveItem = async () => {
     try {
       const values = await form.validateFields();
-      const payload = buildItemPayload(values, conversions, unitLabel);
+      const minimum = readLevel(values.min_stock_quantity);
+      const target = readLevel(values.target_stock_quantity);
+      if (minimum === undefined || target === undefined) return;
+      const payload = buildItemPayload({
+        ...values, min_stock_quantity: minimum, target_stock_quantity: target
+      }, conversions, unitLabel);
       setSaving(true);
 
       if (editingItem) {
@@ -410,7 +451,9 @@ export default function InventoryItemsPage() {
   const selectedDefaultUnitId = Form.useWatch("default_unit_id", form);
   const factor = conversions.find(row => row.unit_id === selectedDefaultUnitId)?.quantity_in_smallest_unit ?? null;
   const invalidConversion = conversions.find(row => row.quantity_in_smallest_unit === null);
-  const levelBinding = stockLevelBinding(factor);
+  const levelBinding = levelField(factor);
+  const minimum = readLevel(Form.useWatch("min_stock_quantity", form));
+  const target = readLevel(Form.useWatch("target_stock_quantity", form));
   const unit = selectedDefaultUnitId ? unitLabel(selectedDefaultUnitId) : "";
 
   return (
@@ -496,13 +539,13 @@ export default function InventoryItemsPage() {
         width={665}
         title={editingItem ? "Sửa hàng hóa" : "Thêm hàng hóa"}
         okText="Lưu"
-        okButtonProps={{ disabled: Boolean(invalidConversion) }}
+        okButtonProps={{ disabled: Boolean(invalidConversion) || minimum === undefined || target === undefined }}
         cancelText="Hủy"
         confirmLoading={saving}
         onCancel={closeModal}
         onOk={() => void saveItem()}
       >
-        <Form<InventoryItemForm>
+        <Form<ItemEditor>
           form={form}
           layout="vertical"
           className="item-form"
@@ -609,10 +652,10 @@ export default function InventoryItemsPage() {
 
           <div className="item-form-grid">
             <Form.Item label={`Tồn tối thiểu (${unit})`} name="min_stock_quantity" {...levelBinding}>
-              <InputNumber style={{ width: "100%" }} disabled={!factor} placeholder="Không cảnh báo" />
+              <Input inputMode="decimal" disabled={!factor} placeholder="Không cảnh báo" />
             </Form.Item>
             <Form.Item label={`Tồn mục tiêu (${unit})`} name="target_stock_quantity" {...levelBinding}>
-              <InputNumber style={{ width: "100%" }} disabled={!factor} placeholder="Dùng mức tối thiểu" />
+              <Input inputMode="decimal" disabled={!factor} placeholder="Dùng mức tối thiểu" />
             </Form.Item>
           </div>
           <Typography.Paragraph type="secondary">
