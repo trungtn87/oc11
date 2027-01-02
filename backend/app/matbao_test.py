@@ -58,7 +58,8 @@ async def login_input(request: Request):
 def login(orders: bool = False, creds=Depends(login_input)):
     account = hashlib.sha256((creds["MST"] + "\n" + creds["TDNhap"]).encode()).hexdigest()
     token = mb.login(creds)
-    remaining = mb.remaining(token)
+    valid_year = mb.today().startswith("2026-")
+    remaining = mb.remaining(token) if valid_year else 0
     key = secrets.token_urlsafe(32)
     with _lock:
         now = time.monotonic()
@@ -73,7 +74,7 @@ def login(orders: bool = False, creds=Depends(login_input)):
                                 FROM matbao_demo_runs WHERE account=? AND (sales_order_id IS NOT NULL)=?
                                 ORDER BY id DESC LIMIT 30""", (account, orders)).fetchall()
         return {"key": key, "remaining": remaining, "history": [dict(row) for row in history],
-                "valid_year": mb.today().startswith("2026-"),
+                "valid_year": valid_year,
                 "orders": sale_choices(db, account) if orders else []}
 
 
@@ -104,7 +105,11 @@ def view(row):
 
 def check_template(session, day):
     if not day.startswith("2026-") or day != mb.today():
-        raise HTTPException(409, "Ngày lập không còn phù hợp với lượt thử 2C26MTT.")
+        raise HTTPException(
+            409,
+            "Mẫu 2C26MTT chỉ dùng trong năm 2026. Để phát hành thử năm hiện tại, "
+            "hãy cấu hình chế độ DEMO trong Cài đặt → Kết nối HĐĐT (einvoice.env).",
+        )
     if not mb.remaining(session.token):
         raise HTTPException(409, "DEMO chưa cấp mẫu 2 / C26MTT hoặc đã hết số.")
 
@@ -143,7 +148,11 @@ def preview_sale(body: OrderSelection, session=Depends(current)):
                 raise HTTPException(409, "Đơn đã gửi thử trên tài khoản khác. Hãy tra lại tại đó.")
             return view(previous)
         if not day.startswith("2026-"):
-            raise HTTPException(409, "Mẫu 2C26MTT chỉ dùng trong năm 2026.")
+            raise HTTPException(
+                409,
+                "Mẫu 2C26MTT chỉ dùng trong năm 2026. Để phát hành thử năm hiện tại, "
+                "hãy cấu hình chế độ DEMO trong Cài đặt → Kết nối HĐĐT (einvoice.env).",
+            )
         sale = paid_sale(db, body)
         ref = "OC11" + secrets.token_hex(8).upper()
         payload = mb.payload(ref, day, sale.payment, sale.lines, sale.discount, sale.discount_reason)
@@ -269,7 +278,7 @@ def issue(ref: str, body: Confirmation, session=Depends(current)):
         if session.orders:
             selection = OrderSelection(order_id=row["sales_order_id"], order_version=row["order_version"])
             sale = paid_sale(db, selection)
-            payload = mb.payload(ref, row["day"], sale.payment, sale.lines)
+            payload = mb.payload(ref, row["day"], sale.payment, sale.lines, sale.discount, sale.discount_reason)
             if (sale.code != row["order_code"] or sale.received != row["received"]
                     or payload != json.loads(row["payload"])):
                 raise HTTPException(409, "Đơn đã thay đổi. Xem trước lại trước khi gửi.")

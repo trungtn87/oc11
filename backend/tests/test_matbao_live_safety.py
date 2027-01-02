@@ -1,10 +1,12 @@
 """Direct issuing must stay consistent when a send fails, is rejected, or the order changes."""
+import base64
 import json
 import sqlite3
 
 import httpx
 import pytest
 
+from backend.app import database
 from backend.app import matbao_client as mb
 from backend.app import matbao_live
 from backend.tests.test_matbao_env import (
@@ -41,6 +43,21 @@ class Live:
                 raise self.create_error
             self.sent.append(body[0])
             return _FakeStreamResp(200, {"errorCode": 200, "data": [{"errorCode": 200, "data": self.invoice()}]})
+        if url.endswith("download-invoice"):
+            item = self.sent[-1]
+            inv = self.invoice()
+            xml = (
+                f"<HDon><DLHDon><TTChung><KHMSHDon>{item['KHMSHDon']}</KHMSHDon>"
+                f"<KHHDon>{item['KHHDon']}</KHHDon><SHDon>{inv['shDon']}</SHDon></TTChung>"
+                f"<TToan><TgTTTBSo>{item['TgTTTBSo']}</TgTTTBSo></TToan></DLHDon></HDon>"
+            ).encode("utf-8")
+            return _FakeStreamResp(200, {
+                "errorCode": 200,
+                "data": {
+                    "data_XML_Base64": base64.b64encode(xml).decode(),
+                    "data_PDF_Base64": base64.b64encode(b"%PDF-1.4 test").decode(),
+                },
+            })
         rows = [self.invoice()] if self.known and self.sent else []
         return _FakeStreamResp(200, {"errorCode": 200, "data": {"invoices": rows}})
 
@@ -241,3 +258,90 @@ def test_invoice_date_is_the_day_it_was_sent(live):
     live.sql("UPDATE einvoice_logs SET created_at='2026-12-31 16:59:00' WHERE action='ISSUE_SENT'")
     live.tax_status = 4
     assert live.do("refresh").json()["issued_at"] == "2026-12-31T23:59:00"
+
+
+def test_176_account_or_env_mismatch_reports_exact_mst_for_refresh_download_and_reopen(live):
+    # Issue under PRODUCTION with MST 004087006348.
+    issued = live.do("issue")
+    assert issued.status_code == 200
+    assert issued.json()["seller_tax_code"] == "004087006348"
+    assert live.row()["seller_tax_code"] == "004087006348"
+    assert live.row()["environment"] == "PRODUCTION"
+
+    # Switch to a different PRODUCTION account MST -> all lookup/download/reopen fail 409 naming 004087006348 without HTTP calls.
+    assert live.configure(tax_code="0109999999", password="other-secret-password").status_code == 200
+    live.hosts.clear()
+    for call in (
+        lambda: live.do("refresh"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/xml"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/pdf"),
+        lambda: live.do("reopen"),
+    ):
+        res = call()
+        assert res.status_code == 409
+        assert "004087006348" in res.json()["detail"]
+        assert "other-secret-password" not in res.json()["detail"]
+    assert live.hosts == set()
+
+    # Switch to DEMO with DEMO MST -> all 4 report BOTH PRODUCTION and 004087006348 without HTTP calls.
+    assert live.configure(
+        mode="DEMO", api_url=mb.BASE, tax_code="0312770607", invoice_series="C27MTT"
+    ).status_code == 200
+    live.hosts.clear()
+    for call in (
+        lambda: live.do("refresh"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/xml"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/pdf"),
+        lambda: live.do("reopen"),
+    ):
+        res = call()
+        assert res.status_code == 409
+        detail = res.json()["detail"]
+        assert "PRODUCTION" in detail
+        assert "004087006348" in detail
+    assert live.hosts == set()
+
+    # Switching back to the original account allows refresh and XML/PDF download.
+    assert live.configure().status_code == 200
+    live.tax_status = 4
+    assert live.do("refresh").json()["status"] == "ISSUED"
+    assert live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/xml").status_code == 200
+    assert live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/pdf").content.startswith(b"%PDF-")
+
+    # Password must never be stored anywhere in SQLite.
+    with sqlite3.connect(live.db_path) as db:
+        dump = str(list(db.iterdump()))
+        assert "other-secret-password" not in dump
+
+
+def test_176_legacy_record_without_column_infers_mst_from_issue_sent_and_upgrade_backfills(live):
+    assert live.do("issue").status_code == 200
+    assert live.row()["seller_tax_code"] == "004087006348"
+
+    # Simulate an older record before the seller_tax_code column existed.
+    live.sql(f"UPDATE electronic_invoices SET seller_tax_code=NULL WHERE id={live.invoice_id}")
+    assert live.row()["seller_tax_code"] is None
+
+    # API records and preview still infer seller_tax_code from ISSUE_SENT log.
+    rec_row = live.client.get("/api/einvoice/records").json()["rows"][0]
+    assert rec_row["seller_tax_code"] == "004087006348"
+    preview = live.client.get(f"/api/einvoice/orders/{live.order['id']}/preview").json()
+    assert preview["invoice"]["seller_tax_code"] == "004087006348"
+
+    # Mismatched account still refuses refresh/download/reopen naming 004087006348.
+    assert live.configure(tax_code="0109999999").status_code == 200
+    live.hosts.clear()
+    for call in (
+        lambda: live.do("refresh"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/xml"),
+        lambda: live.client.get(f"/api/einvoice/records/{live.invoice_id}/files/pdf"),
+        lambda: live.do("reopen"),
+    ):
+        res = call()
+        assert res.status_code == 409
+        assert "004087006348" in res.json()["detail"]
+    assert live.hosts == set()
+
+    # Running init_db() backfills seller_tax_code cleanly without losing data.
+    database.init_db()
+    assert live.row()["seller_tax_code"] == "004087006348"

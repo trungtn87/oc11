@@ -480,3 +480,246 @@ test("#177: Add from paid order pre-fills order customer and sends walk-in buyer
     },
   });
 });
+
+test("#181: Corrupted einvoice.env shows cause, asks confirmation before overwrite, and saves new UTF-8 config", async ({ page }) => {
+  let envCfg = {
+    mode: "DEMO",
+    api_url: "https://demo-api-hddt.matbao.in:11443/api/",
+    tax_code: "",
+    username: "",
+    template_code: "2",
+    invoice_series: "C27MTT",
+    has_password: false,
+    ready: false,
+    seller_name: "HỘ KINH DOANH HẢI SẢN 11",
+    seller_tax_code: "004087006348",
+    read_error: "File einvoice.env đang lưu ở mã hóa UTF-16 hoặc có dữ liệu nhị phân không hợp lệ (OC11 yêu cầu UTF-8)." as string | null,
+    warning: "File einvoice.env đang lưu ở mã hóa UTF-16 hoặc có dữ liệu nhị phân không hợp lệ (OC11 yêu cầu UTF-8)." as string | null,
+    notice: null as string | null,
+    preserved_backup: null as string | null,
+    env_path: "D:\\OC11\\data\\einvoice.env",
+    file_exists: true,
+    legacy_2c26mtt_active: false,
+  };
+  let putCalls = 0;
+
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/einvoice/settings") {
+      return route.fulfill({
+        json: {
+          enabled: true,
+          seller_name: "HỘ KINH DOANH HẢI SẢN 11",
+          company_tax_code: "004087006348",
+          seller_address: "Cao Bằng",
+          connection_id: null,
+          warning: envCfg.read_error,
+        },
+      });
+    }
+    if (path === "/api/einvoice/matbao-config") {
+      if (req.method() === "PUT") {
+        putCalls++;
+        const body = req.postDataJSON() as Record<string, string>;
+        envCfg = {
+          ...envCfg,
+          ...body,
+          has_password: true,
+          ready: true,
+          read_error: null,
+          warning: null,
+          preserved_backup: "einvoice.env.20270102-000555.bak",
+        };
+      }
+      return route.fulfill({ json: envCfg });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await openAsManager(page, "/");
+  await page.locator(".main-menu").getByText("Cài đặt", { exact: true }).click();
+  await page.getByRole("tab", { name: "Kết nối HĐĐT" }).click();
+
+  await expect(page.getByText("File einvoice.env bị lỗi mã hóa / không đọc được")).toBeVisible();
+  await expect(page.getByText("File lỗi mã hóa")).toBeVisible();
+
+  await page.getByLabel("MST người bán").fill("0312770607");
+  await page.getByLabel("Tên đăng nhập API").fill("demo_u");
+  await page.getByLabel("Mật khẩu API").fill("demo_p");
+  await page.getByRole("button", { name: "Lưu vào einvoice.env", exact: true }).click();
+
+  const confirm = page.locator(".ant-modal-confirm");
+  await expect(confirm).toContainText("Ghi đè file einvoice.env đang lỗi mã hóa?");
+  expect(putCalls).toBe(0);
+  await confirm.getByRole("button", { name: "Lưu cấu hình mới", exact: true }).click();
+
+  await expect.poll(() => putCalls).toBe(1);
+  await expect(page.getByText("Đã cấu hình đủ")).toBeVisible();
+  await expect(page.getByText(/einvoice\.env\.20270102-000555\.bak/).first()).toBeVisible();
+});
+
+test("#180: In 2027 without einvoice.env, Phát hành DEMO guides to Settings instead of dead-end 2C26MTT", async ({ page }) => {
+  const row = {
+    id: 81,
+    sales_order_id: 181,
+    order_code: "BH000181",
+    status: "DRAFT",
+    created_at: "2027-01-02 09:00:00",
+    sale_status: "PAID",
+    settlement_status: "PAID",
+    order_version: 1,
+    provider: "",
+    invoice_series: null,
+    invoice_number: null,
+    lookup_code: null,
+    needs_review: 0,
+    buyer: "Bán cho người tiêu dùng",
+    tax_code: "",
+    total_amount: 150000,
+  };
+
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/einvoice/availability") return route.fulfill({ json: { enabled: true } });
+    if (path === "/api/einvoice/settings") {
+      return route.fulfill({
+        json: {
+          enabled: true,
+          seller_name: "Ốc 11",
+          company_tax_code: "004087006348",
+          seller_address: "Cao Bằng",
+          connection_id: null,
+        },
+      });
+    }
+    if (path === "/api/einvoice/matbao-config") {
+      return route.fulfill({
+        json: {
+          mode: "DEMO",
+          api_url: "https://demo-api-hddt.matbao.in:11443/api/",
+          tax_code: "",
+          username: "",
+          template_code: "2",
+          invoice_series: "C27MTT",
+          has_password: false,
+          ready: false,
+          read_error: null,
+          warning: null,
+          env_path: "D:\\OC11\\data\\einvoice.env",
+          file_exists: false,
+          legacy_2c26mtt_active: false,
+        },
+      });
+    }
+    if (path === "/api/einvoice/records") {
+      return route.fulfill({ json: { rows: [row], total: 1, providers: [] } });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await openAsManager(page, "/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
+
+  await expect(page.getByRole("button", { name: "Tra cứu lượt thử cũ (2C26MTT)", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Phát hành DEMO", exact: true }).click();
+
+  const guide = page.locator(".ant-modal-confirm");
+  await expect(guide).toContainText("Chưa cấu hình API Mắt Bão (einvoice.env)");
+  await expect(guide).toContainText("C27MTT");
+  await guide.getByRole("button", { name: "Mở Cài đặt → Kết nối HĐĐT", exact: true }).click();
+
+  await expect(page.getByText("Cấu hình API Mắt Bão cục bộ (einvoice.env)")).toBeVisible();
+});
+
+test("#176: Detail modal warns on MST mismatch and surfaces backend MST error on PDF download", async ({ page }) => {
+  const row = {
+    id: 91,
+    sales_order_id: 191,
+    order_code: "BH000191",
+    status: "ISSUED",
+    created_at: "2027-01-02 10:00:00",
+    sale_status: "PAID",
+    settlement_status: "PAID",
+    order_version: 1,
+    provider: "MATBAO",
+    environment: "PRODUCTION",
+    seller_tax_code: "004087006348",
+    template_code: "2",
+    invoice_series: "C27MHS",
+    invoice_number: "55",
+    lookup_code: "OC11PROD000000000055",
+    tax_authority_code: "M2-27-55",
+    tax_status: 4,
+    issued_at: "2027-01-02T10:00:00",
+    needs_review: 0,
+    buyer: "Công ty Khách",
+    tax_code: "4800105746",
+    total_amount: 300000,
+  };
+
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/einvoice/availability") return route.fulfill({ json: { enabled: true } });
+    if (path === "/api/einvoice/matbao-config") {
+      return route.fulfill({
+        json: {
+          mode: "PRODUCTION",
+          api_url: "https://api-hddt.matbao.in/api/",
+          tax_code: "0109999999",
+          seller_name: "Ốc 11",
+          seller_tax_code: "0109999999",
+          template_code: "2",
+          invoice_series: "C27MHS",
+          ready: true,
+          warning: null,
+          legacy_2c26mtt_active: false,
+        },
+      });
+    }
+    if (path === "/api/einvoice/records") {
+      return route.fulfill({ json: { rows: [row], total: 1, providers: ["MATBAO"] } });
+    }
+    if (path === "/api/einvoice/orders/191/preview") {
+      return route.fulfill({
+        json: {
+          sales_order_id: 191,
+          order_code: "BH000191",
+          total_amount: 300000,
+          warnings: [],
+          customer: { name: "Công ty Khách", tax_code: "4800105746" },
+          payment_method: "CASH",
+          actual_received_amount: 300000,
+          current_sale_status: "PAID",
+          current_settlement_status: "PAID",
+          items: [],
+          order_surcharges: [],
+          invoice: row,
+        },
+      });
+    }
+    if (path === "/api/einvoice/records/91/files/pdf") {
+      return route.fulfill({
+        status: 409,
+        json: {
+          detail:
+            "Hồ sơ này đã gửi bằng tài khoản MST 004087006348 (PRODUCTION), nhưng cấu hình hiện tại đang dùng MST 0109999999. Đổi lại tài khoản MST 004087006348 trong Cài đặt → Kết nối HĐĐT rồi thử lại.",
+        },
+      });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await openAsManager(page, "/");
+  const menu = page.locator(".main-menu");
+  await menu.getByText("Bán hàng", { exact: true }).click();
+  await menu.getByText("Hóa đơn điện tử", { exact: true }).click();
+
+  await page.getByRole("button", { name: "Xử lý", exact: true }).click();
+  const detail = page.locator(".einv-detail-modal");
+  await expect(detail).toContainText("004087006348");
+  await detail.getByRole("button", { name: "Tải PDF", exact: true }).click();
+  await expect(page.getByText(/tài khoản MST 004087006348/).first()).toBeVisible();
+});

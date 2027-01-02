@@ -1,4 +1,4 @@
-"""Matbao-invoice REST v1.0.1. Sales invoices, DEMO only."""
+"""Matbao-invoice REST v1.0.1 client for sales invoices (DEMO and PRODUCTION)."""
 import base64
 import binascii
 import json
@@ -122,7 +122,7 @@ def payload(ref: str, day: str, payment: str, lines: list[Line],
 
 
 def invalid():
-    return HTTPException(502, "Phản hồi DEMO không khớp. Kiểm tra trên cổng Mắt Bão, không gửi lại.")
+    return HTTPException(502, "Phản hồi từ Mắt Bão không khớp. Kiểm tra trên cổng Mắt Bão, không gửi lại.")
 
 
 def checked(result):
@@ -131,10 +131,10 @@ def checked(result):
     code = result.get("errorCode")
     if code != 200 or result.get("success") is False:
         if code in (401, 403):
-            raise HTTPException(401, "Kiểm tra tài khoản DEMO hoặc kết nối lại.")
+            raise HTTPException(401, "Kiểm tra tài khoản API Mắt Bão hoặc kết nối lại.")
         if type(code) is not int or not 0 < code < 1000:
             raise invalid()
-        raise HTTPException(502, f"Mắt Bão DEMO trả mã {code}. Kiểm tra trạng thái trước khi tiếp tục.")
+        raise HTTPException(502, f"Mắt Bão trả mã {code}. Kiểm tra trạng thái trước khi tiếp tục.")
     return result.get("data")
 
 
@@ -152,7 +152,7 @@ def call(path, body=None, token=None, *, base_url: str = BASE):
                                json=body, headers=headers,
                                timeout=100 if path == "invoice/download-invoice" else 35) as res:
                 if res.status_code in (401, 403):
-                    raise HTTPException(401, "Cần kết nối lại Mắt Bão DEMO.")
+                    raise HTTPException(401, "Cần kết nối lại Mắt Bão.")
                 if res.status_code != 200:
                     raise invalid()
                 raw = bytearray()
@@ -164,7 +164,7 @@ def call(path, body=None, token=None, *, base_url: str = BASE):
     except (httpx.ConnectError, httpx.ConnectTimeout):
         raise NotSent(502, "Không kết nối được Mắt Bão. Kiểm tra mạng rồi thử lại.") from None
     except (httpx.HTTPError, ValueError, RecursionError):
-        raise HTTPException(502, "Không đọc được kết quả Mắt Bão DEMO. Hãy tra lại theo mã.") from None
+        raise HTTPException(502, "Không đọc được kết quả từ Mắt Bão. Hãy tra lại theo mã.") from None
 
 
 def login(credentials, *, base_url: str = BASE):

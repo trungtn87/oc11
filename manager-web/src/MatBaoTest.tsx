@@ -38,8 +38,8 @@ type BatchRow = {
 const price = (n: number) => n.toLocaleString("vi-VN") + " đ";
 const auth = (session: Session) => ({ "X-OC11-MatBao": session.key });
 
-export function MatBaoTest({ onClose, fromOrders = false, initialOrderId, batchOrderIds }: {
-  onClose: () => void; fromOrders?: boolean; initialOrderId?: number; batchOrderIds?: number[];
+export function MatBaoTest({ onClose, onOpenSettings, fromOrders = false, initialOrderId, batchOrderIds }: {
+  onClose: () => void; onOpenSettings?: () => void; fromOrders?: boolean; initialOrderId?: number; batchOrderIds?: number[];
 }) {
   const isBatch = Boolean(fromOrders && batchOrderIds && batchOrderIds.length > 0);
   const [orderId, setOrderId] = useState<number>();
@@ -319,6 +319,9 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId, batchO
           : "Chỉ dùng dữ liệu giả. Hóa đơn và trạng thái cơ quan thuế trên DEMO không có giá trị pháp lý."} />
       {error && <Alert type="error" showIcon message={error} />}
       {!session ? <>
+        <Typography.Text type="secondary">
+          Lượt thử mới nên dùng chế độ DEMO trong <strong>Cài đặt → Kết nối HĐĐT (einvoice.env)</strong> với ký hiệu của năm hiện tại. Cửa sổ 2C26MTT này giữ lại để tra cứu và tải các lượt thử cũ.
+        </Typography.Text>
         <Typography.Text>Dùng tài khoản API DEMO ở mục IV trong <a href="https://matbao.in/thong-tin-api"
           target="_blank" rel="noreferrer">tài liệu Mắt Bão</a>. Không nhập tài khoản chính thức.</Typography.Text>
         <label>MST DEMO<Input value={mst} onChange={e => setMst(e.target.value)} disabled={busy} autoComplete="off" /></label>
@@ -391,8 +394,27 @@ export function MatBaoTest({ onClose, fromOrders = false, initialOrderId, batchO
           {(!existing || existing !== run?.ref) && <Button disabled={busy || !order || (!existing && (!session.remaining || !session.valid_year))}
             onClick={() => perform(previewOrder)}>{existing ? "Mở lượt đã gửi" : "Xem trước đơn bán"}</Button>}
         </>}
-        {(!session.remaining || !session.valid_year) && <Alert type="warning"
-          message="Mẫu 2C26MTT không khả dụng trong năm hiện tại. Vẫn có thể tra cứu lượt cũ." />}
+        {(!session.remaining || !session.valid_year) && (
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              !session.valid_year
+                ? "Cửa sổ 2C26MTT chỉ dùng để tra cứu và tải các lượt thử năm 2026."
+                : "Mẫu 2C26MTT đã hết số hoặc chưa khả dụng. Vẫn có thể tra cứu lượt cũ."
+            }
+            description={
+              !session.valid_year
+                ? "Để phát hành hóa đơn thử mới trong năm hiện tại, hãy vào Cài đặt → Kết nối HĐĐT, cấu hình einvoice.env ở chế độ DEMO với ký hiệu của năm mới (VD: C27MTT)."
+                : undefined
+            }
+            action={!session.valid_year && onOpenSettings ? (
+              <Button size="small" type="primary" onClick={() => { onClose(); onOpenSettings(); }}>
+                Mở Cài đặt → Kết nối HĐĐT
+              </Button>
+            ) : undefined}
+          />
+        )}
         {!!session.history.length && <Select aria-label="Lịch sử Mắt Bão" disabled={busy} placeholder="Mở lượt thử gần đây"
           value={fromOrders ? undefined : run?.ref} onChange={ref => perform(() => load("/runs/" + ref, "GET"))}
           options={session.history.map(r => ({ value: r.ref, label: (r.order_code || r.day) + " · " + r.ref + " · " + (r.number ? "Số " + r.number : phases[r.phase]) }))} />}

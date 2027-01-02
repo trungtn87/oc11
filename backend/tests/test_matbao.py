@@ -363,3 +363,92 @@ def test_demo_without_draft_does_not_create_electronic_invoice(shop):
             "SELECT COUNT(*) FROM electronic_invoices WHERE sales_order_id=?",
             (choice["order_id"],),
         ).fetchone()[0] == 0
+
+
+def test_180_legacy_matbao_test_issues_discounted_order(shop):
+    from backend.tests.test_einvoice import enable, seed_sale_data
+
+    c, p = shop
+    ids = seed_sale_data(database.get_db_path())
+    enable(c)
+    created = c.post("/api/sales/orders", json={
+        "items": [{"menu_item_id": ids["menu_item_id"], "quantity": 2}],
+        "discount_amount": 15000,
+        "discount_reason": "Giảm khách quen",
+    })
+    assert created.status_code == 201
+    oid = created.json()["id"]
+    paid = c.post(f"/api/sales/orders/{oid}/pay", json={
+        "fund_account_id": ids["fund_account_id"],
+        "actual_received_amount": 285000,
+    })
+    assert paid.status_code == 200
+    choice = {"order_id": oid, "order_version": paid.json()["version"]}
+
+    login(c, orders=True)
+    run = order_run(c, choice)
+    assert run["payload"]["TTCKTMai"] == 15000
+    assert run["payload"]["TgTTTBSo"] == 285000
+    path = ROOT + "/runs/" + run["ref"]
+    issued = c.post(path + "/issue", json={**CONFIRM, "confirm_order_id": oid})
+    assert issued.status_code == 200, issued.text
+    assert p.writes[0]["TTCKTMai"] == 15000
+    assert p.writes[0]["TgTTTBSo"] == 285000
+    assert p.writes[0]["DSHHDVu"][-1]["TChat"] == 3
+    assert p.writes[0]["DSHHDVu"][-1]["THHDVu"] == "Chiết khấu thương mại · Giảm khách quen"
+
+
+def test_180_legacy_window_in_2027_still_looks_up_and_downloads_old_runs(shop, monkeypatch):
+    from backend.tests.test_einvoice import enable, seed_sale_data
+
+    c, p = shop
+    ids = seed_sale_data(database.get_db_path())
+    enable(c)
+    with database.connect() as db:
+        db.execute("UPDATE fund_accounts SET type='BANK' WHERE id=?", (ids["fund_account_id"],))
+
+    def new_paid_order():
+        created = c.post("/api/sales/orders", json={
+            "items": [{"menu_item_id": ids["menu_item_id"], "quantity": 1.5,
+                       "surcharges": [{"name": "Sốt", "amount": 3000}]}],
+            "surcharges": [{"name": "Dịch vụ", "amount": 7000}],
+        })
+        assert created.status_code == 201
+        oid = created.json()["id"]
+        paid = c.post(f"/api/sales/orders/{oid}/pay", json={
+            "fund_account_id": ids["fund_account_id"], "actual_received_amount": 234000,
+        })
+        assert paid.status_code == 200
+        return {"order_id": oid, "order_version": paid.json()["version"]}
+
+    choice_old = new_paid_order()
+    login(c, orders=True)
+    run = order_run(c, choice_old)
+    path = ROOT + "/runs/" + run["ref"]
+    assert c.post(path + "/issue", json={**CONFIRM, "confirm_order_id": choice_old["order_id"]}).status_code == 200
+    lines = "".join(
+        "<HHDVu>" + "".join(f"<{key}>{item[key]}</{key}>"
+        for key in ("THHDVu", "DVTinh", "SLuong", "DGia", "ThTien")) + "</HHDVu>"
+        for item in run["payload"]["DSHHDVu"]
+    )
+    p.xml = p.xml.replace(b"310000", b"235000").replace(
+        b"</TTChung>", b"<NLap>2026-12-29</NLap><HTTToan>CK</HTTToan></TTChung>").replace(
+        b"<NDHDon>", f"<NDHDon><DSHHDVu>{lines}</DSHHDVu>".encode())
+
+    # Move clock to 2027: login must succeed without needing 2027 C26MTT templates,
+    # old runs remain lookupable/downloadable, and new runs are blocked with guidance.
+    c.post(ROOT + "/logout")
+    monkeypatch.setattr(mb, "today", lambda: "2027-01-02")
+    session = login(c, orders=True)
+    assert session["valid_year"] is False
+    assert session["remaining"] == 0
+    assert session["history"][0]["ref"] == run["ref"]
+    assert order_run(c, choice_old)["ref"] == run["ref"]
+    assert c.post(path + "/refresh").json()["tax_status"] == 4
+    assert c.get(path + "/files/xml").content == p.xml
+    assert c.get(path + "/files/pdf").content.startswith(b"%PDF-")
+
+    choice_new = new_paid_order()
+    blocked = c.post(ROOT + "/order-runs", json=choice_new)
+    assert blocked.status_code == 409
+    assert "einvoice.env" in blocked.json()["detail"]

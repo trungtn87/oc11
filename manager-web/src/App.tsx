@@ -88,6 +88,7 @@ function App() {
   const { user, local, logout } = useAccess();
   const backup = useBackupWarning();
   const [ledgerTab, setLedgerTab] = useState("cash");
+  const [settingsTab, setSettingsTab] = useState("tables");
   const [reportRange, setReportRange] = useState<{ start: string; end: string }>();
   const [page, setPage] = useState<PageKey>("dashboard");
   const [voucherPrefill, setVoucherPrefill] = useState<VoucherPrefill | null>(null);
@@ -155,10 +156,18 @@ function App() {
     }
 
     if (page === "sales-einvoice") {
-      return <EinvoiceRequestsPage onOpenOrder={(id) => {
-        setLinkedSaleOrderId(id);
-        setPage("sales-orders");
-      }} />;
+      return (
+        <EinvoiceRequestsPage
+          onOpenOrder={(id) => {
+            setLinkedSaleOrderId(id);
+            setPage("sales-orders");
+          }}
+          onOpenEinvoiceSettings={() => {
+            setSettingsTab("einvoice-connections");
+            setPage("settings");
+          }}
+        />
+      );
     }
 
     if (page === "menu-items") {
@@ -299,7 +308,8 @@ function App() {
       return (
         <Tabs
           className="manager-settings-tabs"
-          defaultActiveKey="tables"
+          activeKey={settingsTab}
+          onChange={setSettingsTab}
           items={[
             {
               key: "tables",
@@ -376,6 +386,7 @@ function App() {
             setLinkedPurchaseReceiptId(null);
             setLinkedSaleOrderId(null);
             setVoucherPrefill(null);
+            if (key === "settings") setSettingsTab("tables");
             setPage(key);
           }}
         />

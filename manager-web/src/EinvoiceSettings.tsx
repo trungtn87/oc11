@@ -26,6 +26,8 @@ type MatBaoEnvConfig = {
   seller_tax_code?: string;
   warning?: string | null;
   notice?: string | null;
+  read_error?: string | null;
+  preserved_backup?: string | null;
   env_path: string;
   file_exists: boolean;
 };
@@ -124,11 +126,13 @@ export function EinvoiceSettingsPanel() {
 
 function MatBaoEnvCard() {
   const [envCfg, setEnvCfg] = useState<MatBaoEnvConfig | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [envForm] = Form.useForm<MatBaoEnvForm>();
   const [savingEnv, setSavingEnv] = useState(false);
   const [testingEnv, setTestingEnv] = useState(false);
   const [testResult, setTestResult] = useState<MatBaoTestResult | null>(null);
   const [testError, setTestError] = useState("");
+  const [modal, modalContext] = Modal.useModal();
   const [api, holder] = message.useMessage();
 
   async function loadEnv(notify = false) {
@@ -136,6 +140,7 @@ function MatBaoEnvCard() {
       const raw = await request<unknown>(matbaoEnvUrl);
       if (!isMatBaoEnvConfig(raw)) return;
       setEnvCfg(raw);
+      setLoadError("");
       envForm.setFieldsValue({
         mode: raw.mode,
         api_url: raw.api_url,
@@ -147,13 +152,15 @@ function MatBaoEnvCard() {
       });
       if (notify) api.success("Đã tải lại từ file einvoice.env.");
     } catch (err) {
-      if (notify) api.error(errorText(err));
+      const msg = errorText(err);
+      setLoadError(msg);
+      if (notify) api.error(msg);
     }
   }
 
   useEffect(() => { void loadEnv(false); }, []);
 
-  async function saveEnv(values: MatBaoEnvForm) {
+  async function doSaveEnv(values: MatBaoEnvForm) {
     setSavingEnv(true);
     setTestResult(null);
     setTestError("");
@@ -175,7 +182,10 @@ function MatBaoEnvCard() {
       });
       setEnvCfg(updated);
       envForm.setFieldValue("password", "");
-      if (updated.warning) {
+      if (updated.preserved_backup) {
+        api.success(`Đã lưu cấu hình mới vào einvoice.env (bản sao file cũ: ${updated.preserved_backup}).`);
+        if (updated.warning) api.warning(updated.warning);
+      } else if (updated.warning) {
         api.warning(updated.warning);
       } else {
         api.success("Đã lưu cấu hình vào einvoice.env.");
@@ -185,6 +195,21 @@ function MatBaoEnvCard() {
     } finally {
       setSavingEnv(false);
     }
+  }
+
+  function saveEnv(values: MatBaoEnvForm) {
+    if (envCfg?.read_error) {
+      modal.confirm({
+        title: "Ghi đè file einvoice.env đang lỗi mã hóa?",
+        content:
+          "File einvoice.env hiện tại không đọc được do sai mã hóa. OC11 sẽ lưu bản sao dự phòng của file cũ ngay trong thư mục dữ liệu trước khi ghi cấu hình UTF-8 mới. Bạn có muốn tiếp tục?",
+        okText: "Lưu cấu hình mới",
+        cancelText: "Quay lại",
+        onOk: () => doSaveEnv(values),
+      });
+      return;
+    }
+    void doSaveEnv(values);
   }
 
   async function testConnection() {
@@ -204,18 +229,32 @@ function MatBaoEnvCard() {
     }
   }
 
-  if (!envCfg) return null;
+  if (!envCfg) {
+    if (!loadError) return null;
+    return (
+      <Card title="Cấu hình API Mắt Bão cục bộ (einvoice.env)">
+        {holder}
+        <Alert
+          type="error"
+          showIcon
+          message="Không tải được cấu hình einvoice.env"
+          description={loadError}
+          action={<Button size="small" onClick={() => void loadEnv(true)}>Thử lại</Button>}
+        />
+      </Card>
+    );
+  }
 
   return (
     <Card title="Cấu hình API Mắt Bão cục bộ (einvoice.env)">
-      {holder}
+      {holder}{modalContext}
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         <Space size={8} wrap>
           <Tag color={envCfg.mode === "PRODUCTION" ? "green" : "blue"} style={{ marginInlineEnd: 0 }}>
             {envCfg.mode === "PRODUCTION" ? "Chính thức" : "Thử nghiệm (DEMO)"}
           </Tag>
-          <Tag color={envCfg.ready ? "green" : "orange"} style={{ marginInlineEnd: 0 }}>
-            {envCfg.ready ? "Đã cấu hình đủ" : "Chưa đủ thông tin"}
+          <Tag color={envCfg.read_error ? "red" : envCfg.ready ? "green" : "orange"} style={{ marginInlineEnd: 0 }}>
+            {envCfg.read_error ? "File lỗi mã hóa" : envCfg.ready ? "Đã cấu hình đủ" : "Chưa đủ thông tin"}
           </Tag>
           <Button
             size="small"
@@ -226,8 +265,20 @@ function MatBaoEnvCard() {
             Tải lại từ file
           </Button>
         </Space>
-        {envCfg.warning && <Alert type="error" showIcon message={envCfg.warning} />}
-        {!envCfg.warning && envCfg.notice && <Alert type="info" showIcon message={envCfg.notice} />}
+        {envCfg.read_error && (
+          <Alert
+            type="error"
+            showIcon
+            message="File einvoice.env bị lỗi mã hóa / không đọc được"
+            description={envCfg.read_error}
+          />
+        )}
+        {envCfg.warning && envCfg.warning !== envCfg.read_error && (
+          <Alert type="error" showIcon message={envCfg.warning} />
+        )}
+        {!envCfg.read_error && !envCfg.warning && envCfg.notice && (
+          <Alert type="info" showIcon message={envCfg.notice} />
+        )}
         <Alert
           type="info"
           showIcon
@@ -393,8 +444,11 @@ export function EinvoiceConnections() {
           {error && <Alert type="error" message={error} />}
           <Alert type="info" showIcon message="Hồ sơ mẫu / ký hiệu tham chiếu"
             description="Không nhập mật khẩu vào bảng hồ sơ bên dưới. Mật khẩu API Mắt Bão đặt trong mục einvoice.env ở phía trên." />
-          <Space wrap>
+          <Space wrap align="center">
             <Button type="primary" disabled={!settings} onClick={() => setMatBao(true)}>Thử Mắt Bão 2C26MTT</Button>
+            <Typography.Text type="secondary">
+              Cửa sổ 2C26MTT cũ dùng để tra cứu và tải các lượt thử năm 2026. Để thử lượt mới, dùng chế độ DEMO ở mục einvoice.env phía trên.
+            </Typography.Text>
           </Space>
           {matBao && <MatBaoTest onClose={() => setMatBao(false)} />}
           <Typography.Text strong>Hồ sơ mới dùng {current ? current.name : "thông tin người bán, chưa chọn nhà cung cấp"}</Typography.Text>
