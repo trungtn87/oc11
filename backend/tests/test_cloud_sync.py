@@ -1084,3 +1084,75 @@ def test_pull_mobile_pos_order_upsert_open_paid_void_idempotent(tmp_path: Path, 
         ).fetchall()
         assert len(inv_rows) == 1 and inv_rows[0]["source_type"] == "SALE_VOID"
         assert db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+
+
+def test_enqueue_catalog_row_without_sync_uid_and_mobile_ref_collision(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "test_opt_catalog_collision.db"
+    monkeypatch.setenv("OC11_DB_PATH", str(db_path))
+    monkeypatch.setenv("OC11_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    init_db()
+    with connect() as db, db:
+        _seed_basic(db)
+        db.execute("INSERT INTO app_meta (key, value) VALUES ('cloud_sync_enabled', '1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        db.execute("INSERT INTO app_meta (key, value) VALUES ('cloud_sync_url', 'https://example.workers.dev') ON CONFLICT(key) DO UPDATE SET value='https://example.workers.dev'")
+        db.execute("INSERT INTO app_meta (key, value) VALUES ('cloud_sync_token', 'tok') ON CONFLICT(key) DO UPDATE SET value='tok'")
+        db.execute("INSERT INTO units (id, name, is_active) VALUES (3, 'Đĩa', 1)")
+        db.execute("INSERT INTO menu_groups (id, name, display_order, is_active) VALUES (1, 'Hải sản', 1, 1)")
+        db.execute("INSERT INTO menu_items (id, name, menu_group_id, sale_unit_id, base_price, display_order, is_active) VALUES (1, 'Ốc điếu', 1, 3, 60000, 1, 1)")
+        db.execute("INSERT INTO service_options (id, name) VALUES (5, 'Me')")
+        db.execute("INSERT INTO menu_item_options (id, menu_item_id, service_option_id, extra_price, display_order, is_active) VALUES (98, 1, 5, 0, 1, 1)")
+
+        # enqueue_catalog_row must succeed on tables without sync_uid/row_version
+        sid_svc = cloud_sync.enqueue_catalog_row(db, "service_options", 5)
+        sid_opt = cloud_sync.enqueue_catalog_row(db, "menu_item_options", 98)
+        assert sid_svc is not None and sid_opt is not None
+
+        # Existing PC sale receipt with reference_code PT-20270102-001
+        db.execute(
+            """INSERT INTO fund_transactions (
+                fund_account_id, transaction_time, business_day, transaction_type,
+                direction, amount, source_type, source_id, reference_code, description, is_void
+            ) VALUES (1, '2027-01-02T17:00:00', '2027-01-02', 'NORMAL', 'IN', 300000, 'SALE', '999', 'PT-20270102-001', 'PC sale', 0)"""
+        )
+
+    # Mobile POS event with SAME reference_code but distinct sync_uid/order must still insert & credit fund!
+    cloud_sync._apply_mobile_pos_order_event(
+        {
+            "server_seq": 50,
+            "op_type": "MOBILE_POS_ORDER_UPSERT",
+            "entity_uid": "mb-collision-001",
+            "payload": {
+                "order_code": "MB000099",
+                "order_time": "2027-01-02T10:00:00",
+                "business_day": "2027-01-02",
+                "status": "PAID",
+                "settlement_status": "PAID",
+                "order_type": "TAKEAWAY",
+                "fund_account_id": 1,
+                "total_amount": 250000,
+                "actual_received_amount": 250000,
+                "payment_reference_code": "PT-20270102-001",
+                "version": 1,
+                "items": [],
+                "fund_transactions": [
+                    {
+                        "sync_uid": "sale-ft-MB000099-PT-20270102-001",
+                        "fund_account_id": 1,
+                        "transaction_time": "2027-01-02T10:00:00",
+                        "business_day": "2027-01-02",
+                        "transaction_type": "NORMAL",
+                        "direction": "IN",
+                        "amount": 250000,
+                        "reference_code": "PT-20270102-001",
+                        "description": "Thu tiền đơn MB000099",
+                    }
+                ],
+            },
+        }
+    )
+
+    with connect() as db:
+        assert db.execute("SELECT current_balance FROM fund_accounts WHERE id = 1").fetchone()[0] == 5250000
+        assert db.execute("SELECT COUNT(*) FROM fund_transactions WHERE sync_uid = 'sale-ft-MB000099-PT-20270102-001'").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' AND entity_type IN ('SERVICE_OPTIONS', 'MENU_ITEM_OPTIONS')").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM sync_outbox WHERE op_type = 'CATALOG_SYNC' AND entity_uid = 'menu_item_options-98'").fetchone()[0] == 1

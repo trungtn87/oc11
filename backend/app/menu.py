@@ -1168,6 +1168,9 @@ def replace_menu_item_options(
         if option_id not in existing_by_service.values() or definition_changed:
             set_menu_reference_to_current(connection, option_id)
 
+        enqueue_catalog_row(connection, "service_options", option.service_option_id)
+        enqueue_catalog_row(connection, "menu_item_options", option_id)
+
 
 @router.get("/groups", response_model=list[MenuGroupOutput])
 def list_menu_groups() -> list[MenuGroupOutput]:
