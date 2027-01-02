@@ -47,6 +47,12 @@ jobs:
       - name: Run Cloud sync tests
         run: npm test
 
+      - name: Check that the Worker can be built and deployed
+        run: |
+          npm run build:web
+          npx cf build
+          npx cf deploy --prebuilt --dry-run --provision=false
+
   manager-web-build:
     runs-on: ubuntu-latest
     steps:

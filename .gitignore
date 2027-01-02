@@ -17,6 +17,8 @@ manager-web/*.tsbuildinfo
 manager-web/test-results/
 manager-web/playwright-report/
 cloudflare-sync/node_modules/
+cloudflare-sync/.cloudflare/
+cloudflare-sync/.wrangler/
 cloudflare-sync/dist/
 cloudflare-sync/web/dist/
 
