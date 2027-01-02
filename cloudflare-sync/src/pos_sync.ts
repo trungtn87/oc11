@@ -585,30 +585,24 @@ async function applySaleOrderOp(
             ),
         );
       }
-      if (ft.fund_balance_after !== undefined && ft.fund_balance_after !== null) {
+      // Always apply a relative fund delta so syncing a PC order never overwrites
+      // concurrent receipts created on POS Mini (or other Cloud devices).
+      const signed = (dir: string, amt: number, voidFlag: boolean) =>
+        voidFlag ? 0 : dir.toUpperCase() === "IN" ? amt : -amt;
+      const newAmt = Number(ft.amount ?? (existingFt?.amount ?? 0));
+      const newDir = String(ft.direction ?? (existingFt?.direction ?? "IN"));
+      const newVoid = Boolean(ft.is_void);
+      const newEffect = signed(newDir, newAmt, newVoid);
+      const oldEffect = existingFt
+        ? signed(existingFt.direction, existingFt.amount, existingFt.is_void === 1)
+        : 0;
+      const delta = newEffect - oldEffect;
+      if (delta !== 0) {
         stmts.push(
           db
-            .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(Number(ft.fund_balance_after), Number(ft.fund_account_id)),
+            .prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(delta, Number(ft.fund_account_id)),
         );
-      } else {
-        const signed = (dir: string, amt: number, voidFlag: boolean) =>
-          voidFlag ? 0 : dir.toUpperCase() === "IN" ? amt : -amt;
-        const newAmt = Number(ft.amount ?? (existingFt?.amount ?? 0));
-        const newDir = String(ft.direction ?? (existingFt?.direction ?? "IN"));
-        const newVoid = Boolean(ft.is_void);
-        const newEffect = signed(newDir, newAmt, newVoid);
-        const oldEffect = existingFt
-          ? signed(existingFt.direction, existingFt.amount, existingFt.is_void === 1)
-          : 0;
-        const delta = newEffect - oldEffect;
-        if (delta !== 0) {
-          stmts.push(
-            db
-              .prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-              .bind(delta, Number(ft.fund_account_id)),
-          );
-        }
       }
       rowsWrittenEst += 7;
     }
@@ -1468,13 +1462,31 @@ async function applyCatalogOp(
     return { status: "APPLIED", serverSeq, rowsWrittenEst: 4 };
   }
 
+  const validCols = await getValidTableColumns(db, table);
+  const hasSyncUid = validCols.has("sync_uid");
+  const hasRowVersion = validCols.has("row_version");
   const record = (op.payload.record ?? {}) as Record<string, unknown>;
-  const existing = await db
-    .prepare(`SELECT id, row_version FROM "${table}" WHERE sync_uid = ? LIMIT 1`)
-    .bind(op.entity_uid)
-    .first<{ id: number; row_version: number }>();
+  const localIdNum = Number(op.payload.local_id);
+
+  let existing: { id: number; row_version: number } | null = null;
+  if (hasSyncUid) {
+    existing = await db
+      .prepare(
+        `SELECT id, ${hasRowVersion ? "row_version" : "1 AS row_version"} FROM "${table}" WHERE sync_uid = ? LIMIT 1`,
+      )
+      .bind(op.entity_uid)
+      .first<{ id: number; row_version: number }>();
+  } else if (Number.isInteger(localIdNum) && localIdNum > 0) {
+    existing = await db
+      .prepare(
+        `SELECT id, ${hasRowVersion ? "row_version" : "1 AS row_version"} FROM "${table}" WHERE id = ? LIMIT 1`,
+      )
+      .bind(localIdNum)
+      .first<{ id: number; row_version: number }>();
+  }
 
   if (
+    hasRowVersion &&
     existing &&
     op.expected_version !== null &&
     op.expected_version !== undefined &&
@@ -1517,7 +1529,6 @@ async function applyCatalogOp(
     return { status: "CONFLICT", serverSeq: 0, conflictId, rowsWrittenEst: 3 };
   }
 
-  const validCols = await getValidTableColumns(db, table);
   validCols.delete("id");
   const stmts: D1PreparedStatement[] = [];
   let rowsWrittenEst = 5;

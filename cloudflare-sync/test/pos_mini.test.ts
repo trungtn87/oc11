@@ -432,7 +432,7 @@ test("pos-mini: bootstrap, orders, save, idempotency, update, pay (PAID/DEBT/one
   assert.equal(payBody.order.total_amount, 250000);
   assert.equal(payBody.order.actual_received_amount, 250000);
   assert.equal(payBody.order.received_difference, 0);
-  assert.match(payBody.order.payment_reference_code, /^PT-\d{8}-001$/);
+  assert.match(payBody.order.payment_reference_code, /^PT-MB-\d{8}-001$/);
   assert.ok(payBody.order.stock_processed_at);
   assert.equal(payBody.order.version, 3);
 
@@ -597,7 +597,7 @@ test("pos-mini: bootstrap, orders, save, idempotency, update, pay (PAID/DEBT/one
   assert.equal(oneStep.order.discount_reason, "Làm tròn khách quen");
   assert.equal(oneStep.order.actual_received_amount, 98000);
   assert.equal(oneStep.order.received_difference, -2000);
-  assert.match(oneStep.order.payment_reference_code, /^PT-\d{8}-002$/);
+  assert.match(oneStep.order.payment_reference_code, /^PT-MB-\d{8}-002$/);
   const bankAcc = sqlite.prepare("SELECT current_balance FROM fund_accounts WHERE id = 2").get() as { current_balance: number };
   assert.equal(bankAcc.current_balance, 2098000);
 
@@ -767,4 +767,141 @@ test("pos-mini: graceful fallback without migration 005 discount columns or menu
   const body = (await payRes.json()) as { order: { status: string; total_amount: number } };
   assert.equal(body.order.status, "PAID");
   assert.equal(body.order.total_amount, 40000);
+});
+
+test("pos-sync: catalog sync handles menu_item_options without sync_uid and order sync applies relative fund delta", async () => {
+  resetQuotaStateForTest();
+  const { d1, sqlite } = createPosMiniMockD1();
+  const env: Env = {
+    DB: d1,
+    STORE_NAME: "Quán Ốc 11",
+    BOOTSTRAP_ADMIN_SECRET: "delta-secret-1234567890",
+  };
+  const { ctx } = makeCtx();
+  const call = (path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`https://oc11-sync-api.trungtn87.workers.dev${path}`, init), env, ctx);
+
+  const posReg = (await (
+    await call("/api/admin/devices/register-pos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OC11-Bootstrap-Secret": env.BOOTSTRAP_ADMIN_SECRET! },
+      body: JSON.stringify({ name: "POS PC", device_id: "pos-pc" }),
+    })
+  ).json()) as { token: string };
+  const posHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${posReg.token}` };
+
+  // 1. Catalog sync for table without sync_uid/row_version (menu_item_options)
+  const catRes = await call("/api/cloud-sync/push", {
+    method: "POST",
+    headers: posHeaders,
+    body: JSON.stringify({
+      operations: [
+        {
+          client_sync_id: "cat-opt-98",
+          op_type: "CATALOG_SYNC",
+          entity_type: "MENU_ITEM_OPTIONS",
+          entity_uid: "menu_item_options-98",
+          payload: {
+            table: "menu_item_options",
+            local_id: 98,
+            record: {
+              menu_item_id: 1,
+              service_option_id: 1,
+              extra_price: 20000,
+              display_order: 5,
+              is_active: 1,
+            },
+          },
+        },
+      ],
+    }),
+  });
+  assert.equal(catRes.status, 200);
+  const catBody = (await catRes.json()) as { results: Array<{ status: string }> };
+  assert.equal(catBody.results[0].status, "APPLIED");
+  const optRow = sqlite.prepare("SELECT id, extra_price FROM menu_item_options WHERE id = 98").get() as {
+    id: number;
+    extra_price: number;
+  };
+  assert.equal(optRow.extra_price, 20000);
+
+  // 2. POS Mini collects 500k into fund 1 (starts at 0 -> 500k)
+  const beforeBal = Number(
+    (sqlite.prepare("SELECT current_balance FROM fund_accounts WHERE id = 1").get() as { current_balance: number })
+      .current_balance,
+  );
+  const miniPay = await call("/api/pos-mini/orders/pay", {
+    method: "POST",
+    headers: posHeaders,
+    body: JSON.stringify({
+      client_sync_id: "mb-delta-1",
+      order_type: "TAKEAWAY",
+      items: [{ menu_item_id: 2, quantity: 1 }],
+      settlement_status: "PAID",
+      fund_account_id: 1,
+    }),
+  });
+  assert.equal(miniPay.status, 200);
+  const afterMiniBal = Number(
+    (sqlite.prepare("SELECT current_balance FROM fund_accounts WHERE id = 1").get() as { current_balance: number })
+      .current_balance,
+  );
+  assert.equal(afterMiniBal, beforeBal + 20000);
+
+  // 3. PC order sync arrives with a stale fund_balance_after (ignoring POS Mini's 20k)
+  // Relative delta MUST add +100000 to afterMiniBal rather than overwriting with 100000!
+  const pcOrder = await call("/api/cloud-sync/push", {
+    method: "POST",
+    headers: posHeaders,
+    body: JSON.stringify({
+      operations: [
+        {
+          client_sync_id: "pc-delta-1",
+          op_type: "SALE_ORDER_SYNC",
+          entity_type: "SALES_ORDER",
+          entity_uid: "sales_orders-delta-1",
+          payload: {
+            order_code: "BH999001",
+            order_time: "2027-01-02T18:00:00",
+            business_day: "2027-01-02",
+            status: "PAID",
+            settlement_status: "PAID",
+            order_type: "TAKEAWAY",
+            total_amount: 100000,
+            actual_received_amount: 100000,
+            fund_account_id: 1,
+            version: 1,
+            items: [
+              {
+                menu_item_id: 1,
+                item_name_snapshot: "Ốc hương",
+                unit_name_snapshot: "Đĩa",
+                quantity: 1,
+                unit_price: 100000,
+                line_total: 100000,
+              },
+            ],
+            fund_transactions: [
+              {
+                sync_uid: "sale-ft-BH999001-1",
+                fund_account_id: 1,
+                transaction_time: "2027-01-02T18:00:00",
+                business_day: "2027-01-02",
+                direction: "IN",
+                amount: 100000,
+                reference_code: "PT-20270102-999",
+                fund_balance_after: 100000, // stale absolute balance!
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  });
+  assert.equal(pcOrder.status, 200);
+  const finalBal = Number(
+    (sqlite.prepare("SELECT current_balance FROM fund_accounts WHERE id = 1").get() as { current_balance: number })
+      .current_balance,
+  );
+  assert.equal(finalBal, afterMiniBal + 100000);
 });

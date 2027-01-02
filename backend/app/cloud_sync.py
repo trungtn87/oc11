@@ -376,9 +376,15 @@ def enqueue_catalog_row(db: sqlite3.Connection, table: str, row_id: int) -> str 
     row = db.execute(f'SELECT * FROM "{table}" WHERE id = ?', (row_id,)).fetchone()
     if row is None:
         return None
-    uid = _ensure_sync_uid(db, table, row_id)
+    table_cols = {
+        str(col["name"]) for col in db.execute(f'PRAGMA table_info("{table}")').fetchall()
+    }
+    if "sync_uid" in table_cols:
+        uid = _ensure_sync_uid(db, table, row_id)
+    else:
+        uid = f"{table}-{int(row_id)}"
     record = dict(row)
-    row_version = int(record.pop("row_version", 1) or 1)
+    row_version = int(record.pop("row_version", 1) or 1) if "row_version" in table_cols else 1
     record.pop("id", None)
     record.pop("sync_uid", None)
     record.pop("updated_at", None)
@@ -1153,14 +1159,14 @@ def _apply_mobile_pos_order_event(event: dict[str, Any]) -> None:
                             "SELECT id FROM fund_transactions WHERE sync_uid = ? LIMIT 1",
                             (ft_uid,),
                         ).fetchone()
-                    if existing_ft is None and ft_ref:
+                    if existing_ft is None:
                         existing_ft = db.execute(
                             """
                             SELECT id FROM fund_transactions
-                            WHERE reference_code = ? AND fund_account_id = ? AND direction = ?
+                            WHERE source_type = 'SALE' AND source_id = ? AND direction = ? AND is_void = 0
                             LIMIT 1
                             """,
-                            (ft_ref, ft_account_id, ft_direction),
+                            (str(order_id), ft_direction),
                         ).fetchone()
                     if existing_ft is not None:
                         continue
@@ -1685,6 +1691,8 @@ def repair_cloud_sync_outbox() -> dict[str, Any]:
             "fund_transaction_categories": set(),
             "customers": set(),
             "menu_items": set(),
+            "service_options": set(),
+            "menu_item_options": set(),
             "items": set(),
         }
         for row in broken_rows:
@@ -1716,6 +1724,7 @@ def repair_cloud_sync_outbox() -> dict[str, Any]:
             for line in payload.get("items") or []:
                 if isinstance(line, dict):
                     _collect_positive_int(needed["menu_items"], line.get("menu_item_id"))
+                    _collect_positive_int(needed["menu_item_options"], line.get("menu_item_option_id"))
                     _collect_positive_int(needed["items"], line.get("item_id"))
 
             for mv in payload.get("inventory_deltas") or []:
@@ -1725,6 +1734,15 @@ def repair_cloud_sync_outbox() -> dict[str, Any]:
             for mv in payload.get("movements") or []:
                 if isinstance(mv, dict):
                     _collect_positive_int(needed["items"], mv.get("item_id"))
+
+        for opt_id in sorted(needed["menu_item_options"]):
+            opt_row = db.execute(
+                "SELECT menu_item_id, service_option_id FROM menu_item_options WHERE id = ?",
+                (opt_id,),
+            ).fetchone()
+            if opt_row is not None:
+                _collect_positive_int(needed["menu_items"], opt_row["menu_item_id"])
+                _collect_positive_int(needed["service_options"], opt_row["service_option_id"])
 
         for table, ids in needed.items():
             queued_ids: list[int] = []

@@ -360,7 +360,7 @@ async function nextMobileOrderCode(db: D1Database): Promise<string> {
 
 async function nextIncomeReferenceCode(db: D1Database, timestamp: string): Promise<string> {
   const dayKey = dayKeyYmd(timestamp);
-  const prefix = `PT-${dayKey}-`;
+  const prefix = `PT-MB-${dayKey}-`;
   const row = await db
     .prepare(
       `SELECT COALESCE(MAX(CAST(substr(reference_code, ?) AS INTEGER)), 0) + 1 AS next_num
