@@ -609,3 +609,87 @@ def test_tax_lookup_success_cache_and_errors(monkeypatch, cashier_client):
 
     remote = cashier_client(app, client=("192.168.1.42", 50000))
     assert remote.get("/api/einvoice/tax-lookup/4800105746").status_code == 403
+
+
+def test_tax_lookup_accepts_branch_and_12_digit_codes(monkeypatch):
+    from backend.app import einvoice
+
+    monkeypatch.setattr(einvoice, "_TAX_CACHE", {})
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, behavior):
+            self.behavior = behavior
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            calls.append(url)
+            return self.behavior(url)
+
+    def lookup_behavior(url):
+        code = url.rsplit("/", 1)[-1]
+        if code == "4800105746-001":
+            return FakeResponse(200, {
+                "code": "00",
+                "desc": "Success",
+                "data": {
+                    "id": "4800105746-001",
+                    "name": "CHI NHÁNH CÔNG TY 3 - 10",
+                    "address": "Cao Bằng",
+                    "status": "NNT đang hoạt động",
+                },
+            })
+        if code == "004087006349":
+            return FakeResponse(200, {
+                "code": "00",
+                "desc": "Success",
+                "data": {
+                    "id": "004087006349",
+                    "name": "HỘ KINH DOANH NGUYỄN VĂN A",
+                    "address": "Phường Sông Bằng, Cao Bằng",
+                    "status": "Đang hoạt động",
+                },
+            })
+        return FakeResponse(200, {"code": "51", "desc": "Not found", "data": None})
+
+    monkeypatch.setattr(einvoice, "client_for_tax_lookup", lambda: FakeClient(lookup_behavior))
+    with local_client() as client:
+        for bad in ("123456789", "12345678901", "1234567890123", "4800105746-01", "004087006348-001"):
+            res = client.get(f"/api/einvoice/tax-lookup/{bad}")
+            assert res.status_code == 422, bad
+            assert "12" in res.json()["detail"]
+        assert calls == []
+
+        branch = client.get("/api/einvoice/tax-lookup/4800105746-001")
+        assert branch.status_code == 200, branch.text
+        assert branch.json()["tax_code"] == "4800105746-001"
+        assert branch.json()["name"] == "CHI NHÁNH CÔNG TY 3 - 10"
+
+        hkd_found = client.get("/api/einvoice/tax-lookup/004087006349")
+        assert hkd_found.status_code == 200, hkd_found.text
+        assert hkd_found.json()["tax_code"] == "004087006349"
+        assert hkd_found.json()["name"] == "HỘ KINH DOANH NGUYỄN VĂN A"
+
+        hkd_missing = client.get("/api/einvoice/tax-lookup/004087006348")
+        assert hkd_missing.status_code == 404
+        assert "12 số" in hkd_missing.json()["detail"]
+        assert "nhập tay" in hkd_missing.json()["detail"]
+
+        assert calls == [
+            "https://api.vietqr.io/v2/business/4800105746-001",
+            "https://api.vietqr.io/v2/business/004087006349",
+            "https://api.vietqr.io/v2/business/004087006348",
+        ]
