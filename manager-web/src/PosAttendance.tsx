@@ -310,7 +310,7 @@ export default function PosAttendance({
   const selectedAccount = advanceDay?.accounts.find((item) => item.id === watchedFundId);
   const overdraft = Boolean(selectedAccount && enteredAmount > selectedAccount.current_balance);
   const activeDate = activeTab === "advance" && advanceDay ? advanceDay.work_date : attendance?.work_date;
-  const shiftEnd = attendance ? shiftRange(attendance.work_date, attendance.shift_start)[1].slice(11, 16) : "";
+  const shiftEnd = attendance?.shift_start ? shiftRange(attendance.work_date, attendance.shift_start)[1].slice(11, 16) : "";
 
   function renderAttendanceRow(row: PosAttendanceRow) {
     const id = row.employee_id;
@@ -550,9 +550,11 @@ export default function PosAttendance({
               <Spin spinning={attLoading}>
                 <div className="pa-pos-tools">
                   <span>
-                    {attendance
+                    {attendance?.shift_start
                       ? `Ca mặc định ${attendance.shift_start}–${shiftEnd} (8 giờ). Không chọn gì nghĩa là đi làm đủ, đúng giờ.`
-                      : "Đang tải ca làm việc..."}
+                      : attendance
+                        ? "Không chọn gì nghĩa là đi làm đủ, đúng giờ."
+                        : "Đang tải ca làm việc..."}
                   </span>
                   <Button
                     size="small"
