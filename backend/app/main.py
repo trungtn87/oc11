@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, sync_service
+from . import auth, cloud_sync, sync_service
 from .audit import router as audit_router
 from .audited_settings import recover_pending_settings
 from .api_access import api_request_allowed
@@ -67,9 +67,11 @@ async def lifespan(_: FastAPI):
     backup_worker.start()
     try:
         sync_service.start()
+        cloud_sync.worker.start()
         try:
             yield
         finally:
+            cloud_sync.worker.stop()
             sync_service.stop()
     finally:
         backup_worker.stop()
@@ -155,6 +157,7 @@ app.include_router(backup_router)
 app.include_router(business_day_router)
 app.include_router(payment_settings_router)
 app.include_router(recipe_settings_router)
+app.include_router(cloud_sync.router)
 
 
 @app.get("/api/backup-health")

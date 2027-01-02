@@ -162,7 +162,7 @@ Danh sách **Món đang bán chưa có định lượng** tách theo kiểu ch�
 
 ### Giới hạn cần giữ khi phát hành
 
-- OC11 chưa phát hành hóa đơn chính thức. Để thử hóa đơn từ đơn đã thu tiền, vào **Bán hàng → Hóa đơn điện tử → Thử SePay từ đơn bán**. Thử dữ liệu giả tại **Cài đặt → Kết nối HĐĐT → Thử SePay eInvoice** bằng mô phỏng ngoại tuyến hoặc API sandbox. [Hướng dẫn sử dụng](docs/features/einvoice.md).
+- OC11 chưa phát hành hóa đơn chính thức. Để thử hóa đơn từ đơn đã thu tiền, vào **Bán hàng → Hóa đơn điện tử → Thử Mắt Bão từ đơn bán**. Thử dữ liệu giả tại **Cài đặt → Kết nối HĐĐT → Thử Mắt Bão 2C26MTT**. [Hướng dẫn sử dụng](docs/features/einvoice.md).
 - Android: làm việc offline sau lần đồng bộ dữ liệu nền đầu tiên. Không tự đồng bộ nền; chỉ gửi dữ liệu khi người dùng bấm **Đồng bộ**.
 - Nghiệm thu thực tế trên Windows, máy in, LAN và Android phải thực hiện riêng; CI không thay thế kiểm thử tại quán.
 

@@ -15,6 +15,7 @@ from . import receipt_image
 from .api_access import is_cashier
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, enqueue_sale_order, notify_cloud_sync
 from .settings import load_settings
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .consumption import MissingRecipe, record_sale_consumption
@@ -58,6 +59,8 @@ class SaleOrderInput(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     items: list[SaleOrderItemInput] = Field(min_length=1)
     surcharges: list[SaleSurchargeInput] = Field(default_factory=list)
+    discount_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    discount_reason: str | None = Field(default=None, max_length=200)
     payment_status: Literal["PAID", "DEBT"] | None = None
     # Canonical tri-state choice. The legacy payment_status=DEBT still means OPEN
     # for old installed clients; do not silently close their active tables.
@@ -75,8 +78,16 @@ class SaleCheckoutInput(BaseModel, extra="forbid"):
     customer_id: int | None = None
     items: list[SaleOrderItemInput] = Field(min_length=1)
     surcharges: list[SaleSurchargeInput] = Field(default_factory=list)
+    discount_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    discount_reason: str | None = Field(default=None, max_length=200)
     fund_account_id: int | None = None
     actual_received_amount: int | None = Field(default=None, ge=0, le=2**63 - 1)
+
+
+class SaleDiscountInput(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0)
+    discount_amount: int = Field(ge=0, le=2**63 - 1)
+    discount_reason: str | None = Field(default=None, max_length=200)
 
 
 class SalePaymentInput(BaseModel):
@@ -151,6 +162,9 @@ class SaleOrderOutput(BaseModel):
     fund_account_type: Literal["CASH", "BANK"] | None
     settlement_status: Literal["DEBT", "PAID"]
     einvoice_requested: bool
+    subtotal_amount: int = 0
+    discount_amount: int = 0
+    discount_reason: str | None = None
     total_amount: int
     surcharge_total: int
     actual_received_amount: int | None
@@ -166,6 +180,7 @@ class SaleOrderOutput(BaseModel):
     updated_at: str | None
     stock_deducted: bool
     has_einvoice: bool
+    einvoice_sent: bool
     einvoice_issued_at: str | None
     can_edit: bool
     can_delete: bool
@@ -602,6 +617,8 @@ SELECT
     fa.name AS fund_account_name,
     fa.type AS fund_account_type,
     so.total_amount,
+    so.discount_amount,
+    so.discount_reason,
     so.actual_received_amount,
     so.received_difference,
     so.payment_reference_code,
@@ -626,7 +643,16 @@ SELECT
         FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id
           AND ei.issued_at IS NOT NULL
+          AND COALESCE(ei.environment, '') != 'DEMO'
     ) AS has_einvoice,
+    EXISTS (
+        SELECT 1
+        FROM electronic_invoices AS ei
+        WHERE ei.sales_order_id = so.id
+          AND ei.status = 'DRAFT'
+          AND COALESCE(ei.lookup_code, '') != ''
+          AND COALESCE(ei.environment, '') != 'DEMO'
+    ) AS einvoice_sent,
     EXISTS (
         SELECT 1 FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id AND ei.status = 'DRAFT'
@@ -636,6 +662,7 @@ SELECT
         FROM electronic_invoices AS ei
         WHERE ei.sales_order_id = so.id
           AND ei.issued_at IS NOT NULL
+          AND COALESCE(ei.environment, '') != 'DEMO'
     ) AS einvoice_issued_at
 """ + ORDER_JOINS
 
@@ -783,6 +810,8 @@ def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOr
     order_surcharge_total = sum(
         surcharge.amount for surcharge in order_surcharges
     )
+    discount_amount = int(row["discount_amount"] or 0)
+    total_amount = int(row["total_amount"])
 
     return SaleOrderOutput(
         version=row["version"],
@@ -811,7 +840,10 @@ def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOr
         fund_account_type=row["fund_account_type"],
         settlement_status=row["settlement_status"],
         einvoice_requested=bool(row["einvoice_requested"]),
-        total_amount=int(row["total_amount"]),
+        subtotal_amount=total_amount + discount_amount,
+        discount_amount=discount_amount,
+        discount_reason=row["discount_reason"],
+        total_amount=total_amount,
         surcharge_total=item_surcharge_total + order_surcharge_total,
         actual_received_amount=(
             int(row["actual_received_amount"])
@@ -833,13 +865,16 @@ def assemble_order(row, lines, extras_by_line, order_extras, payments) -> SaleOr
         updated_at=row["updated_at"],
         stock_deducted=bool(row["stock_deducted"]),
         has_einvoice=bool(row["has_einvoice"]),
+        einvoice_sent=bool(row["einvoice_sent"]),
         einvoice_issued_at=row["einvoice_issued_at"],
         can_edit=(
             not bool(row["has_einvoice"])
+            and not bool(row["einvoice_sent"])
             and row["status"] != "VOID"
         ),
         can_delete=(
             not bool(row["has_einvoice"])
+            and not bool(row["einvoice_sent"])
             and row["status"] != "VOID"
         ),
         items=items,
@@ -865,7 +900,9 @@ def get_sale_category_id(connection: sqlite3.Connection) -> int:
         VALUES ('Bán hàng', 'IN', 1, 0)
         """
     )
-    return int(cursor.lastrowid)
+    category_id = int(cursor.lastrowid)
+    enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
+    return category_id
 
 
 def ensure_not_invoiced(row: sqlite3.Row) -> None:
@@ -873,6 +910,12 @@ def ensure_not_invoiced(row: sqlite3.Row) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Đơn đã phát hành hóa đơn điện tử nên không thể sửa hoặc xóa.",
+        )
+    if bool(row["einvoice_sent"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Hóa đơn của đơn này đã gửi sang Mắt Bão và đang chờ kết quả nên không thể sửa hoặc xóa. "
+                   "Hãy tra trạng thái trong mục Hóa đơn điện tử.",
         )
 
 
@@ -1512,15 +1555,23 @@ def _insert_order(connection: sqlite3.Connection, payload: SaleOrderInput) -> sq
         allow_closed_day=payload.allow_closed_day,
         closed_day_reason=payload.closed_day_reason,
     )
-    total = insert_order_items(connection, order_id, payload.items)
-    total += insert_order_surcharges(
+    gross = insert_order_items(connection, order_id, payload.items)
+    gross += insert_order_surcharges(
         connection,
         order_id,
         payload.surcharges,
     )
+    discount = int(payload.discount_amount or 0)
+    if discount > gross:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Giảm giá không được vượt quá tổng tiền món.",
+        )
+    discount_reason = clean_text(payload.discount_reason) if discount > 0 else None
+    total = gross - discount
     connection.execute(
-        "UPDATE sales_orders SET total_amount = ? WHERE id = ?",
-        (total, order_id),
+        "UPDATE sales_orders SET total_amount = ?, discount_amount = ?, discount_reason = ? WHERE id = ?",
+        (total, discount, discount_reason, order_id),
     )
     record_order_stock(
         connection,
@@ -1541,8 +1592,10 @@ def create_order(payload: SaleOrderInput) -> SaleOrderOutput:
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         output = order_to_output(connection, _insert_order(connection, payload))
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="sale-order-created")
     return output
 
@@ -1576,6 +1629,7 @@ def checkout_sale(payload: SaleCheckoutInput) -> SaleOrderOutput:
         order = _insert_order(connection, SaleOrderInput(
             order_time=payload.order_time, customer_id=payload.customer_id,
             items=payload.items, surcharges=payload.surcharges,
+            discount_amount=payload.discount_amount, discount_reason=payload.discount_reason,
         ))
         if order["total_amount"] != payload.expected_total_amount:
             raise HTTPException(409, "Tổng tiền đã thay đổi. Hãy tải lại thực đơn và kiểm tra giá.")
@@ -1594,8 +1648,10 @@ def checkout_sale(payload: SaleCheckoutInput) -> SaleOrderOutput:
                VALUES (?, ?, ?, ?)""",
             (sync_id, digest, output.id, output.version),
         )
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason=reason)
@@ -1714,16 +1770,35 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
         )
 
         items_before = revision_items(connection, order_id)
-        total = update_order_items(connection, existing, payload.items, order_time)
+        gross = update_order_items(connection, existing, payload.items, order_time)
         connection.execute(
             "DELETE FROM sales_order_surcharges WHERE sales_order_id = ?",
             (order_id,),
         )
-        total += insert_order_surcharges(
+        gross += insert_order_surcharges(
             connection,
             order_id,
             payload.surcharges,
         )
+        discount = (
+            int(payload.discount_amount)
+            if payload.discount_amount is not None
+            else int(existing["discount_amount"] or 0)
+        )
+        if discount > gross:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Giảm giá không được vượt quá tổng tiền món.",
+            )
+        if discount > 0:
+            discount_reason = (
+                clean_text(payload.discount_reason)
+                if payload.discount_reason is not None
+                else existing["discount_reason"]
+            )
+        else:
+            discount_reason = None
+        total = gross - discount
 
         old_fund_account_id = existing["fund_account_id"]
         old_actual_received = existing["actual_received_amount"]
@@ -1797,6 +1872,8 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
                 customer_id = ?,
                 fund_account_id = ?,
                 total_amount = ?,
+                discount_amount = ?,
+                discount_reason = ?,
                 actual_received_amount = ?,
                 received_difference = ?,
                 payment_reference_code = ?,
@@ -1818,6 +1895,8 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
                 payload.customer_id,
                 fund_account_id,
                 total,
+                discount,
+                discount_reason,
                 actual_received,
                 difference,
                 existing["payment_reference_code"] if keep_payment else None,
@@ -1857,6 +1936,7 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
                previous=existing["total_amount"], amount=total, version=row["version"],
                reference=row["payment_reference_code"],
                collected=actual_received if action == "DEBT_COLLECT" else None)
+        enqueue_sale_order(connection, order_id)
         connection.commit()
 
         # A check-only slip has no kitchen_sent_at. A previous print failure
@@ -1868,6 +1948,7 @@ def update_order(order_id: int, payload: SaleOrderInput, background_tasks: Backg
 
             background_tasks.add_task(print_order_reductions, order_id)
 
+    notify_cloud_sync()
     if receipt_image.paid(output) or old_fund_account_id is not None:
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-updated")
@@ -1920,8 +2001,6 @@ def _settle_order(
         ensure_customer(connection, customer_id)
     if method == "DEBT" and customer_id is None:
         raise HTTPException(status_code=422, detail="Ghi nợ cần chọn khách hàng.")
-    if payload.request_einvoice and customer_id is None and not payload.invoice_buyer:
-        raise HTTPException(status_code=422, detail="Xuất HĐĐT cần chọn khách hàng.")
 
     if method != "DEBT":
         if payload.fund_account_id is None:
@@ -1996,6 +2075,71 @@ def _settle_order(
     return output
 
 
+@router.patch("/orders/{order_id}/discount", response_model=SaleOrderOutput)
+def update_order_discount(order_id: int, payload: SaleDiscountInput) -> SaleOrderOutput:
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        order = select_order(connection, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy đơn bán.")
+        if order["status"] != "OPEN":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Chỉ giảm giá cho Order đang phục vụ, chưa thanh toán.",
+            )
+        check_order_version(order, payload.expected_version)
+        ensure_sale_days_open(
+            connection, order_id, "UPDATE", order["business_day"],
+            allow_closed_day=False, closed_day_reason=None,
+        )
+
+        item_total = int(connection.execute(
+            "SELECT COALESCE(SUM(line_total), 0) FROM sales_order_items WHERE sales_order_id = ?",
+            (order_id,),
+        ).fetchone()[0])
+        item_surcharge_total = int(connection.execute(
+            """SELECT COALESCE(SUM(s.amount), 0)
+               FROM sales_order_item_surcharges s
+               JOIN sales_order_items i ON i.id = s.sales_order_item_id
+               WHERE i.sales_order_id = ?""",
+            (order_id,),
+        ).fetchone()[0])
+        order_surcharge_total = int(connection.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM sales_order_surcharges WHERE sales_order_id = ?",
+            (order_id,),
+        ).fetchone()[0])
+        gross = item_total + item_surcharge_total + order_surcharge_total
+        discount = int(payload.discount_amount)
+        if discount > gross:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Giảm giá không được vượt quá tổng tiền món.",
+            )
+        reason = clean_text(payload.discount_reason) if discount > 0 else None
+        new_total = gross - discount
+        connection.execute(
+            """UPDATE sales_orders
+               SET discount_amount = ?, discount_reason = ?, total_amount = ?,
+                   version = version + 1, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?""",
+            (discount, reason, new_total, order_id),
+        )
+        record(
+            connection, "SALE_DISCOUNT", "ORDER", order_id,
+            code=order["order_code"], discount_amount=discount,
+            discount_reason=reason, total_amount=new_total,
+        )
+        enqueue_sale_order(connection, order_id)
+        row = select_order(connection, order_id)
+        assert row is not None
+        output = order_to_output(connection, row)
+        connection.commit()
+
+    notify_cloud_sync()
+    request_backup(reason="sale-order-discount")
+    return output
+
+
 @router.post("/orders/{order_id}/pay", response_model=SaleOrderOutput)
 def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
     """Close a table with cash, bank, or debt; invoice request remains a draft."""
@@ -2026,8 +2170,10 @@ def pay_order(order_id: int, payload: SalePaymentInput) -> SaleOrderOutput:
         if payload.request_einvoice:
             ensure_einvoice_enabled(connection)
         output = _settle_order(connection, order, payload, paid_at, request_hash)
+        enqueue_sale_order(connection, output.id)
         connection.commit()
 
+    notify_cloud_sync()
     if receipt_image.paid(output):
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-debt" if payload.payment_method == "DEBT" else "sale-order-paid")
@@ -2111,12 +2257,14 @@ def void_order(
         )
         record(connection, "ORDER_VOID", "ORDER", order_id, code=order["order_code"],
                amount=order["total_amount"], reason=reason_clean)
+        enqueue_sale_order(connection, order_id)
         connection.commit()
 
         row = select_order(connection, order_id)
         assert row is not None
         output = order_to_output(connection, row)
 
+    notify_cloud_sync()
     if order["status"] == "PAID" and order["settlement_status"] == "PAID":
         output.receipt_image_saved = receipt_image.sync_archive(output)
     request_backup(reason="sale-order-voided")

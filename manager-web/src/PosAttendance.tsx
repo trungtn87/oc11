@@ -7,11 +7,12 @@ import type { PosAttendanceDay, PosAttendanceRow } from "./employeeTypes";
 
 type Draft = { working: boolean; clockIn: string; clockOut: string };
 
-function makeDrafts(rows: PosAttendanceRow[]) {
+function makeDrafts(rows: PosAttendanceRow[], defaultPresent: boolean) {
   return new Map(rows.map((row) => {
     const [start, end] = shiftRange(row.work_date, row.shift_start);
     return [row.employee_id, {
-      working: row.state === "PRESENT",
+      // Where unrecorded days count as full pay, saving must not turn them into days off.
+      working: row.state === "PRESENT" || (defaultPresent && row.state === "UNRECORDED"),
       clockIn: row.clock_in ?? start,
       clockOut: row.clock_out ?? end,
     }];
@@ -30,7 +31,7 @@ export default function PosAttendance({ onClose }: { onClose: () => void }) {
 
   function showDay(value: PosAttendanceDay) {
     setAttendance(value);
-    setDrafts(makeDrafts(value.rows));
+    setDrafts(makeDrafts(value.rows, value.default_present));
   }
 
   async function load() {

@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 
 router = APIRouter(prefix="/api/item-groups", tags=["item-groups"])
@@ -99,6 +100,7 @@ def create_item_group(payload: ItemGroupInput) -> ItemGroupOutput:
                 """,
                 (cleaned_name, payload.note, int(payload.is_active)),
             )
+            enqueue_catalog_row(connection, "item_groups", int(cursor.lastrowid))
             connection.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
@@ -115,6 +117,7 @@ def create_item_group(payload: ItemGroupInput) -> ItemGroupOutput:
             (cursor.lastrowid,),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="item-group-created")
     return row_to_output(row)
 
@@ -152,6 +155,7 @@ def update_item_group(group_id: int, payload: ItemGroupInput) -> ItemGroupOutput
                 """,
                 (cleaned_name, payload.note, int(payload.is_active), group_id),
             )
+            enqueue_catalog_row(connection, "item_groups", int(group_id))
             connection.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
@@ -168,5 +172,6 @@ def update_item_group(group_id: int, payload: ItemGroupInput) -> ItemGroupOutput
             (group_id,),
         ).fetchone()
 
+    notify_cloud_sync()
     request_backup(reason="item-group-updated")
     return row_to_output(row)

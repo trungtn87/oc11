@@ -45,7 +45,8 @@ def log_event(db, action, invoice_id=None, details=None):
 def order_snapshot(db, order_id):
     order = db.execute(
         """SELECT so.id AS sales_order_id, so.order_code, so.order_time, so.version,
-                  so.total_amount, so.status AS sale_status, so.settlement_status,
+                  so.total_amount, so.discount_amount, so.discount_reason,
+                  so.status AS sale_status, so.settlement_status,
                   so.actual_received_amount, so.paid_at, so.customer_id,
                   COALESCE(f.type, so.settlement_status) AS payment_method
            FROM sales_orders so LEFT JOIN fund_accounts f ON f.id = so.fund_account_id
@@ -85,8 +86,35 @@ def order_snapshot(db, order_id):
     }
 
 
-def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None):
-    settings = ensure_einvoice_enabled(db)
+def _billable(data):
+    """What the invoice charges for, without row ids, which change when an order is saved again."""
+    return (
+        data.get("total_amount"),
+        data.get("discount_amount") or 0,
+        (data.get("discount_reason") or "") if data.get("discount_amount") else "",
+        [[item.get(key) for key in ("item_name_snapshot", "option_name_snapshot", "unit_name_snapshot",
+                                    "quantity", "unit_price", "line_total")]
+         + [[(s["name"], s["amount"]) for s in item.get("surcharges") or []]]
+         for item in data.get("items") or []],
+        [(s["name"], s["amount"]) for s in data.get("order_surcharges") or []],
+    )
+
+
+def snapshot_is_stale(snapshot, current) -> bool:
+    return not snapshot or _billable(snapshot) != _billable(current)
+
+
+DEFAULT_WALKIN_BUYER = {
+    "id": None, "type": "PERSON", "name": "Bán cho người tiêu dùng",
+    "phone": None, "tax_code": None, "address": "Bán cho người tiêu dùng",
+    "email": None, "contact_name": "Bán cho người tiêu dùng",
+}
+
+
+def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=None, request_hash=None,
+                 *, require_enabled=True):
+    settings = (ensure_einvoice_enabled(db) if require_enabled else
+                db.execute("SELECT * FROM einvoice_integration_settings WHERE id=1").fetchone())
     data = order_snapshot(db, order_id)
     if data["sale_status"] != "PAID":
         raise HTTPException(409, "Chỉ lập yêu cầu cho đơn đã chốt.")
@@ -96,7 +124,7 @@ def create_draft(db, order_id, buyer: InvoiceBuyer | None = None, request_id=Non
         fields = buyer.model_dump()
         data["customer"] = {"id": None, "type": fields.pop("customer_type"), **fields}
     elif not data["customer"]["id"]:
-        raise HTTPException(422, "Cần nhập thông tin người nhận hóa đơn.")
+        data["customer"] = dict(DEFAULT_WALKIN_BUYER)
     profile = db.execute(
         "SELECT * FROM einvoice_connections WHERE id=?", (settings["connection_id"],),
     ).fetchone()

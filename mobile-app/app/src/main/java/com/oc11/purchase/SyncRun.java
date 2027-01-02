@@ -29,7 +29,7 @@ final class SyncRun {
     private final boolean loadOnly;
     private ApiClient api;
     private LocalStore store;
-    private int purchases, counts;
+    private int purchases, counts, transfers;
     private boolean loading;
     private String step = "", outcome = "", problem = "", issue = "";
     private String failure = "";
@@ -79,7 +79,61 @@ final class SyncRun {
         return pending || (!cached.isEmpty() && !"[]".equals(cached) && !cached.equals(pin));
     }
 
+    static boolean isCloudQr(JSONObject qr) {
+        return qr != null
+                && "cloud".equals(qr.optString("mode"))
+                && ApiClient.isValidCloudUrl(qr.optString("url", ""))
+                && qr.optString("pc", "").matches("[a-zA-Z0-9]{8,64}")
+                && qr.has("ticket");
+    }
+
+    private void pairCloud() throws Exception {
+        String cloudUrl = qr.getString("url").trim();
+        while (cloudUrl.endsWith("/")) cloudUrl = cloudUrl.substring(0, cloudUrl.length() - 1);
+        String pc = qr.getString("pc");
+        String old = prefs.getString("pin", "");
+        String name = qr.optString("name", "Quán Ốc 11");
+        boolean changed = (!old.isEmpty() && !pc.equals(old))
+                || (old.isEmpty() && needsSnapshot(false, pc, store.getCache("snapshot_pin")));
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
+            throw new Exception("Còn phiếu chờ. Không chuyển sang kho/máy khác.");
+        String token = (pc.equals(old) && "cloud".equals(prefs.getString("mode", "")))
+                ? prefs.getString("token", random(32))
+                : random(32);
+        api = ApiClient.forCloud(cloudUrl, pc, token, run);
+        String code = ApiClient.hash(token.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .substring(0, 8).toUpperCase(Locale.ROOT);
+        JSONObject body = new JSONObject().put("ticket", qr.getString("ticket"))
+                .put("model", Build.MODEL).put("token", token);
+        stage("Đang kết nối Cloud");
+        JSONObject result = api.call("pair", body, null);
+        step = "Chờ duyệt";
+        progress = "Mã " + code + " · Kiểm tra và bấm Duyệt trên màn hình quản lý";
+        long until = SystemClock.elapsedRealtime() + 120000;
+        while (!result.getBoolean("approved")) {
+            if (SystemClock.elapsedRealtime() >= until) throw new Exception("Hết thời gian duyệt.");
+            Thread.sleep(1500);
+            result = api.call("pair", body, null);
+        }
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
+            throw new Exception("Còn phiếu chờ. Không chuyển sang kho/máy khác.");
+        if (!prefs.edit()
+                .putString("mode", "cloud")
+                .putString("cloud_url", cloudUrl)
+                .putString("pin", pc)
+                .putString("token", token)
+                .putString("name", name)
+                .remove("ip")
+                .putBoolean("needs_snapshot", changed || prefs.getBoolean("needs_snapshot", false))
+                .commit())
+            throw new Exception("Không lưu được kết nối Cloud.");
+    }
+
     private void pair() throws Exception {
+        if (isCloudQr(qr)) {
+            pairCloud();
+            return;
+        }
         String pin = qr.getString("pin");
         if (!pin.startsWith(qr.getString("pc")) || qr.getInt("port") != 8443)
             throw new Exception("Mã PC không hợp lệ.");
@@ -87,7 +141,7 @@ final class SyncRun {
         String name = qr.getString("name");
         boolean changed = (!old.isEmpty() && !pin.equals(old))
                 || (old.isEmpty() && needsSnapshot(false, pin, store.getCache("snapshot_pin")));
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
         String token = pin.equals(old) ? prefs.getString("token", random(32)) : random(32);
         api = new ApiClient(pin, token, run);
@@ -118,10 +172,11 @@ final class SyncRun {
             Thread.sleep(1500);
             result = api.call("pair", body, null);
         }
-        if (changed && store.pendingCount() + store.pendingStocktakeCount() != 0)
+        if (changed && store.pendingCount() + store.pendingStocktakeCount() + store.pendingTransferCount() != 0)
             throw new Exception("Còn phiếu chờ. Không chuyển sang máy khác.");
         // Persist approval first. A failed download or process death must leave a retryable pairing.
-        if (!prefs.edit().putString("pin", pin).putString("token", token)
+        if (!prefs.edit().putString("mode", "lan").remove("cloud_url")
+                .putString("pin", pin).putString("token", token)
                 .putString("name", name).putString("ip", api.ip)
                 .putBoolean("needs_snapshot", changed || prefs.getBoolean("needs_snapshot", false)).commit())
             throw new Exception("Không lưu được kết nối.");
@@ -198,9 +253,46 @@ final class SyncRun {
         return ids;
     }
 
+    private boolean sendTransfer(long id, int state, String raw) throws Exception {
+        if (state != LocalStore.READY && state != LocalStore.UNCERTAIN) return false;
+        JSONObject body = new JSONObject(raw);
+        String key = body.getString("client_sync_id");
+        if (!store.claimTransfer(id, raw)) return false;
+        try {
+            if (state == LocalStore.UNCERTAIN) {
+                stage("Đối chiếu chuyển tiền");
+                JSONObject found = api.call("transfer/check", body, null);
+                if (!key.equals(found.getString("client_sync_id"))) throw new IOException();
+                if (found.getBoolean("received")) {
+                    if (found.getString("code").isEmpty()) throw new IOException();
+                    store.finishTransfer(id, LocalStore.RECEIVED, found.getString("code"), null);
+                    transfers++;
+                    return true;
+                }
+            }
+            stage("Gửi chuyển tiền đi chợ");
+            JSONObject reply = api.call("transfer/send", body, null);
+            if (!reply.getBoolean("received") || !key.equals(reply.getString("client_sync_id"))
+                    || reply.getString("code").isEmpty()) throw new IOException();
+            store.finishTransfer(id, LocalStore.RECEIVED, reply.getString("code"), null);
+            transfers++;
+            return true;
+        } catch (ApiClient.Problem err) {
+            if (err.status != 409 && err.status != 422 && err.status != 404 && err.status != 400) throw err;
+            int next = "SYNC_ID_REUSED".equals(err.reason) ? LocalStore.CONFLICT : LocalStore.READY;
+            store.finishTransfer(id, next, err.code.isEmpty() ? null : err.code, err.getMessage());
+            issue = step + " HTTP " + err.status;
+            return false;
+        }
+    }
+
     private void transfer() throws Exception {
         boolean refreshFirst = needsSnapshot(prefs, store);
         if (!refreshFirst && !loadOnly && !loading) {
+            // Send market-cash transfers first so funds are available for purchases in the same sync run.
+            for (LocalStore.PendingTransfer row : store.listUnsyncedTransfers()) {
+                sendTransfer(row.id, row.synced, row.payload);
+            }
             java.util.Set<Integer> syncedPurchaseItems = new java.util.HashSet<>();
             for (LocalStore.PendingReceipt row : store.listUnsynced()) {
                 if (send(true, row.id, row.synced, row.payload)) {
@@ -250,10 +342,16 @@ final class SyncRun {
         try (LocalStore db = new LocalStore(ctx)) {
             store = db;
             if (qr != null) pair();
+            else if ("cloud".equals(prefs.getString("mode", "")))
+                api = ApiClient.forCloud(
+                        prefs.getString("cloud_url", ""),
+                        prefs.getString("pin", ""),
+                        prefs.getString("token", ""),
+                        run);
             else api = new ApiClient(prefs.getString("pin", ""), prefs.getString("token", ""), run);
             for (int attempt = 0; attempt < 2; attempt++) {
                 try {
-                    if (qr == null || attempt != 0) find();
+                    if (!api.isCloud() && (qr == null || attempt != 0)) find();
                     transfer();
                     break;
                 } catch (SSLException err) {
@@ -265,13 +363,17 @@ final class SyncRun {
             }
         } catch (Exception err) {
             failure = err.getClass().getSimpleName();
-            problem = err instanceof SSLException ? "Không xác minh được chứng chỉ hoặc khóa PC. Kiểm tra PC và quét lại mã." :
-                    err instanceof IOException ? "Kiểm tra OC11 trên PC và Wi-Fi của quán." :
+            boolean cloud = (api != null && api.isCloud()) || "cloud".equals(prefs.getString("mode", ""));
+            problem = err instanceof SSLException ? "Không xác minh được chứng chỉ bảo mật. Kiểm tra kết nối và quét lại mã." :
+                    err instanceof IOException ? (cloud
+                            ? "Không kết nối được máy chủ Cloud. Kiểm tra 4G/Wi-Fi rồi thử lại."
+                            : "Kiểm tra OC11 trên PC và Wi-Fi của quán.") :
                     err instanceof ApiClient.Problem || err.getClass() == Exception.class
                             ? err.getMessage() : "Lỗi tại bước " + step + ". Dữ liệu cũ được giữ nguyên.";
             if (loading) outcome = "Chưa tải được dữ liệu mới. Vẫn giữ dữ liệu cũ.";
         } finally {
-            String received = "PC đã nhận " + purchases + " phiếu nhập, " + counts + " phiếu kiểm.";
+            String received = "PC đã nhận " + purchases + " phiếu nhập, " + counts + " phiếu kiểm"
+                    + (transfers > 0 ? ", " + transfers + " chuyển tiền" : "") + ".";
             String stamp = now();
             String pc = api == null ? "—" : api.pc.substring(0, 8);
             String record = stamp + " · " + run + " · PC " + pc + "\n" + step + " · "
@@ -279,12 +381,12 @@ final class SyncRun {
                     + " " + failure + " " + issue + "\n" + received;
             String[] history = (record + "\n\n" + prefs.getString("history", "")).trim().split("\n\n");
             String last = prefs.getString("last", "");
-            if (purchases + counts > 0) last = stamp + " · " + received;
+            if (purchases + counts + transfers > 0) last = stamp + " · " + received;
             if (!issue.isEmpty() && !issue.endsWith("thử lại")) outcome += "\n" + issue;
             String summary = stamp + " · " + run.substring(0, 6) + "\n"
-                    + (purchases + counts > 0 ? received + "\n" : "")
+                    + (purchases + counts + transfers > 0 ? received + "\n" : "")
                     + outcome + (problem.isEmpty() ? "" : "\n" + problem)
-                    + (purchases + counts == 0 && !last.isEmpty() ? "\nLần gửi trước · " + last : "");
+                    + (purchases + counts + transfers == 0 && !last.isEmpty() ? "\nLần gửi trước · " + last : "");
             prefs.edit().putString("last", last).putBoolean("reload", loading)
                     .putBoolean("failed", !problem.isEmpty()).putString("summary", summary)
                     .putString("history", android.text.TextUtils.join("\n\n",

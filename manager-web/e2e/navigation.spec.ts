@@ -50,9 +50,9 @@ test("manager search supports Vietnamese, old ledger names, distinct reports and
     await group.click();
   }
   await expect(nav.locator('[aria-current="page"]')).toHaveText("Đơn vị tính");
-  await search.fill("cham cong");
-  await nav.getByText("Chấm công").click();
-  await expect(page.locator(".topbar-title")).toHaveText("Chấm công");
+  await search.fill("bang luong");
+  await nav.getByText("Bảng lương").click();
+  await expect(page.locator(".topbar-title")).toHaveText("Bảng lương");
 });
 
 test("POS utilities work with keyboard, pointer and a short screen", async ({ page }) => {

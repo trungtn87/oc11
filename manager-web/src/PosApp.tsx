@@ -8,8 +8,10 @@ import {
   InputNumber,
   message,
   Modal,
+  Radio,
   Select,
   Tabs,
+  Tag,
   theme
 } from "antd";
 import { AppstoreOutlined, DashboardOutlined, OrderedListOutlined } from "@ant-design/icons";
@@ -38,6 +40,7 @@ import {
   testPosPrinter,
   updatePosSettings,
   updateSaleOrder,
+  updateSaleOrderDiscount,
   voidSaleOrder
 } from "./api";
 import type { PosKitchenStatus } from "./api";
@@ -71,9 +74,10 @@ import PosUtilityMenu from "./PosUtilityMenu";
 import PosQuickActions from "./PosQuickActions";
 import PosAttendance from "./PosAttendance";
 import type { PosQuickAction } from "./PosQuickActions";
-import { InvoiceBuyer, buyerError, emptyBuyer } from "./InvoiceBuyer";
 import ReceiptImageButton from "./ReceiptImageButton";
 import PaymentQrPanel from "./PaymentQrPanel";
+import CloudSyncBadge from "./CloudSyncBadge";
+import { groupOrderItems } from "./orderAmounts";
 
 type PosAccount = Pick<FundAccount, "id" | "name" | "type" | "account_number" | "is_active" | "is_default">;
 type PosOption = Pick<MenuItemOption, "id" | "service_option_name" | "is_active" | "sale_price">;
@@ -221,6 +225,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [accounts, setAccounts] = useState<PosAccount[]>([]);
   const [surchargePresets, setSurchargePresets] = useState<SurchargePreset[]>([]);
   const menuGridRef = useRef<HTMLDivElement | null>(null);
+  const cartLinesRef = useRef<HTMLDivElement | null>(null);
+  const lastAddedLineKeyRef = useRef<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const optionPickedRef = useRef(false);
+  const [flashLineKey, setFlashLineKey] = useState<string | null>(null);
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
@@ -272,10 +281,9 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [qrPrinting, setQrPrinting] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<SaleOrder | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
-  const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "REVIEW" | "CONFIRM">("CHOICE");
+  const [paymentStep, setPaymentStep] = useState<"CHOICE" | "CUSTOMER" | "CONFIRM">("CHOICE");
   const [requestInvoice, setRequestInvoice] = useState(false);
   const [invoiceEnabled, setInvoiceEnabled] = useState(false);
-  const [buyer, setBuyer] = useState<PosCustomerInput>(emptyBuyer);
   const invoiceRequestId = useRef("");
   // Availability never blocks ordinary payment, including when the endpoint is unavailable.
   useEffect(() => {
@@ -299,6 +307,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [paymentAccountType, setPaymentAccountType] = useState<FundAccountType>("CASH");
   const [paymentFundAccountId, setPaymentFundAccountId] = useState<number>();
   const [paymentAmount, setPaymentAmount] = useState(0);
+  const [discountOpen, setDiscountOpen] = useState(false);
+  const [discountMode, setDiscountMode] = useState<"AMOUNT" | "PERCENT">("AMOUNT");
+  const [discountInput, setDiscountInput] = useState(0);
+  const [discountReason, setDiscountReason] = useState("");
+  const [discountSaving, setDiscountSaving] = useState(false);
   const [messageApi, contextHolder] = message.useMessage();
   const [navigationModal, navigationModalHolder] = Modal.useModal();
 
@@ -403,26 +416,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   }, [cart, kitchenStatus]);
 
   const checkoutItems = useMemo(() => {
-    if (!checkoutOrder) return [];
-    const grouped = new Map<string, SaleOrder["items"][number]>();
-    for (const item of checkoutOrder.items) {
-      // Preserve annotated or surcharged rows; group plain matching dishes.
-      if (item.note || item.surcharges.length) {
-        grouped.set(`line-${item.id}`, item);
-        continue;
-      }
-      const key = JSON.stringify([
-        item.menu_item_id, item.menu_item_option_id,
-        item.item_name_snapshot, item.option_name_snapshot, item.unit_price
-      ]);
-      const previous = grouped.get(key);
-      grouped.set(key, previous
-        ? { ...previous, quantity: previous.quantity + item.quantity,
-            line_total: previous.line_total + item.line_total,
-            total_with_surcharges: previous.total_with_surcharges + item.total_with_surcharges }
-        : item);
-    }
-    return [...grouped.values()];
+    return checkoutOrder ? groupOrderItems(checkoutOrder.items) : [];
   }, [checkoutOrder]);
 
   const selectedTable = tables.find((table) => table.id === tableId);
@@ -442,6 +436,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     setCart([]);
     setKitchenStatus({ sent_items: [], retry_pending: false });
     setKitchenNote("");
+    lastAddedLineKeyRef.current = null;
+    setFlashLineKey(null);
     setSelectedLineKey(null);
     setDirty(false);
     setSearch("");
@@ -489,6 +485,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         }))
       );
       setKitchenNote(kitchenNoteDrafts.current.get(order.id) ?? "");
+      lastAddedLineKeyRef.current = null;
+      setFlashLineKey(null);
       setSelectedLineKey(null);
       setDirty(false);
       setSearch("");
@@ -542,24 +540,69 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     }
   }
 
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const addedKey = lastAddedLineKeyRef.current;
+    if (!addedKey || view !== "SALE") return;
+    const container = cartLinesRef.current;
+    if (!container) return;
+    const target = [...container.querySelectorAll<HTMLElement>(".pos-cart-line")].find(
+      (el) => el.dataset.lineKey === addedKey
+    );
+    if (!target) return;
+    lastAddedLineKeyRef.current = null;
+    if (cart[cart.length - 1]?.key === addedKey) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      target.scrollIntoView({ block: "nearest" });
+    }
+  }, [cart, view]);
+
   function addItem(item: PosItem, option: PosOption | null = null) {
-    // Every tap creates an independent Order line, including repeated dishes.
     const unitPrice = option?.sale_price ?? item.base_price;
-    newLineSequence += 1;
-    setCart((current) => [
-      ...current,
-      {
-        key: `new-${newLineSequence}`,
-        menuItemId: item.id,
-        optionId: option?.id ?? null,
-        name: item.name,
-        optionName: option?.service_option_name ?? null,
-        unitPrice,
-        quantity: 1,
-        note: "",
-        surcharges: []
+    const optionId = option?.id ?? null;
+    const matchesPlainLine = (line: CartLine) =>
+      line.menuItemId === item.id &&
+      line.optionId === optionId &&
+      line.unitPrice === unitPrice &&
+      !line.note.trim() &&
+      line.surcharges.length === 0;
+    const existingLine = cart.find(matchesPlainLine);
+    const lineKey = existingLine?.key ?? `new-${++newLineSequence}`;
+    lastAddedLineKeyRef.current = lineKey;
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    setFlashLineKey(lineKey);
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashLineKey((current) => (current === lineKey ? null : current));
+    }, 1000);
+    setCart((current) => {
+      const existing = current.find(matchesPlainLine);
+      if (existing) {
+        const nextQty = Number((existing.quantity + 1).toFixed(6));
+        return current.map((line) =>
+          line.key === existing.key ? { ...line, quantity: nextQty } : line
+        );
       }
-    ]);
+      return [
+        ...current,
+        {
+          key: lineKey,
+          menuItemId: item.id,
+          optionId,
+          name: item.name,
+          optionName: option?.service_option_name ?? null,
+          unitPrice,
+          quantity: 1,
+          note: "",
+          surcharges: []
+        }
+      ];
+    });
     setDirty(true);
     setOptionItem(null);
   }
@@ -567,6 +610,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   function selectMenuItem(item: PosItem) {
     const options = item.options.filter((option) => option.is_active);
     if (options.length) {
+      optionPickedRef.current = false;
       setOptionItem(item);
     } else {
       addItem(item);
@@ -1012,8 +1056,6 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   }
 
   function choosePayment(method: "CASH" | "BANK" | "DEBT") {
-    setRequestInvoice(false);
-    setBuyer(emptyBuyer);
     setPaymentMethod(method);
     if (method !== "DEBT") {
       setPaymentAccountType(method);
@@ -1036,7 +1078,6 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
       const latest = await refreshCheckoutDetails();
       if (!latest) return;
       setInvoiceEnabled(false);
-      setBuyer(emptyBuyer);
       invoiceRequestId.current = "";
       setPaymentOpen(true);
       setPaymentStep("CHOICE");
@@ -1048,6 +1089,52 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
     } catch (error) {
       messageApi.error(error instanceof Error ? error.message : "Không mở được thanh toán.");
     } finally {
+      setBusy(false);
+    }
+  }
+
+  function openDiscount() {
+    if (!checkoutOrder || busy) return;
+    const currentDiscount = checkoutOrder.discount_amount ?? 0;
+    setDiscountMode("AMOUNT");
+    setDiscountInput(currentDiscount);
+    setDiscountReason(checkoutOrder.discount_reason ?? "");
+    setDiscountOpen(true);
+  }
+
+  async function saveDiscount(overrideAmount?: number, overrideReason?: string | null) {
+    if (!checkoutOrder || discountSaving || busy) return;
+    const subtotal = checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0));
+    const computed = overrideAmount !== undefined
+      ? Math.max(0, Math.round(overrideAmount))
+      : discountMode === "PERCENT"
+        ? Math.round((subtotal * Math.min(100, Math.max(0, Number(discountInput) || 0))) / 100)
+        : Math.max(0, Math.round(Number(discountInput) || 0));
+    if (computed > subtotal) {
+      messageApi.warning("Giảm giá không được vượt quá tổng tiền món.");
+      return;
+    }
+    const reasonText = overrideReason !== undefined
+      ? overrideReason
+      : (discountReason.trim() || null);
+    setDiscountSaving(true);
+    setBusy(true);
+    try {
+      const updated = await updateSaleOrderDiscount(checkoutOrder.id, {
+        expected_version: checkoutOrder.version,
+        discount_amount: computed,
+        discount_reason: computed > 0 ? reasonText : null
+      });
+      setCheckoutOrder(updated);
+      setPaymentAmount(updated.total_amount);
+      setDiscountOpen(false);
+      messageApi.success(computed > 0
+        ? `Đã áp dụng giảm giá ${money(computed)} đ.`
+        : "Đã bỏ giảm giá.");
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : "Không cập nhật được giảm giá.");
+    } finally {
+      setDiscountSaving(false);
       setBusy(false);
     }
   }
@@ -1095,14 +1182,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
       messageApi.warning("Tiền thực thu phải lớn hơn 0.");
       return;
     }
-    if (requestInvoice && paymentStep !== "REVIEW") {
-      const error = buyerError(buyer);
-      if (error) { messageApi.warning(error); return; }
-      if (!invoiceRequestId.current) {
-        invoiceRequestId.current = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
-      }
-      setPaymentStep("REVIEW");
-      return;
+    if (requestInvoice && !invoiceRequestId.current) {
+      invoiceRequestId.current = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     }
     setBusy(true);
     try {
@@ -1114,7 +1195,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         actual_received_amount: paymentMethod === "DEBT" ? null : Math.round(paymentAmount),
         customer_id: customerId ?? null,
         request_einvoice: requestInvoice,
-        ...(requestInvoice ? { invoice_buyer: buyer, invoice_request_id: invoiceRequestId.current } : {})
+        ...(requestInvoice ? { invoice_request_id: invoiceRequestId.current } : {})
       });
       setPaymentOpen(false);
       if (paid.settlement_status === "PAID") {
@@ -1136,7 +1217,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         ? `Đã ghi nợ ${paid.order_code}; bàn đã được giải phóng.`
         : `Đã thanh toán ${paid.order_code} và ghi vào quỹ.`);
       if (requestInvoice)
-        messageApi.info("Đã lưu yêu cầu HĐĐT. Chưa phát hành hóa đơn.");
+        messageApi.info("Đã lưu yêu cầu xuất HĐĐT — xử lý trên Web quản lý.");
       await refresh().catch(() => messageApi.warning(
         "Đơn đã kết thúc nhưng chưa cập nhật được sơ đồ."
       ));
@@ -1206,6 +1287,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
           </button>
         </nav>
         <div className="pos-topbar-spacer" />
+        <CloudSyncBadge />
         <ReceiptImageButton order={lastReceipt} latest pos />
         <PosUtilityMenu
           dark={posTheme === "dark"}
@@ -1359,11 +1441,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
               <b>SL</b>
               <b>Thành tiền</b>
             </div>
-            <div className="pos-cart-lines">
+            <div className="pos-cart-lines" ref={cartLinesRef}>
               {cart.map((line) => {
                 const expanded = selectedLineKey === line.key;
                 return (
-                  <div className={`pos-cart-line${expanded ? " expanded" : ""}`} key={line.key}>
+                  <div className={`pos-cart-line${expanded ? " expanded" : ""}${flashLineKey === line.key ? " just-added" : ""}`} data-line-key={line.key} key={line.key}>
                     <div className="pos-line-name">
                       <button
                         type="button"
@@ -1409,7 +1491,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                     <div className="pos-line-qty">
                       <button type="button" aria-label="Giảm số lượng"
                         onClick={() => updateQuantity(line.key, line.quantity - 1)}>−</button>
-                      <InputNumber<number> min={0.01} step={1} value={line.quantity}
+                      <InputNumber<number> min={0.01} step={1} controls={false} value={line.quantity}
                         onChange={(value) => {
                           if (value !== null) updateQuantity(line.key, value);
                         }}
@@ -1470,7 +1552,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         title={optionItem ? `Chọn kiểu chế biến · ${optionItem.name}` : ""}
         width={740}
         footer={null}
-        onCancel={() => setOptionItem(null)}
+        onCancel={() => { optionPickedRef.current = false; setOptionItem(null); }}
         destroyOnClose
       >
         <div className="pos-option-list">
@@ -1481,7 +1563,11 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                 type="button"
                 className="pos-option-button"
                 key={option.id}
-                onClick={() => addItem(optionItem, option)}
+                onClick={() => {
+                  if (optionPickedRef.current) return;
+                  optionPickedRef.current = true;
+                  addItem(optionItem, option);
+                }}
               >
                 <span className="pos-option-name">{option.service_option_name}</span>
                 <strong className="pos-option-price">{money(option.sale_price)} đ</strong>
@@ -1760,6 +1846,27 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
               ))}
             </div>
             <div className="pos-checkout-bottom">
+              {(() => {
+                const subtotal = checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0));
+                const discount = checkoutOrder.discount_amount ?? 0;
+                return (
+                  <div className="pos-checkout-discount-row">
+                    <div className="pos-checkout-discount-info">
+                      {discount > 0 && (
+                        <>
+                          <span>Tiền hàng: <b>{money(subtotal)} đ</b></span>
+                          <span className="pos-checkout-discount-amount">
+                            Giảm giá{checkoutOrder.discount_reason ? ` (${checkoutOrder.discount_reason})` : ""}: -{money(discount)} đ
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <Button size="small" disabled={busy} onClick={openDiscount}>
+                      {discount > 0 ? "Sửa giảm giá" : "Giảm giá"}
+                    </Button>
+                  </div>
+                );
+              })()}
               <div className="pos-checkout-total"><b>Tổng tiền</b>
                 <strong>{money(checkoutOrder.total_amount)} đ</strong></div>
               <div className="pos-checkout-actions">
@@ -1810,22 +1917,19 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
       <Modal
         open={paymentOpen}
         title={`Thanh toán · ${checkoutOrder?.order_code ?? ""}`}
-        width={requestInvoice ? 950 : 590}
-        className={requestInvoice ? "pos-invoice-dialog" : undefined}
+        width={620}
         onCancel={() => { if (!busy) setPaymentOpen(false); }}
         footer={[
           <Button key="back" disabled={busy} onClick={() => {
             if (paymentStep === "CHOICE") setPaymentOpen(false);
-            else if (paymentStep === "REVIEW") setPaymentStep("CONFIRM");
-            else { setRequestInvoice(false); setPaymentStep("CHOICE"); }
+            else setPaymentStep("CHOICE");
           }}>{paymentStep === "CHOICE" ? "Đóng" : "Quay lại"}</Button>,
-          (paymentStep === "CONFIRM" || paymentStep === "REVIEW") &&
+          paymentStep === "CONFIRM" &&
             <Button key="confirm" type="primary" loading={busy && !qrPrinting} disabled={busy}
               onClick={() => void confirmPayment()}>{requestInvoice
-                ? paymentStep === "CONFIRM" ? "Kiểm tra thông tin"
-                  : paymentMethod === "DEBT" ? "Ghi nợ và lưu yêu cầu HĐĐT"
-                  : paymentMethod === "BANK" ? "Xác nhận đã nhận tiền và lưu yêu cầu HĐĐT"
-                  : "Thanh toán và lưu yêu cầu HĐĐT"
+                ? paymentMethod === "DEBT" ? "Ghi nợ & lưu yêu cầu HĐĐT"
+                  : paymentMethod === "BANK" ? "Xác nhận đã nhận tiền & lưu HĐĐT"
+                  : "Thanh toán & lưu yêu cầu HĐĐT"
                 : paymentMethod === "BANK" ? "Xác nhận đã nhận tiền"
                 : `Xác nhận ${paymentMethod === "DEBT" ? "ghi nợ" : "thanh toán"}`}</Button>,
           paymentStep === "CUSTOMER" && customerId && !customerCreating &&
@@ -1833,15 +1937,30 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         ]}
         destroyOnClose
       >
-        <div className={requestInvoice ? "pos-checkout-payment invoice-expanded" : "pos-checkout-payment"}>
+        <div className="pos-checkout-payment">
           <div className="pos-checkout-total"><b>Tổng tiền</b>
             <strong>{money(checkoutOrder?.total_amount ?? 0)} đ</strong></div>
           {paymentStep === "CHOICE" && (
-            <div className="pos-payment-method-grid">
-              <button type="button" onClick={() => choosePayment("CASH")}>💵<b>Tiền mặt</b></button>
-              <button type="button" onClick={() => choosePayment("BANK")}>🏦<b>Chuyển khoản</b></button>
-              <button type="button" onClick={() => choosePayment("DEBT")}>📝<b>Ghi nợ</b></button>
-            </div>
+            <>
+              <div className="pos-payment-discount-link">
+                <Button type="link" size="small" disabled={busy} onClick={openDiscount}>
+                  {(checkoutOrder?.discount_amount ?? 0) > 0
+                    ? `Giảm -${money(checkoutOrder?.discount_amount ?? 0)} đ · Sửa`
+                    : "Giảm giá"}
+                </Button>
+              </div>
+              <div className="pos-payment-method-grid">
+                <button type="button" onClick={() => choosePayment("CASH")}>💵<b>Tiền mặt</b></button>
+                <button type="button" onClick={() => choosePayment("BANK")}>🏦<b>Chuyển khoản</b></button>
+                <button type="button" onClick={() => choosePayment("DEBT")}>📝<b>Ghi nợ</b></button>
+              </div>
+              {invoiceEnabled && (
+                <Checkbox className="invoice-choice" checked={requestInvoice} disabled={busy}
+                  onChange={event => setRequestInvoice(event.target.checked)}>
+                  Xuất hóa đơn điện tử
+                </Checkbox>
+              )}
+            </>
           )}
           {paymentStep === "CUSTOMER" && (
             <div className="pos-customer-form">
@@ -1916,38 +2035,137 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
                   </small>}
                 </>
               )}
-              {invoiceEnabled && <Checkbox className="invoice-choice" checked={requestInvoice} disabled={busy}
-                onChange={event => {
-                  setRequestInvoice(event.target.checked);
-                  if (!event.target.checked) setBuyer(emptyBuyer);
-                }}>Xuất HĐĐT</Checkbox>}
+              {requestInvoice && (
+                <div className="pos-invoice-draft-notice">
+                  Sẽ đánh dấu chờ xuất HĐĐT để xử lý trên Web quản lý.
+                </div>
+              )}
             </div>
           )}
-          {requestInvoice && paymentStep === "CONFIRM" &&
-            <InvoiceBuyer value={buyer} onChange={setBuyer} disabled={busy} />}
-          {paymentStep === "REVIEW" && checkoutOrder && <>
-            <div className="invoice-review">
-              <strong>{paymentMethod === "DEBT" ? "Ghi nợ" : paymentMethod === "BANK" ? "Chuyển khoản" : "Tiền mặt"}</strong>
-              {checkoutOrder.items.map(item => <div key={item.id} className="invoice-review-line">
-                <span>{item.quantity} × {item.item_name_snapshot} {item.option_name_snapshot}</span>
-                <span>{money(item.total_with_surcharges)} đ</span>
-              </div>)}
-              {checkoutOrder.surcharges.map(row => <div key={row.id} className="invoice-review-line">
-                <span>{row.name}</span><span>{money(row.amount)} đ</span>
-              </div>)}
-              {paymentMethod !== "DEBT" && <strong>Thực thu {money(paymentAmount)} đ</strong>}
-            </div>
-            <div className="invoice-review">
-              <strong>{buyer.name}</strong>
-              {buyer.tax_code && <span>MST {buyer.tax_code}</span>}
-              {buyer.address && <span>{buyer.address}</span>}
-              <span>{[buyer.contact_name, buyer.phone, buyer.email].filter(Boolean).join(" · ")}</span>
-              <div className="pos-invoice-draft-notice">Chỉ lưu bản nháp HĐĐT. Chưa gửi đến nhà cung cấp.</div>
-              <Button disabled={busy} onClick={() => setPaymentStep("CONFIRM")}>Sửa thông tin</Button>
-            </div>
-          </>}
         </div>
       </Modal>
+
+      {(() => {
+        const subtotal = checkoutOrder
+          ? (checkoutOrder.subtotal_amount ?? (checkoutOrder.total_amount + (checkoutOrder.discount_amount ?? 0)))
+          : 0;
+        const currentDiscount = checkoutOrder?.discount_amount ?? 0;
+        const previewDiscount = discountMode === "PERCENT"
+          ? Math.round((subtotal * Math.min(100, Math.max(0, Number(discountInput) || 0))) / 100)
+          : Math.min(subtotal, Math.max(0, Math.round(Number(discountInput) || 0)));
+        const rem1k = subtotal % 1000;
+        const rem10k = subtotal % 10000;
+        return (
+          <Modal
+            open={discountOpen}
+            title={`Giảm giá · ${checkoutOrder?.order_code ?? ""}`}
+            width={460}
+            onCancel={() => { if (!discountSaving) setDiscountOpen(false); }}
+            destroyOnClose
+            footer={[
+              currentDiscount > 0 && (
+                <Button key="clear" danger disabled={discountSaving}
+                  onClick={() => void saveDiscount(0, null)}>
+                  Bỏ giảm giá
+                </Button>
+              ),
+              <Button key="cancel" disabled={discountSaving} onClick={() => setDiscountOpen(false)}>
+                Hủy bỏ
+              </Button>,
+              <Button key="ok" type="primary" loading={discountSaving}
+                onClick={() => void saveDiscount()}>
+                Đồng ý
+              </Button>
+            ]}
+          >
+            <div className="pos-discount-form">
+              <div className="pos-discount-radio-row">
+                <label>Khuyến mại theo</label>
+                <Radio.Group
+                  value={discountMode}
+                  disabled={discountSaving}
+                  onChange={(event) => {
+                    const next = event.target.value as "AMOUNT" | "PERCENT";
+                    setDiscountMode(next);
+                    setDiscountInput(0);
+                  }}
+                >
+                  <Radio value="AMOUNT">Số tiền</Radio>
+                  <Radio value="PERCENT">Phần trăm</Radio>
+                </Radio.Group>
+              </div>
+              <div className="pos-discount-input-stack">
+                <div className="pos-discount-input-line">
+                  <label htmlFor="pos-discount-value">
+                    {discountMode === "AMOUNT" ? "Số tiền (đ)" : "Phần trăm (%)"}
+                  </label>
+                  <InputNumber<number>
+                    id="pos-discount-value"
+                    autoFocus
+                    min={0}
+                    max={discountMode === "PERCENT" ? 100 : subtotal}
+                    precision={discountMode === "AMOUNT" ? 0 : 2}
+                    value={discountInput}
+                    disabled={discountSaving}
+                    onChange={(value) => setDiscountInput(Number(value ?? 0))}
+                  />
+                </div>
+                {discountMode === "AMOUNT" && (rem1k > 0 || rem10k > 0) && (
+                  <div className="pos-discount-chips">
+                    {rem1k > 0 && (
+                      <Button size="small" disabled={discountSaving} onClick={() => {
+                        setDiscountMode("AMOUNT");
+                        setDiscountInput(rem1k);
+                        if (!discountReason.trim()) setDiscountReason("Làm tròn");
+                      }}>
+                        Làm tròn {money(subtotal - rem1k)} (-{money(rem1k)} đ)
+                      </Button>
+                    )}
+                    {rem10k > 0 && rem10k !== rem1k && (
+                      <Button size="small" disabled={discountSaving} onClick={() => {
+                        setDiscountMode("AMOUNT");
+                        setDiscountInput(rem10k);
+                        if (!discountReason.trim()) setDiscountReason("Làm tròn");
+                      }}>
+                        Làm tròn {money(subtotal - rem10k)} (-{money(rem10k)} đ)
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="pos-discount-input-stack">
+                <div className="pos-discount-row">
+                  <label htmlFor="pos-discount-reason">Lý do</label>
+                  <Input
+                    id="pos-discount-reason"
+                    maxLength={200}
+                    placeholder="Ví dụ: Làm tròn, Khách quen..."
+                    value={discountReason}
+                    disabled={discountSaving}
+                    onChange={(event) => setDiscountReason(event.target.value)}
+                  />
+                </div>
+                <div className="pos-discount-chips">
+                  {["Làm tròn", "Khách quen", "Ưu đãi"].map((label) => (
+                    <Tag key={label} style={{ cursor: "pointer" }}
+                      onClick={() => { if (!discountSaving) setDiscountReason(label); }}>
+                      {label}
+                    </Tag>
+                  ))}
+                </div>
+              </div>
+              <div className="pos-discount-summary">
+                <div><span>Thành tiền</span><b>{money(subtotal)} đ</b></div>
+                <div><span>Giảm giá</span><span className="pos-checkout-discount-amount">-{money(previewDiscount)} đ</span></div>
+                <div className="pos-discount-summary-total">
+                  <b>Còn phải thu</b>
+                  <strong>{money(Math.max(0, subtotal - previewDiscount))} đ</strong>
+                </div>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

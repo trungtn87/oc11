@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_stock_adjustment, notify_cloud_sync
 from .business_time import vietnam_now
 from .database import connect
 from .inventory import current_quantity, current_revision, next_adjustment_code
@@ -241,7 +242,9 @@ def create_stocktake_batch(payload: StocktakeBatchInput) -> StocktakeBatchOutput
         result = get_response(connection, inserted, already_synced=False)
         record(connection, "STOCK_ADJUST", "STOCK", adjustment_id, code=adjustment_code,
                count=len(prepared), reason=reason)
+        enqueue_stock_adjustment(connection, adjustment_id)
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="stocktake-batch-created")
     return result

@@ -143,3 +143,129 @@ def test_paid_and_takeaway_cannot_move(pos):
     url = f"/api/sales/orders/{takeaway['id']}/move-table"
     assert client.post(url, json=payload()).status_code == 409
     assert client.get(history_url).json() == []
+
+
+def test_vacated_table_marks_next_order_new_while_moved_order_keeps_batch(pos, monkeypatch):
+    printed = []
+    monkeypatch.setattr(
+        "backend.app.pos.print_text",
+        lambda name, text: (printed.append((name, text)) or True, None),
+    )
+    client, _, sale = pos
+    item_id = sale["items"][0]["menu_item_id"]
+    client.put("/api/pos/settings", json={"kitchen_printer_name": "Bếp", "cashier_printer_name": "Thu"})
+    account = client.get("/api/fund-accounts?type=CASH").json()[0]
+
+    # Order 1 on table 1 sends batch 1, moves to table 2, then sends batch 2.
+    assert client.post(send_url).json()["print_status"] == "PRINTED"
+    assert "Bàn: 01 (Sân)" in printed[0][1]
+    assert "Lần gửi: 1 - MÓN MỚI" in printed[0][1]
+
+    moved = client.post(move_url, json=payload(1, 2, 0))
+    assert moved.status_code == 200, moved.text
+    client.put(order_url, json={
+        **sale, "table_id": 2, "expected_version": 1,
+        "items": [{"menu_item_id": item_id, "quantity": 3}],
+    })
+    assert client.post(send_url).json()["print_status"] == "PRINTED"
+    for _, text in printed[2:4]:
+        assert "Bàn: 01 (Lầu)" in text
+        assert "(mới)" not in text
+        assert "Lần gửi: 2 - MÓN MỚI" in text
+
+    # A typo order on vacated table 1 that is voided without sending does not consume "(mới)".
+    typo = client.post("/api/sales/orders", json={**sale, "table_id": 1}).json()
+    assert client.post(f"/api/sales/orders/{typo['id']}/void").status_code == 200
+
+    # New order on vacated table 1 starts at batch 1 and shows "(mới)" on every slip.
+    fresh = client.post("/api/sales/orders", json={**sale, "table_id": 1}).json()
+    fresh_url = f"/api/sales/orders/{fresh['id']}"
+    fresh_send = f"/api/pos/orders/{fresh['id']}/send-kitchen"
+    assert client.post(fresh_send).json()["print_status"] == "PRINTED"
+    for _, text in printed[4:6]:
+        assert "Bàn: 01 (mới) (Sân)" in text
+        assert "Lần gửi: 1 - MÓN MỚI" in text
+
+    # Second send on the same order keeps "(mới)" and increments its own batch number.
+    client.put(fresh_url, json={
+        **sale, "table_id": 1, "expected_version": 0,
+        "items": [{"menu_item_id": item_id, "quantity": 3}],
+    })
+    assert client.post(fresh_send).json()["print_status"] == "PRINTED"
+    for _, text in printed[6:8]:
+        assert "Bàn: 01 (mới) (Sân)" in text
+        assert "Lần gửi: 2 - MÓN MỚI" in text
+
+    # Reduction slip for that order also shows "(mới)".
+    client.put(fresh_url, json={
+        **sale, "table_id": 1, "expected_version": 1,
+        "items": [{"menu_item_id": item_id, "quantity": 2}],
+    })
+    assert len(printed) == 10
+    for _, text in printed[8:10]:
+        assert "01 (mới)" in text
+
+    # Estimate bill for the customer must never display "(mới)".
+    assert client.post(f"/api/pos/orders/{fresh['id']}/print-estimate").json()["print_status"] == "PRINTED"
+    assert "(mới)" not in printed[-1][1]
+
+    # Paying and opening a subsequent order on table 1 clears "(mới)".
+    assert client.post(fresh_url + "/pay", json={"fund_account_id": account["id"]}).status_code == 200
+    later = client.post("/api/sales/orders", json={**sale, "table_id": 1}).json()
+    assert client.post(f"/api/pos/orders/{later['id']}/send-kitchen").json()["print_status"] == "PRINTED"
+    for _, text in printed[-2:]:
+        assert "Bàn: 01 (Sân)" in text
+        assert "(mới)" not in text
+        assert "Lần gửi: 1 - MÓN MỚI" in text
+
+
+def test_moved_in_order_and_undone_move_do_not_show_new_label(pos, monkeypatch):
+    printed = []
+    monkeypatch.setattr(
+        "backend.app.pos.print_text",
+        lambda name, text: (printed.append((name, text)) or True, None),
+    )
+    client, _, sale = pos
+    client.put("/api/pos/settings", json={"kitchen_printer_name": "Bếp", "cashier_printer_name": "Thu"})
+    account = client.get("/api/fund-accounts?type=CASH").json()[0]
+
+    # Undo a move from table 1 -> table 2: table 1 must not show "(mới)" afterward.
+    move1 = client.post(move_url, json=payload(1, 2, 0)).json()["move"]
+    assert client.post(move_url, json=payload(2, 1, 1, undo_of=move1["id"])).status_code == 200
+    assert client.post(send_url).json()["print_status"] == "PRINTED"
+    assert "(mới)" not in printed[-1][1]
+    assert client.post(order_url + "/pay", json={"fund_account_id": account["id"]}).status_code == 200
+
+    next_t1 = client.post("/api/sales/orders", json={**sale, "table_id": 1}).json()
+    assert client.post(f"/api/pos/orders/{next_t1['id']}/send-kitchen").json()["print_status"] == "PRINTED"
+    assert "(mới)" not in printed[-1][1]
+
+    # Move table 2 -> table 3 to vacate table 2, then move an existing order from table 1 -> table 2.
+    # The order moving into table 2 must NOT get "(mới)" on table 2.
+    t2 = client.post("/api/sales/orders", json={**sale, "table_id": 2}).json()
+    assert client.post(f"/api/sales/orders/{t2['id']}/move-table", json=payload(2, 3, 0)).status_code == 200
+    assert client.post(f"/api/sales/orders/{next_t1['id']}/move-table", json=payload(1, 2, 0)).status_code == 200
+    client.put(f"/api/sales/orders/{next_t1['id']}", json={
+        **sale, "table_id": 2, "expected_version": 1,
+        "items": [{"menu_item_id": sale["items"][0]["menu_item_id"], "quantity": 3}],
+    })
+    assert client.post(f"/api/pos/orders/{next_t1['id']}/send-kitchen").json()["print_status"] == "PRINTED"
+    assert "Bàn: 01 (Lầu)" in printed[-1][1]
+    assert "(mới)" not in printed[-1][1]
+    assert "Lần gửi: 2 - MÓN MỚI" in printed[-1][1]
+
+
+def test_cancel_slip_shows_new_label_for_vacated_table_order(pos, monkeypatch):
+    printed = []
+    monkeypatch.setattr(
+        "backend.app.pos.print_text",
+        lambda name, text: (printed.append((name, text)) or True, None),
+    )
+    client, _, sale = pos
+    client.put("/api/pos/settings", json={"kitchen_printer_name": "Bếp", "cashier_printer_name": "Thu"})
+    assert client.post(move_url, json=payload(1, 2, 0)).status_code == 200
+    fresh = client.post("/api/sales/orders", json={**sale, "table_id": 1}).json()
+    assert client.post(f"/api/pos/orders/{fresh['id']}/send-kitchen").json()["print_status"] == "PRINTED"
+    assert client.post(f"/api/sales/orders/{fresh['id']}/void").status_code == 200
+    assert client.post(f"/api/pos/orders/{fresh['id']}/print-cancel").json()["print_status"] == "PRINTED"
+    assert "Sân / 01 (mới)" in printed[-1][1]

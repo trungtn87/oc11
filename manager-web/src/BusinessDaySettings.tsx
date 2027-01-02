@@ -51,7 +51,7 @@ export default function BusinessDaySettings() {
           type="info"
           showIcon
           message="Ví dụ, nếu chọn 04:00, giao dịch lúc 03:59 thuộc ngày hôm trước. Từ 04:00 bắt đầu ngày mới."
-          description="Áp dụng cho chứng từ mới và chứng từ được sửa thời điểm. Các biên bản cũ giữ nguyên. Sổ S1a-HKD và chấm công vẫn theo ngày lịch."
+          description="Áp dụng cho chứng từ mới và chứng từ được sửa thời điểm. Các biên bản cũ giữ nguyên. Sổ S2a-HKD và chấm công vẫn theo ngày lịch."
         />
       </Space>
     </Card>

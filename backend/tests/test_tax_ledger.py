@@ -60,6 +60,13 @@ def seed_orders() -> None:
                 (6, "Ghẹ hấp", None, "Kg", 1, 400_000, 400_000),
             ],
         )
+        # The book only counts sales with an official invoice, so every closed sale has one here.
+        db.execute("""
+            INSERT INTO electronic_invoices(sales_order_id, provider, status, environment,
+                                            invoice_series, invoice_number, issued_at)
+            SELECT id, 'MISA', 'ISSUED', 'PRODUCTION', 'C26MHS', id, order_time
+              FROM sales_orders WHERE status='PAID'
+        """)
         db.commit()
 
 
@@ -77,7 +84,10 @@ def test_settings_roundtrip_and_validation():
 
     defaults = client.get(f"{BASE}/settings")
     assert defaults.status_code == 200
-    assert defaults.json()["annual_threshold"] == 1_000_000_000
+    assert defaults.json()["annual_threshold"] == 3_000_000_000
+    assert defaults.json()["industry_name"] == "Dịch vụ ăn uống"
+    assert defaults.json()["vat_rate"] == 3.0
+    assert defaults.json()["pit_rate"] == 1.5
     assert defaults.json()["default_grouping"] == "DAILY"
     assert defaults.json()["show_order_selection"] is True
 
@@ -101,7 +111,10 @@ def test_settings_roundtrip_and_validation():
             "tax_code": "0312345678-001",
             "address": "11 Đường số 1, TP.HCM",
             "owner_name": "Nguyễn Văn A",
-            "annual_threshold": 1_000_000_000,
+            "industry_name": "Ăn uống hải sản",
+            "vat_rate": 2.4,
+            "pit_rate": 1.5,
+            "annual_threshold": 3_000_000_000,
             "default_grouping": "ORDER",
             "show_order_selection": False,
         },
@@ -109,6 +122,9 @@ def test_settings_roundtrip_and_validation():
     assert saved.status_code == 200
     body = saved.json()
     assert body["tax_code"] == "0312345678-001"
+    assert body["industry_name"] == "Ăn uống hải sản"
+    assert body["vat_rate"] == 2.4
+    assert body["pit_rate"] == 1.5
     assert body["default_grouping"] == "ORDER"
     assert body["show_order_selection"] is False
 
@@ -124,7 +140,7 @@ def test_summary_order_selection_and_internal_reports_unchanged():
     daily = client.get(f"{BASE}/summary", params={"start": "2026-03-01", "end": "2026-03-31", "mode": "DAILY"})
     assert daily.status_code == 200
     d = daily.json()
-    assert d["book_code"] == "S1a-HKD"
+    assert d["book_code"] == "S2a-HKD"
     assert d["totals"]["pos_revenue"] == 1_000_000
     assert d["totals"]["ledger_revenue"] == 1_000_000
     assert d["totals"]["excluded_revenue"] == 0
@@ -132,10 +148,24 @@ def test_summary_order_selection_and_internal_reports_unchanged():
     assert d["totals"]["excluded_orders"] == 0
     assert d["totals"]["received_difference"] == -10_000
     assert d["totals"]["debt_ledger_amount"] == 500_000
+    assert d["tax"] == {
+        "industry_name": "Dịch vụ ăn uống",
+        "vat_rate": 3.0,
+        "pit_rate": 1.5,
+        "pit_exempt_annual": 500_000_000,
+        "vat_amount": 30_000,
+        "pit_amount": 15_000,
+        "total_tax": 45_000,
+        "ytd_vat_amount": 42_000,
+        "ytd_pit_taxable": 0,
+        "ytd_pit_amount": 0,
+    }
     assert len(d["rows"]) == 2
     assert d["rows"][0]["date"] == "2026-03-01"
+    assert d["rows"][0]["document_no"] == "C26MHS-1 .. C26MHS-2"
     assert d["rows"][0]["amount"] == 500_000
     assert d["rows"][1]["date"] == "2026-03-02"
+    assert d["rows"][1]["document_no"] == "C26MHS-3"
     assert d["rows"][1]["amount"] == 500_000
 
     # YTD includes January order BH06 (400k) + March (1,000k) = 1,400k -> EXCEEDED 1B? No, 1.4M < 1B -> SAFE.
@@ -150,7 +180,7 @@ def test_summary_order_selection_and_internal_reports_unchanged():
     assert search_res.status_code == 200
     assert [o["order_code"] for o in search_res.json()["items"]] == ["BH02"]
 
-    # Exclude BH02 from S1a-HKD.
+    # Exclude BH02 from S2a-HKD.
     excl = client.put(
         f"{BASE}/orders/2",
         json={"decision": "EXCLUDE", "reason": "Bán hộ chị B"},
@@ -208,7 +238,8 @@ def test_rejects_open_and_void_orders_and_supports_bulk():
         f"{BASE}/orders",
         params={"start": "2026-03-01", "end": "2026-03-31", "filter": "excluded"},
     ).json()
-    assert listed["counts"] == {"all": 3, "included": 1, "excluded": 2, "missing_reason": 0}
+    assert listed["counts"] == {
+        "all": 3, "included": 1, "uninvoiced": 0, "excluded": 2, "missing_reason": 0}
     assert {o["order_code"] for o in listed["items"]} == {"BH01", "BH02"}
 
     # Restore BH01 back to INCLUDE with empty reason.
@@ -292,8 +323,12 @@ def test_snapshot_immutable_and_csv_export():
     assert book_csv.status_code == 200
     text = book_csv.content.decode("utf-8-sig")
     rows = list(csv.reader(io.StringIO(text)))
-    assert any(r == ["Ngày tháng (A)", "Diễn giải (B)", "Số tiền (1)"] for r in rows)
-    assert any(r == ["", "Tổng cộng", "800000"] for r in rows)
+    assert any(r == ["Số hiệu chứng từ (A)", "Ngày, tháng (B)", "Diễn giải (C)", "Số tiền (1)"] for r in rows)
+    assert any(r == ["", "", "Tổng cộng doanh thu (Dịch vụ ăn uống)", "800000"] for r in rows)
+    assert any(r == ["", "", "Thuế GTGT phải nộp (3%)", "24000"] for r in rows)
+    assert any(r == ["", "", "Thuế TNCN phải nộp (1.5%)", "12000"] for r in rows)
+    assert any(r == ["", "", "Tổng cộng tiền thuế phải nộp (ước tính kỳ)", "36000"] for r in rows)
+    assert "S2a-HKD_" in book_csv.headers["content-disposition"]
 
     rec_csv = client.get(
         f"{BASE}/export.csv",
@@ -301,6 +336,8 @@ def test_snapshot_immutable_and_csv_export():
     )
     assert rec_csv.status_code == 200
     rec_rows = list(csv.reader(io.StringIO(rec_csv.content.decode("utf-8-sig"))))
+    assert "Số HĐĐT" in rec_rows[0]
+    assert "Vào sổ S2a-HKD" in rec_rows[0]
     bh02 = next(r for r in rec_rows if r and r[0] == "BH02")
     assert bh02[-1] == "'=SUM(A1:A2)"
 
@@ -373,7 +410,9 @@ def test_threshold_uses_ytd_pos_even_with_hidden_selection_and_csv():
         db.execute("UPDATE sales_orders SET total_amount=CASE id WHEN 1 THEN 300000000 WHEN 2 THEN 200000000 "
                    "WHEN 3 THEN 500000000 WHEN 6 THEN 100000000 END WHERE status='PAID'")
     assert client.put(f"{BASE}/orders/2", json={"decision": "EXCLUDE", "reason": "Đã đối chiếu"}).is_success
-    assert client.put(f"{BASE}/settings", json={"business_name": "OC11", "show_order_selection": False}).is_success
+    assert client.put(f"{BASE}/settings", json={
+        "business_name": "OC11", "annual_threshold": 1_000_000_000, "show_order_selection": False
+    }).is_success
     summary = client.get(f"{BASE}/summary", params=MARCH).json()
     assert not summary["header"]["show_order_selection"]
     assert summary["totals"]["excluded_orders"] == 1
@@ -381,18 +420,22 @@ def test_threshold_uses_ytd_pos_even_with_hidden_selection_and_csv():
     assert summary["totals"]["ledger_revenue"] == 800_000_000
     assert summary["ytd"] == {
         "year": 2026, "through": MARCH["end"], "pos_revenue": 1_100_000_000,
-        "ledger_revenue": 900_000_000, "excluded_revenue": 200_000_000,
+        "ledger_revenue": 900_000_000, "excluded_revenue": 200_000_000, "uninvoiced_revenue": 0,
         "annual_threshold": 1_000_000_000, "ratio": 1.1, "status": "EXCEEDED",
     }
+    assert summary["tax"]["ytd_pit_taxable"] == 400_000_000
+    assert summary["tax"]["ytd_pit_amount"] == 6_000_000
     warning = next(w for w in summary["warnings"] if "vượt ngưỡng" in w)
     assert all(value in warning for value in ["1.100.000.000", "900.000.000", "200.000.000"])
     data = client.get(f"{BASE}/export.csv", params={**MARCH, "kind": "reconciliation"})
-    footer = list(csv.reader(io.StringIO(data.content.decode("utf-8-sig"))))[-1]
-    assert footer[0] == "Tổng loại trừ" and footer[8:] == ["200000000", "Số đơn đã loại", "1"]
+    footer = list(csv.reader(io.StringIO(data.content.decode("utf-8-sig"))))[-2]
+    assert footer[0] == "Tổng loại trừ" and footer[9:] == ["200000000", "", "Số đơn đã loại", "1"]
     snap_id = client.post(f"{BASE}/snapshots", json=MARCH).json()["id"]
     snap = client.get(f"{BASE}/snapshots/{snap_id}").json()
+    assert snap["book_code"] == "S2a-HKD"
     assert snap["excluded_orders"] == 1 and snap["excluded_revenue"] == 200_000_000
     assert snap["rows_snapshot"]["ytd"] == summary["ytd"]
+    assert snap["rows_snapshot"]["tax"] == summary["tax"]
     assert client.put(f"{BASE}/settings", json={"business_name": "OC11", "annual_threshold": 1_300_000_000}).is_success
     near = client.get(f"{BASE}/summary", params=MARCH).json()
     assert near["ytd"]["status"] == "WARNING"
@@ -442,6 +485,7 @@ def test_legacy_decisions_and_closed_book_survive_repeated_upgrade_and_correctio
 def test_threshold_boundaries_use_unrounded_pos(pos, expected):
     seed_orders()
     client = local_client()
+    assert client.put(f"{BASE}/settings", json={"business_name": "OC11", "annual_threshold": 1_000_000_000}).is_success
     with connect() as db:
         db.execute("UPDATE sales_orders SET total_amount=? WHERE id=6", (pos - 1_000_000,))
     assert client.put(f"{BASE}/orders/6", json={"decision": "EXCLUDE", "reason": "Đã đối chiếu"}).is_success
@@ -449,3 +493,104 @@ def test_threshold_boundaries_use_unrounded_pos(pos, expected):
     assert ytd["pos_revenue"] == pos and ytd["ledger_revenue"] == 1_000_000
     assert ytd["ratio"] == pos / 1_000_000_000
     assert ytd["status"] == expected
+
+
+def test_s2a_links_only_production_issued_einvoices():
+    seed_orders()
+    client = local_client()
+    with connect() as db:
+        db.execute("DELETE FROM electronic_invoices")
+        db.executemany(
+            """
+            INSERT INTO electronic_invoices(
+                sales_order_id, provider, status, environment, invoice_series, invoice_number, tax_authority_code
+            ) VALUES (?, 'MATBAO', ?, ?, ?, ?, ?)
+            """,
+            [
+                (1, "ISSUED", "PRODUCTION", "C26MHS", "00001128", "M2-26-PROD-1"),
+                (2, "ISSUED", "DEMO", "C26MTT", "91", "M2-26-DEMO-91"),
+                (3, "DRAFT", "PRODUCTION", "C26MHS", "00001129", None),
+            ],
+        )
+        db.commit()
+
+    daily = client.get(f"{BASE}/summary", params={**MARCH, "mode": "DAILY"}).json()
+    by_day = {r["date"]: r for r in daily["rows"]}
+    assert by_day["2026-03-01"]["document_no"] == "C26MHS-00001128"
+    assert by_day["2026-03-01"]["einvoice_count"] == 1
+    # A DEMO invoice, a draft and no invoice at all leave the sale out, but visibly so.
+    assert list(by_day) == ["2026-03-01"]
+    assert daily["totals"]["ledger_revenue"] == 300_000
+    assert (daily["totals"]["uninvoiced_orders"], daily["totals"]["uninvoiced_revenue"]) == (2, 700_000)
+    assert daily["totals"]["pos_revenue"] == 1_000_000
+    assert daily["tax"]["vat_amount"] == 9_000
+    assert daily["ytd"]["pos_revenue"] == 1_400_000 and daily["ytd"]["ledger_revenue"] == 300_000
+    assert daily["ytd"]["uninvoiced_revenue"] == 1_100_000
+    assert any("2 đơn" in w and "700.000 đ" in w and "chưa có hóa đơn" in w for w in daily["warnings"])
+    waiting = client.get(f"{BASE}/orders", params={**MARCH, "filter": "uninvoiced"}).json()
+    assert [o["order_code"] for o in waiting["items"]] == ["BH03", "BH02"]
+
+    order_mode = client.get(f"{BASE}/summary", params={**MARCH, "mode": "ORDER"}).json()
+    by_order = {r["order_code"]: r for r in order_mode["rows"]}
+    assert by_order["BH01"]["document_no"] == "C26MHS-00001128"
+    assert list(by_order) == ["BH01"]
+    snap_id = client.post(f"{BASE}/snapshots", json=MARCH).json()["id"]
+    snap = client.get(f"{BASE}/snapshots/{snap_id}").json()
+    assert snap["ledger_revenue"] == 300_000
+    assert snap["rows_snapshot"]["uninvoiced"] == {"orders": 2, "revenue": 700_000}
+
+    # Legacy S1a-HKD snapshot stays untouched on re-init.
+    with connect() as db:
+        db.execute(
+            """INSERT INTO tax_ledger_snapshots(
+                   book_code, period_start, period_end, grouping_mode, recorded_at,
+                   pos_revenue, excluded_revenue, ledger_revenue, included_orders, excluded_orders,
+                   header_info, rows_snapshot
+               ) VALUES ('S1a-HKD', '2026-01-01', '2026-01-31', 'DAILY', '2026-01-31T23:00',
+                         400000, 0, 400000, 1, 0, '{}', '{"rows": []}')"""
+        )
+        db.commit()
+    init_db()
+    snaps = client.get(f"{BASE}/snapshots").json()
+    assert any(s["book_code"] == "S1a-HKD" for s in snaps)
+
+    # Book CSV uses S2a-HKD document_no column and reconciliation includes Số HĐĐT.
+    book_csv = client.get(f"{BASE}/export.csv", params={**MARCH, "mode": "ORDER", "kind": "book"})
+    book_rows = list(csv.reader(io.StringIO(book_csv.content.decode("utf-8-sig"))))
+    assert any(r and r[0] == "C26MHS-00001128" for r in book_rows)
+    assert not any(r and r[0] == "C26MTT-91" for r in book_rows)
+
+    rec_csv = client.get(f"{BASE}/export.csv", params={**MARCH, "kind": "reconciliation"})
+    rec_rows = list(csv.reader(io.StringIO(rec_csv.content.decode("utf-8-sig"))))
+    bh01 = next(r for r in rec_rows if r and r[0] == "BH01")
+    bh02 = next(r for r in rec_rows if r and r[0] == "BH02")
+    assert bh01[1] == "C26MHS-00001128"
+    assert bh02[1] == "" and bh02[8:12] == ["0", "0", "200000", "Chưa có HĐĐT"]
+    assert rec_rows[-1][0] == "Tổng chưa có HĐĐT" and rec_rows[-1][10:] == ["700000", "Số đơn chưa có HĐĐT", "2"]
+
+
+def test_revenue_is_booked_on_the_invoice_date():
+    seed_orders()
+    client = local_client()
+    with connect() as db:
+        db.execute("UPDATE electronic_invoices SET issued_at='2026-04-01T00:10:00' WHERE sales_order_id=3")
+    march = client.get(f"{BASE}/summary", params=MARCH).json()
+    april = client.get(f"{BASE}/summary", params={"start": "2026-04-01", "end": "2026-04-30"}).json()
+    assert march["totals"]["ledger_revenue"] == 500_000 and march["totals"]["uninvoiced_orders"] == 0
+    assert april["totals"]["ledger_revenue"] == 500_000 and april["rows"][0]["date"] == "2026-04-01"
+    assert april["ytd"]["ledger_revenue"] == 1_400_000
+
+
+def test_annual_threshold_counts_a_sale_in_the_year_it_was_sold():
+    seed_orders()
+    with connect() as db:
+        db.execute("UPDATE sales_orders SET order_time='2025-12-31T20:00:00' WHERE id=1")
+        db.execute("UPDATE electronic_invoices SET issued_at='2026-01-01' WHERE sales_order_id=1")
+        db.commit()
+    client = local_client()
+    sold = client.get(f"{BASE}/summary", params={"start": "2025-12-01", "end": "2025-12-31"}).json()
+    invoiced = client.get(f"{BASE}/summary", params={"start": "2026-01-01", "end": "2026-12-31"}).json()
+    assert sold["ytd"]["pos_revenue"] == 300_000
+    assert sold["ytd"]["ledger_revenue"] == 0
+    assert invoiced["ytd"]["pos_revenue"] == 1_100_000
+    assert invoiced["ytd"]["ledger_revenue"] == 1_400_000

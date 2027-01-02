@@ -268,7 +268,7 @@ def phone_app(hub):
         finally:
             route = request.scope.get("route")
             step = getattr(route, "name", "unknown")
-            if (step == "transfer" and request.path_params.get("kind") in ("purchase", "stocktake")
+            if (step == "transfer" and request.path_params.get("kind") in ("purchase", "stocktake", "transfer")
                     and request.path_params.get("operation") in ("send", "check")):
                 step = request.path_params["kind"] + "/" + request.path_params["operation"]
             try:

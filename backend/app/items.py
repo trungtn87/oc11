@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .cost_recipes import refresh_cost_alerts_for_items
 from .database import connect
 from .menu import refresh_menu_cost_alerts_for_items
@@ -459,11 +460,13 @@ def create_item(payload: ItemInput) -> ItemOutput:
             item_id=cursor.lastrowid,
             payload=payload,
         )
+        enqueue_catalog_row(connection, "items", int(cursor.lastrowid))
         connection.commit()
 
         row = select_item(connection, cursor.lastrowid)
         output = row_to_output(row, select_conversions(connection, row["id"]))
 
+    notify_cloud_sync()
     request_backup(reason="item-created")
     return output
 
@@ -551,11 +554,13 @@ def update_item(item_id: int, payload: ItemInput) -> ItemOutput:
             item_id=item_id,
             payload=payload,
         )
+        enqueue_catalog_row(connection, "items", item_id)
         connection.commit()
 
         row = select_item(connection, item_id)
         output = row_to_output(row, select_conversions(connection, row["id"]))
 
+    notify_cloud_sync()
     refresh_cost_alerts_for_items([item_id])
     refresh_menu_cost_alerts_for_items([item_id])
     request_backup(reason="item-updated")
@@ -579,8 +584,10 @@ def set_item_stock_tracking(
             "UPDATE items SET is_stock_tracked = ? WHERE id = ?",
             (int(payload.is_stock_tracked), item_id),
         )
+        enqueue_catalog_row(connection, "items", item_id)
         connection.commit()
         output = row_to_output(select_item(connection, item_id), select_conversions(connection, item_id))
 
+    notify_cloud_sync()
     request_backup(reason="item-stock-tracking-updated")
     return output

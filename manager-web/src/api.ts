@@ -1,5 +1,5 @@
 import type {
-  AttendanceDay, AttendanceEdit, AttendanceMonth, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
+  AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
   PosAttendanceDay, PosDayEntry
 } from "./employeeTypes";
 import type {
@@ -116,7 +116,7 @@ export const clientHeaders = {
     ? "POS" : "MANAGER",
 };
 
-// The separate SePay test session can also expire, without ending the OC11 session.
+// Separate e-invoice test sessions (e.g. Mắt Bão DEMO) can also expire without ending the OC11 session.
 export async function apiFetch(url: string, init: RequestInit) {
   const response = await fetch(url, init);
   if (response.status === 401 && response.headers.get("WWW-Authenticate") === "OC11") {
@@ -834,6 +834,20 @@ export function updateSaleOrder(
   });
 }
 
+export function updateSaleOrderDiscount(
+  id: number,
+  payload: {
+    expected_version?: number;
+    discount_amount: number;
+    discount_reason?: string | null;
+  }
+): Promise<SaleOrder> {
+  return request<SaleOrder>(`/api/sales/orders/${id}/discount`, {
+    method: "PATCH",
+    body: JSON.stringify(payload)
+  });
+}
+
 export function paySaleOrder(
   id: number,
   payload: SalePaymentInput
@@ -1088,23 +1102,15 @@ export function stopEmployee(id: string) {
   return request<Employee>("/api/employees/" + encodeURIComponent(id) + "/stop", { method: "POST" });
 }
 
-export function getAttendance(workDate: string) {
-  return request<AttendanceDay>("/api/attendance?work_date=" + encodeURIComponent(workDate));
-}
-
-export function getAttendanceMonth(month: string) {
-  return request<AttendanceMonth>("/api/attendance/month?month=" + encodeURIComponent(month));
-}
-
 export function updateAttendanceShift(shift_start: string) {
   return request<{ shift_start: string }>("/api/attendance/settings", {
     method: "PUT", body: JSON.stringify({ shift_start })
   });
 }
 
-export function updateAttendance(workDate: string, id: string, input: AttendanceEdit) {
-  return request<AttendanceRow>(`/api/attendance/${encodeURIComponent(workDate)}/${encodeURIComponent(id)}`, {
-    method: "PUT", body: JSON.stringify(input)
+export function saveAttendanceDay(workDate: string, entries: (AttendanceEdit & { employee_id: string })[]) {
+  return request<{ rows: AttendanceRow[] }>(`/api/attendance/${encodeURIComponent(workDate)}`, {
+    method: "PUT", body: JSON.stringify({ entries })
   });
 }
 

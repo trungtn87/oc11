@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .backup import request_backup
 from .bank_catalog import bank_name_for_bin
-from .business_time import vietnam_now
+from .business_time import business_day, vietnam_now
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 from .payment_qr import build_vietqr_payload, payment_qr_print_lines
 from .pos_printing import item_identity, reduced_items, reduction_slip, thermal_text, unsent_items
@@ -135,8 +136,10 @@ def create_pos_customer(payload: PosCustomerInput) -> dict:
                       address, email, contact_name FROM customers
                WHERE customer_code = ?""", (code,)
         ).fetchone()
+        enqueue_catalog_row(connection, "customers", int(row["id"]))
         connection.commit()
         result = dict(row)
+    notify_cloud_sync()
     request_backup(reason="pos-customer-created")
     return result
 
@@ -1361,6 +1364,75 @@ def print_order_reductions(order_id: int) -> None:
         _print_failure("reduction_print_failed", exc_info=True)
 
 
+def is_new_order_after_table_move(connection, order) -> bool:
+    """True when this order is the first new dine-in order on a table after
+    another order moved away from it in the same business day."""
+    if order["order_type"] != "DINE_IN" or order["table_id"] is None:
+        return False
+    order_id = int(order["id"])
+    table_id = int(order["table_id"])
+    order_time = str(order["order_time"])
+    order_day = str(order["business_day"])
+
+    # An order that itself moved onto its current table keeps its original
+    # sequence and never carries "(mới)".
+    moved_in = connection.execute(
+        """
+        SELECT 1 FROM sales_order_table_moves AS m
+        WHERE m.order_id = ?
+          AND m.to_table_id = ?
+          AND m.undo_of IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM sales_order_table_moves AS u
+              WHERE u.undo_of = m.id
+          )
+        LIMIT 1
+        """,
+        (order_id, table_id),
+    ).fetchone()
+    if moved_in is not None:
+        return False
+
+    latest = connection.execute(
+        """
+        SELECT m.id, m.moved_at
+        FROM sales_order_table_moves AS m
+        WHERE m.from_table_id = ?
+          AND m.order_id <> ?
+          AND m.undo_of IS NULL
+          AND m.moved_at <= ?
+          AND NOT EXISTS (
+              SELECT 1 FROM sales_order_table_moves AS u
+              WHERE u.undo_of = m.id
+          )
+        ORDER BY m.moved_at DESC, m.id DESC
+        LIMIT 1
+        """,
+        (table_id, order_id, order_time),
+    ).fetchone()
+    if latest is None:
+        return False
+    if business_day(latest["moved_at"]).isoformat() != order_day:
+        return False
+
+    earlier = connection.execute(
+        """
+        SELECT 1 FROM sales_orders
+        WHERE id <> ?
+          AND order_type = 'DINE_IN'
+          AND table_id = ?
+          AND business_day = ?
+          AND order_time >= ?
+          AND (order_time < ? OR (order_time = ? AND id < ?))
+          AND (status <> 'VOID' OR kitchen_sent_at IS NOT NULL)
+        LIMIT 1
+        """,
+        (order_id, table_id, order_day, latest["moved_at"],
+         order_time, order_time, order_id),
+    ).fetchone()
+    return earlier is None
+
+
 def process_kitchen_tickets(order_id: int, payload: KitchenSendInput | None, *, reductions_only: bool):
     """Caller owns the order lock. Never keep a SQLite transaction across printer I/O."""
     settings = pos_settings_output(load_settings())
@@ -1425,10 +1497,11 @@ def process_kitchen_tickets(order_id: int, payload: KitchenSendInput | None, *, 
                 ticket = connection.execute(
                     "SELECT * FROM kitchen_tickets WHERE id=?", (cursor.lastrowid,),
                 ).fetchone()
+            is_new_table = is_new_order_after_table_move(connection, order)
 
         result = dispatch_kitchen_ticket(
             settings, order, ticket, prior, payload.temporary_note if payload else "",
-            checker_blocked=checker_blocked,
+            checker_blocked=checker_blocked, is_new_table=is_new_table,
         )
         if result.print_status == "FAILED":
             if ticket["ticket_type"] == "SEND" and reductions and ticket["kitchen_print_ok"]:
@@ -1442,7 +1515,8 @@ def process_kitchen_tickets(order_id: int, payload: KitchenSendInput | None, *, 
 
 
 def dispatch_kitchen_ticket(
-    settings: PosSettingsOutput, order, ticket, prior: list[dict], temporary_note: str, *, checker_blocked: bool,
+    settings: PosSettingsOutput, order, ticket, prior: list[dict], temporary_note: str,
+    *, checker_blocked: bool, is_new_table: bool = False,
 ) -> KitchenSendOutput:
     ticket_id = ticket["id"]
     order_id = order["id"]
@@ -1501,12 +1575,16 @@ def dispatch_kitchen_ticket(
             items = kitchen_items if role == "KITCHEN" else ticket_items
             if is_send:
                 text = render_kitchen_template(
-                    dict(order), items, kind, template, sent_at=sent_at,
+                    {**dict(order), "is_new_table_after_move": is_new_table},
+                    items, kind, template, sent_at=sent_at,
                     batch_number=batch_number, temporary_note=temporary_note,
                 )
                 text = with_print_style(text, template)
             else:
-                text = reduction_slip(order, items, sent_at, check=role == "CASHIER")
+                text = reduction_slip(
+                    order, items, sent_at, check=role == "CASHIER",
+                    is_new_table=is_new_table,
+                )
             ok, error = print_text(printer_name, text)
             result = PrintDestinationResult(
                 role=role, printer_name=printer_name, ok=ok, error=error,
@@ -1626,10 +1704,13 @@ def print_sale_cancel(order_id: int) -> PrintDispatchOutput:
             raise HTTPException(status_code=409, detail="Chỉ in phiếu hủy cho Order đã hủy.")
         if order["kitchen_sent_at"] is None:
             raise HTTPException(status_code=409, detail="Order chưa gửi bếp.")
+        table_name = order["table_name"] or ""
+        if is_new_order_after_table_move(connection, order) and table_name:
+            table_name = f"{table_name} (mới)"
         lines = [
             "ỐC 11 - HỦY TOÀN BỘ ORDER", "=" * 36,
             f"Mã đơn: {order['order_code']}",
-            f"Bàn: {order['area_name'] or ''} / {order['table_name'] or ''}",
+            f"Bàn: {order['area_name'] or ''} / {table_name}",
             "-" * 36,
         ]
         for item in select_order_items(connection, order_id):

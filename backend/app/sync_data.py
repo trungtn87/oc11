@@ -1,14 +1,16 @@
 """Data operations for the isolated, authenticated Android listener."""
 import hashlib
 import json
+import uuid
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
-from .business_time import vietnam_now
+from .business_time import vietnam_now, vietnam_time
 from .database import connect
+from .fund_transactions import FundTransactionCreateInput, create_fund_transaction
 from .inventory import read_inventory_stock
 from .item_groups import read_item_groups
 from .items import read_items
@@ -17,6 +19,40 @@ from .purchase_receipts import PurchaseReceiptInput, create_purchase_receipt, pu
 from .stocktake import StocktakeBatchInput, create_stocktake_batch, fingerprint
 
 router = APIRouter(prefix="/api/sync")
+
+DEFAULT_TRANSFER_DESCRIPTION = "Chuyển tiền đi chợ từ Android"
+
+
+class MarketTransferSyncInput(BaseModel):
+    client_sync_id: str = Field(min_length=8, max_length=80)
+    from_fund_account_id: int = Field(gt=0)
+    to_fund_account_id: int = Field(gt=0)
+    amount: int = Field(gt=0, le=2**63 - 1)
+    transaction_time: str
+    description: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+def _clean_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def transfer_hash(payload: MarketTransferSyncInput) -> str:
+    data = {
+        "amount": int(payload.amount),
+        "description": _clean_text(payload.description) or DEFAULT_TRANSFER_DESCRIPTION,
+        "from_fund_account_id": int(payload.from_fund_account_id),
+        "note": _clean_text(payload.note),
+        "to_fund_account_id": int(payload.to_fund_account_id),
+        "transaction_time": payload.transaction_time.strip(),
+    }
+    encoded = json.dumps(
+        data, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 @router.get("/snapshot")
@@ -36,7 +72,7 @@ def snapshot(request: Request):
             "fund_accounts": [
                 dict(row, is_active=bool(row["is_active"]), is_default=bool(row["is_default"]))
                 for row in db.execute("""
-                    SELECT id, name, type, is_active, is_default FROM fund_accounts
+                    SELECT id, name, type, current_balance, is_active, is_default FROM fund_accounts
                     ORDER BY is_default DESC, is_active DESC, name COLLATE NOCASE, id
                 """)
             ],
@@ -56,8 +92,64 @@ def snapshot(request: Request):
 
 
 @router.post("/{kind}/{operation}")
-def transfer(kind: Literal["purchase", "stocktake"], operation: Literal["check", "send"],
+def transfer(kind: Literal["purchase", "stocktake", "transfer"], operation: Literal["check", "send"],
              payload: dict, request: Request):
+    if kind == "transfer":
+        try:
+            doc = MarketTransferSyncInput.model_validate(payload)
+            tx_uuid = uuid.UUID(doc.client_sync_id)
+            vietnam_time(doc.transaction_time)
+        except (ValidationError, ValueError, OverflowError):
+            raise HTTPException(422, "Nội dung chuyển tiền không hợp lệ. Vui lòng kiểm tra lại.")
+        if doc.from_fund_account_id == doc.to_fund_account_id:
+            raise HTTPException(422, "Không thể chuyển tiền trong cùng một quỹ.")
+        key = doc.client_sync_id
+        if key.strip() != key:
+            raise HTTPException(422, "Thiếu mã đồng bộ hợp lệ.")
+        digest = transfer_hash(doc)
+        with connect() as db:
+            existing = db.execute(
+                "SELECT payload_hash, result_json FROM fund_transaction_requests WHERE client_sync_id = ?",
+                (key,),
+            ).fetchone()
+        if existing:
+            saved = json.loads(existing["result_json"])
+            codes = ", ".join(saved.get("reference_codes") or [])
+            if existing["payload_hash"] != digest:
+                raise HTTPException(409, {
+                    "code": "SYNC_ID_REUSED",
+                    "message": f"Đối chiếu {codes} trên PC. Phiếu khác nội dung hoặc thiếu dấu kiểm tra.",
+                    "server_code": codes,
+                })
+            code = codes
+        elif operation == "check":
+            return {"received": False, "client_sync_id": key}
+        else:
+            description = _clean_text(doc.description) or DEFAULT_TRANSFER_DESCRIPTION
+            note = _clean_text(doc.note)
+            out = create_fund_transaction(
+                FundTransactionCreateInput(
+                    client_sync_id=tx_uuid,
+                    account_type="CASH",
+                    fund_account_id=doc.from_fund_account_id,
+                    related_fund_account_id=doc.to_fund_account_id,
+                    direction="OUT",
+                    transaction_type="TRANSFER",
+                    amount=doc.amount,
+                    transaction_time=doc.transaction_time,
+                    description=description,
+                    note=note,
+                )
+            )
+            code = ", ".join(out.reference_codes)
+            with connect() as db, db:
+                db.execute(
+                    "UPDATE fund_transaction_requests SET payload_hash = ? WHERE client_sync_id = ?",
+                    (digest, key),
+                )
+        request.state.ack = (kind, key)
+        return {"received": True, "client_sync_id": key, "code": code}
+
     purchase = kind == "purchase"
     try:
         doc = (PurchaseReceiptInput if purchase else StocktakeBatchInput).model_validate(payload)

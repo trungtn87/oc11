@@ -30,6 +30,7 @@ export function formatMinutes(minutes: number | null) {
   if (minutes === null) return "—";
   const hours = Math.floor(minutes / 60);
   const remainder = minutes % 60;
+  if (!hours && remainder) return `${remainder} phút`;
   return remainder ? `${hours} giờ ${remainder} phút` : `${hours} giờ`;
 }
 

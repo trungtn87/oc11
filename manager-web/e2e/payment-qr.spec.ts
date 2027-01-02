@@ -212,33 +212,54 @@ for (const mode of ["off", "unavailable", "unchecked", "checked"] as const) {
     await openCheckout(page);
     await page.locator(".pos-checkout-actions").getByRole("button", { name: "Thanh toán", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Thanh toán · BH000001" });
-    await dialog.getByRole("button", { name: /Tiền mặt/ }).click();
-    const checkbox = dialog.getByRole("checkbox", { name: "Xuất HĐĐT" });
+    const cashBtn = dialog.getByRole("button", { name: /Tiền mặt/ });
+    const bankBtn = dialog.getByRole("button", { name: /Chuyển khoản/ });
+    const debtBtn = dialog.getByRole("button", { name: /Ghi nợ/ });
+    await expect(cashBtn).toBeVisible();
+    await expect(bankBtn).toBeVisible();
+    await expect(debtBtn).toBeVisible();
+    // Wait for modal zoom/enter transition before measuring positions.
+    await expect.poll(async () => {
+      const [b1, b2, b3] = await Promise.all([cashBtn.boundingBox(), bankBtn.boundingBox(), debtBtn.boundingBox()]);
+      if (!b1 || !b2 || !b3) return false;
+      if (testInfo.project.name === "desktop") {
+        return Math.abs(b1.y - b2.y) < 4 && Math.abs(b2.y - b3.y) < 4;
+      }
+      return b1.height > 0 && b2.height > 0 && b3.height > 0;
+    }).toBe(true);
+
+    const checkbox = dialog.getByRole("checkbox", { name: "Xuất hóa đơn điện tử" });
     if (mode === "off" || mode === "unavailable") {
       await expect(checkbox).toHaveCount(0);
     } else {
       await expect(checkbox).toBeVisible();
       await expect(checkbox).not.toBeChecked();
+      await expect.poll(async () => {
+        const [cbBox, cashBox, debtBox] = await Promise.all([
+          checkbox.boundingBox(), cashBtn.boundingBox(), debtBtn.boundingBox(),
+        ]);
+        if (!cbBox || !cashBox || !debtBox) return false;
+        const bottom = Math.max(cashBox.y + cashBox.height, debtBox.y + debtBox.height);
+        return cbBox.y > bottom - 4;
+      }).toBe(true);
       await checkbox.check();
-      await dialog.getByLabel("Tên người mua").fill("Nguyễn An");
       if (mode === "unchecked") await checkbox.uncheck();
     }
+    await dialog.screenshot({ path: testInfo.outputPath("choice-" + mode + ".png") });
+    await cashBtn.click();
     await dialog.screenshot({ path: testInfo.outputPath("cash-" + mode + ".png") });
     if (mode === "checked") {
-      await dialog.getByRole("button", { name: "Kiểm tra thông tin" }).click();
-      await expect(dialog.getByText("Nguyễn An")).toBeVisible();
-      expect(state.payments).toHaveLength(0);
-      await dialog.getByRole("button", { name: "Thanh toán và lưu yêu cầu HĐĐT" }).click();
+      await expect(dialog.getByText("Sẽ đánh dấu chờ xuất HĐĐT để xử lý trên Web quản lý.")).toBeVisible();
+      await expect(dialog.getByLabel("Tên người mua")).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Thanh toán & lưu yêu cầu HĐĐT" }).click();
     } else {
       await dialog.getByRole("button", { name: "Xác nhận thanh toán" }).click();
     }
     await expect.poll(() => state.payments.length).toBe(1);
     expect(state.payments[0]).toMatchObject({ request_einvoice: mode === "checked", payment_method: "CASH" });
+    expect(state.payments[0]).not.toHaveProperty("invoice_buyer");
     if (mode === "checked") {
-      expect(state.payments[0].invoice_buyer).toMatchObject({ name: "Nguyễn An" });
       expect(state.payments[0].invoice_request_id).toBeTruthy();
-    } else {
-      expect(state.payments[0]).not.toHaveProperty("invoice_buyer");
     }
   });
 }

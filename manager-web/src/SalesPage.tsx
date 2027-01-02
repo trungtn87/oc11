@@ -19,7 +19,7 @@ import type { TableProps } from "antd";
 import { DongInput, positiveDong, positiveDongRule } from "./DongInput";
 import ReceiptImageButton from "./ReceiptImageButton";
 import { receivedAmount, SaleReceivedAmount } from "./SaleReceivedAmount";
-import { addDong, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
+import { addDong, groupOrderItems, lineTotal, orderQuantity, stepQuantity } from "./orderAmounts";
 import { quantityText } from "./quantity";
 import OrderRevisions from "./reports/OrderRevisions";
 
@@ -287,7 +287,7 @@ export function SalesPosPage({
     }
 
     if (!editingOrder.can_edit) {
-      messageApi.error("Đơn đã phát hành hóa đơn điện tử hoặc đã xóa.");
+      messageApi.error("Đơn đã gửi hoặc phát hành hóa đơn điện tử, hoặc đã xóa.");
       onEditDone?.();
       return;
     }
@@ -1271,6 +1271,7 @@ export function SalesOrdersPage({
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [selected, setSelected] = useState<SaleOrder | null>(null);
+  const selectedItems = useMemo(() => (selected ? groupOrderItems(selected.items) : []), [selected]);
   const [accounts, setAccounts] = useState<FundAccount[]>([]);
   const [paymentOrder, setPaymentOrder] = useState<SaleOrder | null>(null);
   const [paymentAccountType, setPaymentAccountType] =
@@ -1628,6 +1629,8 @@ export function SalesOrdersPage({
       render: (value: boolean, row) =>
         value ? (
           <Tag color="blue">Đã xuất</Tag>
+        ) : row.einvoice_sent ? (
+          <Tag color="blue">Đã gửi, chờ mã</Tag>
         ) : row.einvoice_requested ? (
           <Tag color="processing">Chờ phát hành</Tag>
         ) : (
@@ -1806,10 +1809,19 @@ export function SalesOrdersPage({
                 <Text type="secondary">Tổng phụ thu</Text>
                 <strong>{money(selected.surcharge_total)} đ</strong>
               </div>
+              {(selected.discount_amount ?? 0) > 0 && (
+                <div>
+                  <Text type="secondary">
+                    Giảm giá{selected.discount_reason ? ` (${selected.discount_reason})` : ""}
+                  </Text>
+                  <strong>-{money(selected.discount_amount ?? 0)} đ</strong>
+                </div>
+              )}
               <div>
                 <Text type="secondary">Hóa đơn điện tử</Text>
                 <strong>
                   {selected.has_einvoice ? "Đã phát hành" :
+                    selected.einvoice_sent ? "Đã gửi, chờ mã" :
                     selected.einvoice_requested ? "Chờ phát hành" : "Chưa ghi nhận"}
                 </strong>
               </div>
@@ -1858,7 +1870,7 @@ export function SalesOrdersPage({
               size="small"
               rowKey="id"
               pagination={false}
-              dataSource={selected.items}
+              dataSource={selectedItems}
               columns={[
                 {
                   title: "Món",

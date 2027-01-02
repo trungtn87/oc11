@@ -47,6 +47,34 @@ def unsent_items(current: list[dict], printed_snapshots: list[dict]) -> list[dic
     return _match_items(current, printed_snapshots)[0]
 
 
+def group_kitchen_items(items: list[dict]) -> list[dict]:
+    """Merge identical servings for printed kitchen, check, and reduction slips."""
+    groups: dict[tuple, dict] = {}
+    for item in items:
+        option_id = (
+            item.get("menu_item_option_id")
+            if "menu_item_option_id" in item
+            else item.get("option_id")
+        )
+        extras = tuple(sorted(
+            thermal_text(extra) for extra in (item.get("surcharges") or [])
+        ))
+        key = (
+            item.get("menu_item_id"),
+            option_id,
+            thermal_text(item.get("name")),
+            thermal_text(item.get("option")),
+            thermal_text(item.get("unit")),
+            thermal_text(item.get("note")),
+            extras,
+            bool(item.get("print_to_kitchen", True)),
+        )
+        if key not in groups:
+            groups[key] = {**item, "quantity": 0.0}
+        groups[key]["quantity"] = round(groups[key]["quantity"] + float(item["quantity"]), 6)
+    return list(groups.values())
+
+
 def reduced_items(current: list[dict], printed_snapshots: list[dict]) -> list[dict]:
     """Return positive excess servings, keeping the original (possibly legacy) identity."""
     _, surplus = _match_items(current, printed_snapshots)
@@ -70,14 +98,19 @@ def reduced_items(current: list[dict], printed_snapshots: list[dict]) -> list[di
     return list(reversed(removed))
 
 
-def reduction_slip(order, items: list[dict], sent_at: str, *, check: bool) -> str:
-    place = " / ".join(v for v in (order["area_name"], order["table_name"]) if v)
+def reduction_slip(
+    order, items: list[dict], sent_at: str, *, check: bool, is_new_table: bool = False,
+) -> str:
+    table_name = order["table_name"]
+    if is_new_table and table_name:
+        table_name = f"{table_name} (mới)"
+    place = " / ".join(v for v in (order["area_name"], table_name) if v)
     lines = [
         "ỐC 11 - GIẢM MÓN", "KIỂM ĐỒ" if check else "BẾP", "=" * 32,
         f"Mã đơn: {order['order_code']}", f"Bàn: {place or 'Mang về'}",
         f"Giờ: {sent_at[:19].replace('T', ' ')}", "-" * 32,
     ]
-    for item in items:
+    for item in group_kitchen_items(items):
         qty = f'{abs(item["quantity"]):.6f}'.rstrip("0").rstrip(".")
         lines.append(("[ ] " if check else "") + f"{qty} x {item['name']}")
         if item.get("option"):

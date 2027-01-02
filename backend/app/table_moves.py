@@ -1,6 +1,5 @@
 """Move an open check without rebuilding any sale, inventory or kitchen lines."""
 
-from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -8,6 +7,8 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
+from .business_time import vietnam_now
+from .cloud_sync import enqueue_sale_order, notify_cloud_sync
 from .database import connect
 from .pos import kitchen_lock_for, pending_kitchen_ticket
 from .sales import (
@@ -102,7 +103,7 @@ def move_table(order_id: int, payload: MoveInput) -> MoveResult:
         if pending_kitchen_ticket(db, order_id):
             raise HTTPException(409, "Hãy in lại phần phiếu còn thiếu trước khi chuyển bàn.")
 
-        now = datetime.now().isoformat(timespec="microseconds")
+        now = vietnam_now()
         db.execute(
             """UPDATE sales_orders SET table_id = ?, version = version + 1,
                updated_at = ? WHERE id = ?""",
@@ -125,7 +126,9 @@ def move_table(order_id: int, payload: MoveInput) -> MoveResult:
         ).fetchone()
         record(db, "ORDER_MOVE", "ORDER", order_id, code=order["order_code"],
                from_table=order["table_name"], to_table=updated["table_name"])
+        enqueue_sale_order(db, order_id)
         result = MoveResult(move=dict(move), order=order_to_output(db, updated))
 
+    notify_cloud_sync()
     request_backup(reason="sale-order-moved")
     return result

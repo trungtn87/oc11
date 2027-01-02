@@ -1,0 +1,21 @@
+{
+  "name": "oc11-sync-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:worker": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=dist/worker.js",
+    "build:web": "node scripts/build-web.mjs",
+    "build": "npm run build:worker && npm run build:web",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "@types/qrcode": "^1.5.6",
+    "esbuild": "^0.25.0",
+    "qrcode": "^1.5.4",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

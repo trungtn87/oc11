@@ -195,6 +195,7 @@ export type PurchaseBatch = {
 
 export type FundTransactionCreateInput = {
   client_sync_id?: string;
+  employee_id?: string;
   expected_supplier_id?: number;
   purchase_batch?: PurchaseBatch;
   shipping_fund_account_id?: number;
@@ -936,6 +937,9 @@ export type SaleOrder = {
   fund_account_type: FundAccountType | null;
   settlement_status: "PAID" | "DEBT";
   einvoice_requested: boolean;
+  subtotal_amount?: number;
+  discount_amount?: number;
+  discount_reason?: string | null;
   total_amount: number;
   surcharge_total: number;
   actual_received_amount: number | null;
@@ -960,6 +964,7 @@ export type SaleOrder = {
   updated_at: string | null;
   stock_deducted: boolean;
   has_einvoice: boolean;
+  einvoice_sent?: boolean;
   einvoice_issued_at: string | null;
   can_edit: boolean;
   can_delete: boolean;

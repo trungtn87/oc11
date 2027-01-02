@@ -7,7 +7,7 @@ from uuid import uuid4
 
 
 # Increment when adding a migration that needs a pre-upgrade snapshot.
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 22
 
 
 def get_db_path() -> Path:
@@ -356,6 +356,8 @@ def init_db() -> None:
                 REFERENCES fund_transaction_categories(id)
                 """
             )
+        if "employee_id" not in fund_transaction_columns:
+            connection.execute("ALTER TABLE fund_transactions ADD COLUMN employee_id TEXT")
         if "source_component" not in fund_transaction_columns:
             connection.execute(
                 """
@@ -893,6 +895,9 @@ def init_db() -> None:
                     CHECK (settlement_status IN ('DEBT', 'PAID')),
                 total_amount INTEGER NOT NULL DEFAULT 0
                     CHECK (total_amount >= 0),
+                discount_amount INTEGER NOT NULL DEFAULT 0
+                    CHECK (discount_amount >= 0),
+                discount_reason TEXT,
                 actual_received_amount INTEGER
                     CHECK (
                         actual_received_amount IS NULL
@@ -922,6 +927,13 @@ def init_db() -> None:
             connection.execute("ALTER TABLE sales_orders ADD COLUMN stock_processed_at TEXT")
         if "received_difference" not in sales_order_columns:
             connection.execute("ALTER TABLE sales_orders ADD COLUMN received_difference INTEGER")
+        if "discount_amount" not in sales_order_columns:
+            connection.execute(
+                "ALTER TABLE sales_orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0 "
+                "CHECK (discount_amount >= 0)"
+            )
+        if "discount_reason" not in sales_order_columns:
+            connection.execute("ALTER TABLE sales_orders ADD COLUMN discount_reason TEXT")
         if "settlement_status" not in sales_order_columns:
             connection.execute(
                 "ALTER TABLE sales_orders ADD COLUMN settlement_status TEXT NOT NULL DEFAULT 'DEBT' "
@@ -1259,31 +1271,23 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        # Synthetic invoices only. No foreign keys to orders, sellers or live drafts.
         connection.execute("""
-            CREATE TABLE IF NOT EXISTS sepay_test_runs (
+            CREATE TABLE IF NOT EXISTS matbao_demo_runs (
                 id INTEGER PRIMARY KEY,
-                mode TEXT NOT NULL CHECK(mode IN ('DEMO','SANDBOX')),
                 account TEXT NOT NULL,
-                reference_code TEXT NOT NULL UNIQUE,
-                payload TEXT NOT NULL,
-                phase TEXT NOT NULL DEFAULT 'READY' CHECK(phase IN (
-                  'READY','CREATE_UNKNOWN','CREATING','DRAFT','ISSUE_UNKNOWN','ISSUING','ISSUED','REVIEW')),
-                version INTEGER NOT NULL DEFAULT 1,
-                create_tracking TEXT,
-                issue_tracking TEXT,
-                invoice_number TEXT,
-                notice TEXT,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ref TEXT NOT NULL UNIQUE,
+                day TEXT NOT NULL,
+                phase TEXT NOT NULL CHECK (phase IN ('READY','UNKNOWN','DRAFT','NUMBERED')),
+                invoice_id TEXT,
+                number INTEGER,
+                tax_status INTEGER,
+                tax_code TEXT
             )
         """)
-        connection.execute("""
-            CREATE INDEX IF NOT EXISTS ix_sepay_test_runs_account ON sepay_test_runs(mode,account,id)
-        """)
         for table, additions in {
-            "sepay_test_runs": {
+            "matbao_demo_runs": {
                 "sales_order_id": "INTEGER", "order_version": "INTEGER", "order_code": "TEXT",
-                "vat_rate": "INTEGER", "received": "INTEGER",
+                "received": "INTEGER", "payload": "TEXT",
             },
             "einvoice_integration_settings": {
                 "enabled": "INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))",
@@ -1295,6 +1299,12 @@ def init_db() -> None:
                 "snapshot": "TEXT", "request_id": "TEXT", "request_hash": "TEXT",
                 "connection_id": "INTEGER REFERENCES einvoice_connections(id)",
                 "needs_review": "INTEGER NOT NULL DEFAULT 0",
+                "environment": "TEXT",
+                "tax_authority_code": "TEXT",
+                "tax_status": "INTEGER",
+                "lookup_code": "TEXT",
+                "template_code": "TEXT",
+                "seller_tax_code": "TEXT",
             },
         }.items():
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
@@ -1302,8 +1312,8 @@ def init_db() -> None:
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         connection.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_sepay_sandbox_sale
-            ON sepay_test_runs(sales_order_id) WHERE sales_order_id IS NOT NULL AND mode='SANDBOX'
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_matbao_demo_sale
+            ON matbao_demo_runs(sales_order_id) WHERE sales_order_id IS NOT NULL
         """)
         connection.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_request
@@ -1316,6 +1326,19 @@ def init_db() -> None:
                 action TEXT NOT NULL, details TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+        """)
+        connection.execute("""
+            UPDATE electronic_invoices
+               SET seller_tax_code = (
+                   SELECT json_extract(l.details, '$.seller_tax_code')
+                     FROM einvoice_logs l
+                    WHERE l.invoice_id = electronic_invoices.id
+                      AND l.action = 'ISSUE_SENT'
+                      AND json_extract(l.details, '$.lookup_code') = electronic_invoices.lookup_code
+                      AND COALESCE(json_extract(l.details, '$.seller_tax_code'), '') != ''
+                    ORDER BY l.id DESC LIMIT 1
+               )
+             WHERE seller_tax_code IS NULL AND COALESCE(lookup_code, '') != ''
         """)
 
         connection.execute(
@@ -1756,7 +1779,7 @@ def init_db() -> None:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS tax_ledger_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                book_code TEXT NOT NULL DEFAULT 'S1a-HKD',
+                book_code TEXT NOT NULL DEFAULT 'S2a-HKD',
                 period_start TEXT NOT NULL,
                 period_end TEXT NOT NULL,
                 grouping_mode TEXT NOT NULL CHECK (grouping_mode IN ('DAILY', 'ORDER')),
@@ -1833,6 +1856,95 @@ def init_db() -> None:
                 host TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
             )
         """)
+        init_cloud_sync_schema(connection)
         # Commit the version with the final schema changes, never downgrade it.
         if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+CLOUD_SYNC_ENTITY_TABLES = (
+    "sales_orders",
+    "purchase_receipts",
+    "stock_adjustments",
+    "fund_transactions",
+    "items",
+    "menu_items",
+    "suppliers",
+    "customers",
+    "employees",
+    "item_groups",
+    "menu_groups",
+    "units",
+    "recipes",
+    "restaurant_areas",
+    "restaurant_tables",
+    "fund_accounts",
+    "fund_transaction_categories",
+    "sale_surcharge_presets",
+    "service_options",
+)
+
+
+def init_cloud_sync_schema(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS sync_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_sync_id TEXT NOT NULL UNIQUE,
+            op_type TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_uid TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            expected_version INTEGER,
+            occurred_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+                CHECK(status IN ('PENDING', 'SYNCED', 'CONFLICT', 'FAILED')),
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            server_seq INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            synced_at TEXT
+        )
+    """)
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sync_outbox_status_id "
+        "ON sync_outbox(status, id)"
+    )
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS sync_conflicts_local (
+            id INTEGER PRIMARY KEY,
+            conflict_type TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_ref TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            client_sync_id TEXT,
+            local_payload_json TEXT NOT NULL,
+            server_state_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            resolution_note TEXT,
+            created_at TEXT,
+            resolved_at TEXT
+        )
+    """)
+    for table in CLOUD_SYNC_ENTITY_TABLES:
+        cols = {
+            row["name"]
+            for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+        }
+        if not cols:
+            continue
+        if "sync_uid" not in cols:
+            connection.execute(f'ALTER TABLE "{table}" ADD COLUMN sync_uid TEXT')
+        if "row_version" not in cols:
+            connection.execute(
+                f'ALTER TABLE "{table}" ADD COLUMN row_version INTEGER NOT NULL DEFAULT 1'
+            )
+        if "updated_at" not in cols:
+            connection.execute(f'ALTER TABLE "{table}" ADD COLUMN updated_at TEXT')
+        connection.execute(
+            f'CREATE UNIQUE INDEX IF NOT EXISTS "ux_{table}_sync_uid" '
+            f'ON "{table}"(sync_uid) WHERE sync_uid IS NOT NULL'
+        )
+        connection.execute(
+            f"UPDATE \"{table}\" SET sync_uid = 'legacy-{table}-' || id WHERE sync_uid IS NULL"
+        )

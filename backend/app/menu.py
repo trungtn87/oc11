@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .cost_recipes import (
     calculate_recipe,
     get_item_conversion,
@@ -1219,9 +1220,11 @@ def create_menu_group(payload: MenuGroupInput) -> MenuGroupOutput:
                 clean_optional(payload.note),
             ),
         )
-        connection.commit()
         group_id = int(cursor.lastrowid)
+        enqueue_catalog_row(connection, "menu_groups", group_id)
+        connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="menu-group-created")
     return MenuGroupOutput(
         id=group_id,
@@ -1261,8 +1264,10 @@ def update_menu_group(
                 group_id,
             ),
         )
+        enqueue_catalog_row(connection, "menu_groups", group_id)
         connection.commit()
 
+    notify_cloud_sync()
     request_backup(reason="menu-group-updated")
     return MenuGroupOutput(
         id=group_id,
@@ -1432,12 +1437,14 @@ def create_menu_item(payload: MenuItemInput) -> MenuItemOutput:
         replace_menu_item_ingredients(connection, menu_item_id, payload.ingredients)
         replace_menu_item_options(connection, menu_item_id, payload.options)
         set_menu_item_base_reference_to_current(connection, menu_item_id)
+        enqueue_catalog_row(connection, "menu_items", menu_item_id)
         connection.commit()
 
         row = select_menu_item(connection, menu_item_id)
         assert row is not None
         output = menu_item_to_output(connection, row)
 
+    notify_cloud_sync()
     request_backup(reason="menu-item-created")
     return output
 
@@ -1489,7 +1496,9 @@ def update_menu_item(
                 base_price = ?,
                 display_order = ?,
                 is_active = ?,
-                note = ?
+                note = ?,
+                row_version = row_version + 1,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
@@ -1521,12 +1530,14 @@ def update_menu_item(
             for option in select_options(connection, menu_item_id):
                 set_menu_reference_to_current(connection, int(option["id"]))
         refresh_menu_item_alert(connection, menu_item_id)
+        enqueue_catalog_row(connection, "menu_items", menu_item_id)
         connection.commit()
 
         row = select_menu_item(connection, menu_item_id)
         assert row is not None
         output = menu_item_to_output(connection, row)
 
+    notify_cloud_sync()
     request_backup(reason="menu-item-updated")
     return output
 

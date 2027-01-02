@@ -10,6 +10,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from .audit import record
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, enqueue_purchase_receipt, notify_cloud_sync
 from .business_time import business_day, edited_day, vietnam_now, vietnam_time
 from .cost_recipes import refresh_cost_alerts_for_items
 from .daily_close import ensure_business_day_open
@@ -399,7 +400,9 @@ def get_or_create_supplier_payment_category(connection: sqlite3.Connection) -> i
         """,
         ("Thanh toán nhà cung cấp",),
     )
-    return int(cursor.lastrowid)
+    category_id = int(cursor.lastrowid)
+    enqueue_catalog_row(connection, "fund_transaction_categories", category_id)
+    return category_id
 
 
 def next_payment_reference(
@@ -1130,10 +1133,12 @@ def create_purchase_receipt(payload: PurchaseReceiptInput) -> PurchaseReceiptOut
                 (payment_reference, receipt_id),
             )
         # The connection context commits only after the response is built.
+        enqueue_purchase_receipt(connection, receipt_id, "CREATE")
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)
 
+    notify_cloud_sync()
     affected_item_ids = [line.item_id for line in payload.items]
     refresh_cost_alerts_for_items(affected_item_ids)
     refresh_menu_cost_alerts_for_items(affected_item_ids)
@@ -1359,10 +1364,12 @@ def update_purchase_receipt(
                 set(old_item_ids + [line.item_id for line in payload.items])
             )
 
+        enqueue_purchase_receipt(connection, receipt_id, "UPDATE")
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)
 
+    notify_cloud_sync()
     if affected_item_ids:
         refresh_cost_alerts_for_items(affected_item_ids)
         refresh_menu_cost_alerts_for_items(affected_item_ids)
@@ -1454,10 +1461,12 @@ def void_purchase_receipt_for_reentry(
 
         record(connection, "PURCHASE_VOID", "PURCHASE", receipt_id,
                code=receipt["receipt_code"], amount=receipt["total_amount"])
+        enqueue_purchase_receipt(connection, receipt_id, "VOID")
         row = select_receipt(connection, receipt_id)
         assert row is not None
         output = row_to_output(connection, row)
 
+    notify_cloud_sync()
     refresh_cost_alerts_for_items(affected_item_ids)
     refresh_menu_cost_alerts_for_items(affected_item_ids)
     request_backup(reason="purchase-receipt-voided")

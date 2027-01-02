@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .pos_printing import thermal_text
+from .pos_printing import group_kitchen_items, thermal_text
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,10 @@ def base_header(order: dict, kind: TemplateKind, tpl: PrintTemplate,
     ]
     if tpl.show_table:
         if order.get("order_type") == "DINE_IN":
-            result.extend(_rows("Bàn: " + str(order.get("table_name") or "")
+            table_name = str(order.get("table_name") or "")
+            if kind in ("KITCHEN", "CHECK") and table_name and order.get("is_new_table_after_move"):
+                table_name += " (mới)"
+            result.extend(_rows("Bàn: " + table_name
                                 + "  (" + str(order.get("area_name") or "") + ")"))
         else:
             result.append("MANG VỀ")
@@ -150,7 +153,7 @@ def render_kitchen_template(order: dict, items: list[dict], kind: TemplateKind,
     lines = base_header(order, kind, tpl, sent_at=sent_at, batch_number=batch_number)
     lines.append("Món                         SL")
     lines.append("-" * 32)
-    for item in items:
+    for item in group_kitchen_items(items):
         prefix = "[ ] " if kind == "CHECK" else ""
         lines += _rows(prefix + str(item["name"]) + "   x " + quantity(float(item["quantity"])))
         if tpl.show_options and item.get("option"):
@@ -246,6 +249,11 @@ def render_money_template(order: dict, items: list[dict],
         if hidden_surcharges:
             lines.append("Phụ thu: " + plain_money(hidden_surcharges))
     lines.append("Tiền hàng: " + plain_money(goods_total))
+    discount = int(order.get("discount_amount") or 0)
+    if discount > 0:
+        reason = str(order.get("discount_reason") or "").strip()
+        label = f"Giảm giá ({thermal_text(reason)}): -" if reason else "Giảm giá: -"
+        lines.extend(_rows(label + plain_money(discount)))
     lines.append("TỔNG THANH TOÁN: " + plain_money(order["total_amount"]))
     if kind == "ESTIMATE":
         lines.append("Còn phải thu: " + plain_money(order["total_amount"]))

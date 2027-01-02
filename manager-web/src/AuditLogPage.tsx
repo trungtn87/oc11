@@ -20,6 +20,7 @@ const settings: Record<string, string> = {
   payments: "Thanh toán", recipes: "Định lượng", printing: "Máy in",
   print_templates: "Mẫu in", kitchen_items: "Món in bếp", einvoice: "Hóa đơn điện tử",
   einvoice_profile: "Kết nối HĐĐT", einvoice_selection: "Chọn kết nối HĐĐT",
+  einvoice_matbao_env: "Cấu hình API Mắt Bão (.env)",
   android_approve: "Duyệt điện thoại", android_revoke: "Ngắt điện thoại",
 };
 
@@ -31,6 +32,8 @@ const fieldNames: Record<string, string> = {
   print_receipt_targets: "Nơi in hóa đơn", send_kitchen_targets: "Nơi gửi bếp", print_templates: "Mẫu in",
   tax_ledger_business_name: "Tên hộ kinh doanh", tax_ledger_tax_code: "Mã số thuế",
   tax_ledger_address: "Địa chỉ", tax_ledger_owner_name: "Chủ hộ",
+  tax_ledger_industry_name: "Nhóm ngành nghề", tax_ledger_vat_rate: "Thuế suất GTGT (%)",
+  tax_ledger_pit_rate: "Thuế suất TNCN (%)",
   tax_ledger_annual_threshold: "Ngưỡng doanh thu năm", tax_ledger_grouping: "Cách nhóm đơn",
   tax_ledger_show_order_selection: "Hiện chọn đơn", enabled: "Bật HĐĐT", seller_name: "Tên người bán",
   company_tax_code: "Mã số thuế", seller_address: "Địa chỉ người bán",

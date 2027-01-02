@@ -661,29 +661,21 @@ def test_pos_invoice_request_is_draft_after_cash_payment(tmp_path, monkeypatch):
             "items": [{"menu_item_id": item_id, "quantity": 1}],
         }).json()
         account = client.get("/api/fund-accounts?type=CASH").json()[0]
-        missing = client.post(f"/api/sales/orders/{order['id']}/pay", json={
+        paid = client.post(f"/api/sales/orders/{order['id']}/pay", json={
             "payment_method": "CASH", "fund_account_id": account["id"],
             "request_einvoice": True,
         })
-        assert missing.status_code == 422
+        assert paid.status_code == 200, paid.text
+        assert paid.json()["einvoice_requested"] is True
+        assert paid.json()["has_einvoice"] is False
+        assert paid.json()["customer_id"] is None
+        preview = client.get(f"/api/einvoice/orders/{order['id']}/preview").json()
+        assert preview["customer"]["name"] == "Bán cho người tiêu dùng"
         missing_address = client.post("/api/pos/customers", json={
             "name": "Công ty ABC", "customer_type": "ORGANIZATION",
             "tax_code": "0123456789",
         })
         assert missing_address.status_code == 422
-        customer = client.post("/api/pos/customers", json={
-            "name": "Công ty ABC", "customer_type": "ORGANIZATION",
-            "tax_code": "0123456789", "address": "Cao Bằng",
-            "email": "a@example.com",
-        }).json()
-        paid = client.post(f"/api/sales/orders/{order['id']}/pay", json={
-            "payment_method": "CASH", "fund_account_id": account["id"],
-            "customer_id": customer["id"], "request_einvoice": True,
-        })
-        assert paid.status_code == 200, paid.text
-        assert paid.json()["einvoice_requested"] is True
-        assert paid.json()["has_einvoice"] is False
-        assert paid.json()["customer_id"] == customer["id"]
         with sqlite3.connect(db_path) as connection:
             assert connection.execute(
                 "SELECT status, issued_at FROM electronic_invoices WHERE sales_order_id = ?",
