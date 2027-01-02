@@ -88,6 +88,40 @@ def series_year_error(series: str, year: str) -> str | None:
     return None
 
 
+def seller_tax_code_error(
+    mode: str,
+    env_tax_code: str,
+    other_tax_code: str | None,
+    *,
+    source_label: str = "Cài đặt HĐĐT",
+) -> str | None:
+    """In PRODUCTION, einvoice.env MST must match the declared seller MST when both exist."""
+    if mode != "PRODUCTION":
+        return None
+    env_mst = (env_tax_code or "").strip()
+    other_mst = (other_tax_code or "").strip()
+    if env_mst and other_mst and env_mst != other_mst:
+        return (
+            f"MST trong einvoice.env ({env_mst}) không khớp MST người bán trong {source_label} ({other_mst}). "
+            "Hãy kiểm tra lại trước khi phát hành hóa đơn chính thức."
+        )
+    return None
+
+
+def demo_tax_code_note(mode: str, env_tax_code: str, settings_tax_code: str | None) -> str | None:
+    """DEMO uses Mắt Bão's sandbox MST, which usually differs from the shop's real MST."""
+    if mode != "DEMO":
+        return None
+    env_mst = (env_tax_code or "").strip()
+    other_mst = (settings_tax_code or "").strip()
+    if env_mst and other_mst and env_mst != other_mst:
+        return (
+            f"Chế độ DEMO đang dùng MST thử ({env_mst}), khác MST người bán của quán ({other_mst}). "
+            "Vẫn phát hành thử DEMO bình thường; khi chuyển sang Chính thức bắt buộc phải khớp."
+        )
+    return None
+
+
 def _normalize_api_url(raw: str) -> str:
     url = raw.strip()
     if not url:

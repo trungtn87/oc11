@@ -10,7 +10,7 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from . import matbao_client as mb
 from .audit import record as audit_record
@@ -20,10 +20,12 @@ from .database import connect
 from .einvoice_policy import DEFAULT_WALKIN_BUYER, log_event, order_snapshot, snapshot_is_stale
 from .matbao_config import (
     MatBaoEnvConfig,
+    demo_tax_code_note,
     load_matbao_config,
     mode_url_error,
     public_config,
     save_matbao_config,
+    seller_tax_code_error,
     series_year_error,
 )
 from .sandbox_orders import OrderSelection, paid_sale
@@ -107,11 +109,204 @@ def _check_environment(cfg: MatBaoEnvConfig, row) -> None:
         )
 
 
+def _seller_settings(db) -> tuple[str, str]:
+    row = db.execute(
+        "SELECT seller_name, company_tax_code FROM einvoice_integration_settings WHERE id=1"
+    ).fetchone()
+    if not row:
+        return "", ""
+    return (row["seller_name"] or "").strip(), (row["company_tax_code"] or "").strip()
+
+
 def _public(cfg: MatBaoEnvConfig) -> dict:
+    with connect() as db:
+        seller_name, seller_tax_code = _seller_settings(db)
     return {
         **public_config(cfg),
-        "warning": mode_url_error(cfg.mode, cfg.api_url) or series_year_error(cfg.invoice_series, mb.today()),
+        "seller_name": seller_name,
+        "seller_tax_code": seller_tax_code,
+        "warning": (
+            mode_url_error(cfg.mode, cfg.api_url)
+            or series_year_error(cfg.invoice_series, mb.today())
+            or seller_tax_code_error(cfg.mode, cfg.tax_code, seller_tax_code, source_label="Cài đặt HĐĐT")
+        ),
+        "notice": demo_tax_code_note(cfg.mode, cfg.tax_code, seller_tax_code),
     }
+
+
+class IssueConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    mode: Literal["DEMO", "PRODUCTION"]
+    template_code: str = Field(min_length=1, max_length=40)
+    invoice_series: str = Field(min_length=1, max_length=40)
+    total_amount: StrictInt = Field(ge=0)
+
+
+def _check_confirmation_config(cfg: MatBaoEnvConfig, confirm: IssueConfirmation) -> None:
+    diffs: list[str] = []
+    if confirm.mode != cfg.mode:
+        diffs.append(f"chế độ (xác nhận: {confirm.mode}, hiện tại: {cfg.mode})")
+    if confirm.template_code != cfg.template_code:
+        diffs.append(f"mẫu số (xác nhận: {confirm.template_code}, hiện tại: {cfg.template_code})")
+    if confirm.invoice_series != cfg.invoice_series:
+        diffs.append(f"ký hiệu (xác nhận: {confirm.invoice_series}, hiện tại: {cfg.invoice_series})")
+    if diffs:
+        raise HTTPException(
+            409,
+            "Cấu hình phát hành đã thay đổi: "
+            + ", ".join(diffs)
+            + ". Vui lòng tải lại cấu hình và xác nhận lại.",
+        )
+
+
+def _check_confirmation_total(confirm: IssueConfirmation, actual_total: int) -> None:
+    if confirm.total_amount != actual_total:
+        raise HTTPException(
+            409,
+            f"Tổng tiền hóa đơn đã thay đổi (xác nhận: {confirm.total_amount:,} đ, hiện tại: {actual_total:,} đ). "
+            "Vui lòng tải lại và xác nhận lại.",
+        )
+
+
+def _check_seller_tax_codes(cfg: MatBaoEnvConfig, settings_tax_code: str, snapshot: dict) -> None:
+    err = seller_tax_code_error(
+        cfg.mode, cfg.tax_code, settings_tax_code, source_label="Cài đặt HĐĐT"
+    )
+    if err:
+        raise HTTPException(409, err)
+    seller = snapshot.get("seller") if isinstance(snapshot, dict) else None
+    snap_tax = seller.get("tax_code") if isinstance(seller, dict) else None
+    err = seller_tax_code_error(
+        cfg.mode, cfg.tax_code, snap_tax, source_label="bản chụp hồ sơ"
+    )
+    if err:
+        raise HTTPException(409, err)
+
+
+def _is_replacing_demo(cfg: MatBaoEnvConfig, row) -> bool:
+    return (
+        cfg.mode == "PRODUCTION"
+        and row["environment"] == "DEMO"
+        and row["status"] in ("DRAFT", "ISSUED")
+    )
+
+
+def _check_issuable(cfg: MatBaoEnvConfig, row) -> bool:
+    """Return True if replacing a DEMO invoice in PRODUCTION, False for a fresh unsent draft."""
+    unsent = row["status"] == "DRAFT" and row["issued_at"] is None and not row["lookup_code"]
+    replacing_demo = _is_replacing_demo(cfg, row)
+    if not (unsent or replacing_demo):
+        if row["status"] != "DRAFT" or row["issued_at"] is not None:
+            raise HTTPException(409, "Hồ sơ đã phát hành hoặc đã hủy, không thể phát hành lại.")
+        raise HTTPException(
+            409,
+            "Hồ sơ đã được gửi sang Mắt Bão. Hãy bấm Tra trạng thái để đối soát, không gửi lại.",
+        )
+    return replacing_demo
+
+
+def _resolve_reuse_ref(db, invoice_id: int, target_mode: Literal["DEMO", "PRODUCTION"]) -> str | None:
+    """Return the reference to reuse for target_mode after an unresolved NOT_FOUND reopen.
+
+    Tracks PRODUCTION and DEMO independently so intervening DEMO sends, syncs,
+    reopens, or replacements never erase a pending PRODUCTION reuse_ref, and a
+    DEMO reference can never be reused for PRODUCTION (or vice versa).
+
+    Legacy REOPENED logs from PR #172 omitted `environment`; infer it from the
+    matching ISSUE_SENT log with the same lookup_code. If it still cannot be
+    inferred and a reuse_ref is present, fail closed (409) in PRODUCTION so we
+    neither risk double-issuing an official invoice nor leaking a DEMO ref.
+    """
+    rows = db.execute(
+        """SELECT action, details FROM einvoice_logs
+            WHERE invoice_id=? AND action IN ('ISSUE_SENT', 'ISSUED', 'REOPENED', 'DEMO_REPLACED')
+            ORDER BY id ASC""",
+        (invoice_id,),
+    ).fetchall()
+
+    sent_env_by_ref: dict[str, str] = {}
+    pending_by_env: dict[str, str | None] = {"PRODUCTION": None, "DEMO": None}
+    ambiguous_refs: set[str] = set()
+
+    for log_row in rows:
+        try:
+            details = json.loads(log_row["details"]) if log_row["details"] else {}
+        except ValueError:
+            details = {}
+        if not isinstance(details, dict):
+            continue
+
+        action = log_row["action"]
+        env = details.get("environment")
+        if env not in ("PRODUCTION", "DEMO"):
+            env = None
+
+        if action == "ISSUE_SENT":
+            ref = details.get("lookup_code")
+            if env and isinstance(ref, str) and ref:
+                sent_env_by_ref[ref] = env
+        elif action == "ISSUED":
+            ref = details.get("lookup_code")
+            if not env and isinstance(ref, str) and ref:
+                env = sent_env_by_ref.get(ref)
+            if env:
+                pending_by_env[env] = None
+            if isinstance(ref, str) and ref:
+                ambiguous_refs.discard(ref)
+        elif action == "DEMO_REPLACED":
+            pending_by_env["DEMO"] = None
+        elif action == "REOPENED":
+            reuse = details.get("reuse_ref")
+            ref = reuse or details.get("lookup_code")
+            if not env and isinstance(ref, str) and ref:
+                env = sent_env_by_ref.get(ref)
+            if env:
+                if isinstance(reuse, str) and reuse:
+                    pending_by_env[env] = reuse
+                else:
+                    pending_by_env[env] = None
+                if isinstance(ref, str) and ref:
+                    ambiguous_refs.discard(ref)
+            elif isinstance(reuse, str) and reuse:
+                ambiguous_refs.add(reuse)
+
+    if target_mode == "PRODUCTION" and ambiguous_refs:
+        raise HTTPException(
+            409,
+            "Không xác định được môi trường của lượt lập lại trước đó trong nhật ký. "
+            "Hãy kiểm tra trên cổng Mắt Bão trước khi phát hành chính thức.",
+        )
+
+    return pending_by_env[target_mode]
+
+
+def _prepare_sale_for_issue(db, invoice_id: int, cfg: MatBaoEnvConfig, confirm: IssueConfirmation):
+    row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+    replacing_demo = _check_issuable(cfg, row)
+    reuse_ref = _resolve_reuse_ref(db, invoice_id, cfg.mode)
+    _, settings_tax_code = _seller_settings(db)
+    snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
+    _check_seller_tax_codes(cfg, settings_tax_code, snapshot)
+    order_row = db.execute(
+        "SELECT version, total_amount FROM sales_orders WHERE id=?",
+        (row["sales_order_id"],),
+    ).fetchone()
+    if not order_row:
+        raise HTTPException(404, "Không tìm thấy đơn bán gốc.")
+    sale = paid_sale(db, OrderSelection(order_id=row["sales_order_id"], order_version=order_row["version"]))
+    snap_total = snapshot.get("total_amount") if isinstance(snapshot, dict) else None
+    if snap_total is not None:
+        _check_confirmation_total(confirm, int(snap_total))
+    current_snap = order_snapshot(db, row["sales_order_id"])
+    if snapshot_is_stale(snapshot, current_snap):
+        raise HTTPException(
+            409,
+            "Đơn đã sửa sau khi lập hồ sơ. Mở Xử lý, bấm Cập nhật theo đơn và kiểm tra lại trước khi phát hành.",
+        )
+    _check_confirmation_total(confirm, int(current_snap["total_amount"]))
+    return row, replacing_demo, reuse_ref, snapshot, sale
 
 
 class MatBaoConfigInput(BaseModel):
@@ -236,6 +431,8 @@ def _persist_result(
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
+        if row["lookup_code"] != lookup_code or (row["environment"] and row["environment"] != env_mode):
+            raise HTTPException(409, "Hồ sơ đã chuyển sang lượt phát hành khác. Hãy tải lại.")
         if row["external_id"] not in (None, "", external_id):
             raise mb.invalid()
         if row["invoice_number"] not in (None, "", number_str) and number_str is not None:
@@ -255,6 +452,12 @@ def _persist_result(
         if should_issue:
             # The invoice carries the day it was sent, which the books must use too.
             sent = db.execute(
+                """SELECT strftime('%Y-%m-%dT%H:%M:%S', created_at, '+7 hours') FROM einvoice_logs
+                    WHERE invoice_id=? AND action='ISSUE_SENT'
+                      AND json_extract(details, '$.lookup_code')=?
+                    ORDER BY id DESC LIMIT 1""",
+                (invoice_id, lookup_code),
+            ).fetchone() or db.execute(
                 """SELECT strftime('%Y-%m-%dT%H:%M:%S', created_at, '+7 hours') FROM einvoice_logs
                     WHERE invoice_id=? AND action='ISSUE_SENT' ORDER BY id DESC LIMIT 1""",
                 (invoice_id,),
@@ -312,6 +515,9 @@ def _persist_result(
             )
             log_event(db, "ISSUE_SYNCED", invoice_id, {
                 "order_id": row["sales_order_id"],
+                "environment": row["environment"] or env_mode,
+                "invoice_series": row["invoice_series"] or invoice_series,
+                "lookup_code": row["lookup_code"] or lookup_code,
                 "invoice_number": effective_number,
                 "tax_status": effective_tax_status,
                 "tax_authority_code": effective_tax_code,
@@ -337,10 +543,17 @@ def _release(db, invoice_id: int, ref: str, action: str, details: dict) -> None:
 
 
 @router.post("/records/{invoice_id}/issue")
-def issue_record(invoice_id: int):
+def issue_record(invoice_id: int, confirm: IssueConfirmation):
+    # Load configuration once and use this exact snapshot for the entire issuance flow.
     cfg = _require_ready()
     day = mb.today()
     _check_series_year(cfg, day)
+    _check_confirmation_config(cfg, confirm)
+
+    # Validate seller MST, confirmation total, record state, and snapshot before any network call.
+    with connect() as db:
+        _prepare_sale_for_issue(db, invoice_id, cfg, confirm)
+
     # Login and quota problems must surface before the record is claimed as sent.
     left = _with_token(
         cfg,
@@ -361,42 +574,19 @@ def issue_record(invoice_id: int):
         db.execute("BEGIN IMMEDIATE")
         if mb.today() != day:
             raise HTTPException(409, "Vừa sang ngày mới. Hãy bấm phát hành lại.")
-        row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Không tìm thấy hồ sơ HĐĐT.")
-        if row["status"] != "DRAFT" or row["issued_at"] is not None:
-            raise HTTPException(409, "Hồ sơ đã phát hành hoặc đã hủy, không thể phát hành lại.")
-        if row["lookup_code"]:
-            raise HTTPException(
-                409,
-                "Hồ sơ đã được gửi sang Mắt Bão. Hãy bấm Tra trạng thái để đối soát, không gửi lại.",
-            )
-        order_row = db.execute(
-            "SELECT version FROM sales_orders WHERE id=?",
-            (row["sales_order_id"],),
-        ).fetchone()
-        if not order_row:
-            raise HTTPException(404, "Không tìm thấy đơn bán gốc.")
-        sale = paid_sale(db, OrderSelection(order_id=row["sales_order_id"], order_version=order_row["version"]))
-        snapshot = json.loads(row["snapshot"]) if row["snapshot"] else {}
-        if snapshot_is_stale(snapshot, order_snapshot(db, row["sales_order_id"])):
-            raise HTTPException(
-                409,
-                "Đơn đã sửa sau khi lập hồ sơ. Mở Xử lý, bấm Cập nhật theo đơn và kiểm tra lại trước khi phát hành.",
-            )
+        row, replacing_demo, reuse_ref, snapshot, sale = _prepare_sale_for_issue(db, invoice_id, cfg, confirm)
         buyer = snapshot.get("customer") if isinstance(snapshot, dict) else None
         if not isinstance(buyer, dict) or not str(buyer.get("name") or "").strip():
             buyer = dict(DEFAULT_WALKIN_BUYER)
 
-        # After an unknown outcome the old reference is reused: Mắt Bão refuses duplicates
-        # (KTraMTChieuTrung), so even a late first request cannot become a second invoice.
-        reopened = db.execute(
-            "SELECT details FROM einvoice_logs WHERE invoice_id=? AND action='REOPENED' ORDER BY id DESC LIMIT 1",
-            (invoice_id,),
-        ).fetchone()
-        ref = (json.loads(reopened["details"]).get("reuse_ref") if reopened else None) or (
-            f"OC11{invoice_id:06d}{secrets.token_hex(5).upper()}"
-        )
+        old_ref = row["lookup_code"]
+        if reuse_ref:
+            ref = reuse_ref
+        else:
+            ref = f"OC11{invoice_id:06d}{secrets.token_hex(5).upper()}"
+            while old_ref and ref == old_ref:
+                ref = f"OC11{invoice_id:06d}{secrets.token_hex(5).upper()}"
+
         body = mb.payload(
             ref,
             day,
@@ -410,21 +600,51 @@ def issue_record(invoice_id: int):
             is_demo=(cfg.mode == "DEMO"),
         )
         # Claim reference before making the outbound API call so a network error cannot double-issue.
-        db.execute(
-            """UPDATE electronic_invoices
-                  SET provider='MATBAO', environment=?, template_code=?, invoice_series=?,
-                      lookup_code=?, updated_at=CURRENT_TIMESTAMP
-                WHERE id=? AND status='DRAFT' AND lookup_code IS NULL""",
-            (cfg.mode, cfg.template_code, cfg.invoice_series, ref, invoice_id),
-        )
-        log_event(db, "ISSUE_SENT", invoice_id, {
+        if replacing_demo:
+            log_event(db, "DEMO_REPLACED", invoice_id, {
+                "order_id": row["sales_order_id"],
+                "environment": "DEMO",
+                "status": row["status"],
+                "template_code": row["template_code"],
+                "invoice_series": row["invoice_series"],
+                "invoice_number": row["invoice_number"],
+                "lookup_code": row["lookup_code"],
+                "reference_code": row["lookup_code"],
+                "tax_authority_code": row["tax_authority_code"],
+                "external_id": row["external_id"],
+                "tax_status": row["tax_status"],
+                "issued_at": row["issued_at"],
+            })
+            claimed = db.execute(
+                """UPDATE electronic_invoices
+                      SET status='DRAFT', provider='MATBAO', environment=?, template_code=?,
+                          invoice_series=?, lookup_code=?, external_id=NULL, invoice_number=NULL,
+                          tax_status=NULL, tax_authority_code=NULL, issued_at=NULL,
+                          updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND environment='DEMO' AND status IN ('DRAFT', 'ISSUED')""",
+                (cfg.mode, cfg.template_code, cfg.invoice_series, ref, invoice_id),
+            )
+        else:
+            claimed = db.execute(
+                """UPDATE electronic_invoices
+                      SET provider='MATBAO', environment=?, template_code=?, invoice_series=?,
+                          lookup_code=?, updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND status='DRAFT' AND issued_at IS NULL AND lookup_code IS NULL""",
+                (cfg.mode, cfg.template_code, cfg.invoice_series, ref, invoice_id),
+            )
+        if claimed.rowcount != 1:
+            raise HTTPException(409, "Hồ sơ vừa thay đổi. Hãy tải lại.")
+        sent_details = {
             "order_id": row["sales_order_id"],
             "environment": cfg.mode,
             "template_code": cfg.template_code,
             "invoice_series": cfg.invoice_series,
             "lookup_code": ref,
             "seller_tax_code": cfg.tax_code,
-        })
+        }
+        if replacing_demo:
+            sent_details["replaced_demo_ref"] = old_ref
+        log_event(db, "ISSUE_SENT", invoice_id, sent_details)
     # A backup without the claim would let a restored draft be issued twice.
     request_backup(reason="einvoice-sent")
 
@@ -457,9 +677,7 @@ def issue_record(invoice_id: int):
     )
 
 
-@router.post("/records/{invoice_id}/refresh")
-def refresh_record(invoice_id: int):
-    cfg = _require_ready()
+def _refresh_record_with_cfg(invoice_id: int, cfg: MatBaoEnvConfig) -> tuple[dict, str, str | None]:
     with connect() as db:
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
         if not row:
@@ -481,19 +699,25 @@ def refresh_record(invoice_id: int):
         template = (row["template_code"] or cfg.template_code).strip()
         series = (row["invoice_series"] or cfg.invoice_series).strip()
         env_mode = row["environment"] or cfg.mode
+        stored_env = row["environment"]
 
-    result = _with_token(
-        cfg,
-        lambda token: mb.detail(
-            token,
-            ref,
-            total,
-            base_url=cfg.api_url,
-            template=template,
-            series=series,
-        ),
-    )
-    return _persist_result(
+    try:
+        result = _with_token(
+            cfg,
+            lambda token: mb.detail(
+                token,
+                ref,
+                total,
+                base_url=cfg.api_url,
+                template=template,
+                series=series,
+            ),
+        )
+    except mb.NotFound as exc:
+        exc.checked_ref = ref
+        exc.checked_env = stored_env
+        raise
+    summary = _persist_result(
         invoice_id,
         result,
         env_mode=env_mode,
@@ -501,32 +725,52 @@ def refresh_record(invoice_id: int):
         invoice_series=series,
         lookup_code=ref,
     )
+    return summary, ref, stored_env
+
+
+@router.post("/records/{invoice_id}/refresh")
+def refresh_record(invoice_id: int):
+    cfg = _require_ready()
+    summary, _, _ = _refresh_record_with_cfg(invoice_id, cfg)
+    return summary
 
 
 @router.post("/records/{invoice_id}/reopen")
 def reopen_record(invoice_id: int):
     """Make a sent draft issuable again, once Mắt Bão confirms that no valid invoice exists for it."""
+    cfg = _require_ready()
     try:
-        summary = refresh_record(invoice_id)
+        summary, checked_ref, checked_env = _refresh_record_with_cfg(invoice_id, cfg)
         reason = "TAX_REJECTED"
-    except mb.NotFound:
+    except mb.NotFound as exc:
         summary = None
+        checked_ref = getattr(exc, "checked_ref", None)
+        checked_env = getattr(exc, "checked_env", None)
         reason = "NOT_FOUND"
     if summary and (summary["status"] != "DRAFT" or summary["tax_status"] != TAX_REJECTED):
         raise HTTPException(409, "Hóa đơn chưa bị từ chối cấp mã nên không thể lập lại.")
 
-    cfg = _require_ready()
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM electronic_invoices WHERE id=?", (invoice_id,)).fetchone()
+        if not row or row["lookup_code"] != checked_ref or row["environment"] != checked_env:
+            raise HTTPException(409, "Hồ sơ vừa thay đổi. Hãy tải lại.")
         ref = row["lookup_code"]
         details = {
             "order_id": row["sales_order_id"], "reason": reason, "lookup_code": ref,
+            "environment": row["environment"] or cfg.mode,
             "invoice_series": row["invoice_series"], "invoice_number": row["invoice_number"],
             "external_id": row["external_id"],
         }
         if reason == "NOT_FOUND":
             sent = db.execute(
+                """SELECT details, created_at > datetime('now','-10 minutes') AS recent
+                     FROM einvoice_logs
+                    WHERE invoice_id=? AND action='ISSUE_SENT'
+                      AND json_extract(details, '$.lookup_code')=?
+                    ORDER BY id DESC LIMIT 1""",
+                (invoice_id, ref),
+            ).fetchone() or db.execute(
                 """SELECT details, created_at > datetime('now','-10 minutes') AS recent
                      FROM einvoice_logs WHERE invoice_id=? AND action='ISSUE_SENT' ORDER BY id DESC LIMIT 1""",
                 (invoice_id,),

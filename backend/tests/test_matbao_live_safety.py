@@ -1,4 +1,5 @@
 """Direct issuing must stay consistent when a send fails, is rejected, or the order changes."""
+import json
 import sqlite3
 
 import httpx
@@ -56,7 +57,24 @@ class Live:
             "mode": "PRODUCTION", "api_url": LIVE, "tax_code": "004087006348", "username": "u",
             "password": "p", "template_code": "2", "invoice_series": SERIES, **changes})
 
-    def do(self, action):
+    def issue_confirm(self, **overrides):
+        cfg = self.client.get("/api/einvoice/matbao-config").json()
+        row = self.row()
+        snap = json.loads(row["snapshot"]) if row["snapshot"] else {}
+        return {
+            "mode": cfg["mode"],
+            "template_code": cfg["template_code"],
+            "invoice_series": cfg["invoice_series"],
+            "total_amount": snap.get("total_amount", self.order["total_amount"]),
+            **overrides,
+        }
+
+    def do(self, action, payload=None):
+        if action == "issue":
+            return self.client.post(
+                f"/api/einvoice/records/{self.invoice_id}/issue",
+                json=self.issue_confirm() if payload is None else payload,
+            )
         return self.client.post(f"/api/einvoice/records/{self.invoice_id}/{action}")
 
     def row(self):
