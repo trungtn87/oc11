@@ -1116,10 +1116,14 @@ body.oc11-pos-mode .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):enabled:hove
   background: var(--danger-bg);
   border-color: var(--danger-line);
 }
-.pos-table-actions .pos-table-actions-move {
+.pos-table-actions .pos-table-actions-move,
+.pos-table-actions .pos-table-actions-split {
   color: var(--accent);
   background: var(--selected);
   border-color: var(--line);
+}
+.pos-table-actions.has-cancel .pos-table-actions-payment {
+  grid-column: 1 / -1;
 }
 @media (max-width: 420px) {
   .pos-table-actions { gap: 10px; }
