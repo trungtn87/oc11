@@ -1,0 +1,459 @@
+.pa-pos-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-right: 24px;
+}
+
+.pa-pos-head-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pa-pos-day-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--selected);
+  color: var(--accent);
+  border: 1px solid var(--tile-line);
+}
+
+.pa-pos-tabs {
+  margin-top: -4px;
+}
+
+.pa-pos-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.pa-pos-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--subtle);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.pa-pos-pill.is-ok {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: var(--success-line);
+}
+
+.pa-pos-pill.is-warn {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: var(--warning-dot);
+}
+
+.pa-pos-pill.is-accent {
+  background: var(--selected);
+  color: var(--accent);
+  border-color: var(--tile-line);
+}
+
+.pa-pos-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.pa-pos-list {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  max-height: min(50vh, 420px);
+  overflow-y: auto;
+  background: var(--panel);
+}
+
+.pa-pos-row {
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pa-pos-row + .pa-pos-row {
+  border-top: 1px solid var(--line);
+}
+
+.pa-pos-row.is-changed {
+  background: var(--subtle);
+}
+
+.pa-pos-row.is-locked {
+  background: var(--subtle);
+}
+
+.pa-pos-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pa-pos-name {
+  min-width: 150px;
+  flex: 1 1 160px;
+}
+
+.pa-pos-name-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pa-pos-code {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pa-pos-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--disabled);
+  color: var(--secondary);
+}
+
+.pa-pos-src.is-pos {
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.pa-pos-status {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--success);
+}
+
+.pa-pos-status.is-off {
+  color: var(--danger);
+}
+
+.pa-pos-status.is-warn {
+  color: var(--warning);
+}
+
+.pa-pos-status.is-muted {
+  color: var(--muted);
+}
+
+.pa-pos-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pa-pos-opts button {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 7px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.pa-pos-opts button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.pa-pos-opts button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pa-pos-opts button[aria-pressed="true"] {
+  font-weight: 700;
+}
+
+.pa-pos-opts .full[aria-pressed="true"] {
+  background: var(--success-bg);
+  border-color: var(--success-line);
+  color: var(--success);
+}
+
+.pa-pos-opts .off[aria-pressed="true"] {
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
+  color: #fff;
+}
+
+.pa-pos-opts .late[aria-pressed="true"] {
+  background: var(--warning-bg);
+  border-color: var(--warning-dot);
+  color: var(--warning);
+}
+
+.pa-pos-opts .early[aria-pressed="true"] {
+  background: #ece6fb;
+  border-color: #7a5bd0;
+  color: #553a9f;
+}
+
+body.oc11-pos-mode[data-pos-theme="dark"] .pa-pos-opts .early[aria-pressed="true"] {
+  background: #2e1065;
+  border-color: #a78bfa;
+  color: #ddd6fe;
+}
+
+.pa-pos-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.pa-pos-cut {
+  min-width: 82px;
+  text-align: right;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-pos-min {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.pa-pos-min > span {
+  width: 62px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.pa-pos-min .ant-input-number-group-wrapper {
+  width: 118px;
+}
+
+.pa-pos-min button,
+.pa-pos-amt-chip {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pa-pos-min button:hover:not(:disabled),
+.pa-pos-amt-chip:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.pa-pos-min button:disabled,
+.pa-pos-amt-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pa-pos-min button[aria-pressed="true"],
+.pa-pos-amt-chip.is-active {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.pa-pos-min small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-pos-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pa-pos-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pa-pos-foot > span {
+  margin-right: auto;
+  color: var(--secondary);
+  font-size: 13px;
+}
+
+.pa-pos-adv-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 14px;
+}
+
+.pa-pos-adv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pa-pos-adv-date-lock {
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+}
+
+.pa-pos-adv-warning {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-dot);
+  color: var(--warning);
+}
+
+.pa-pos-adv-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.pa-pos-adv-submit-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pa-pos-adv-section {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.pa-pos-adv-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pa-pos-adv-heading h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pa-pos-adv-total {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-pos-adv-empty {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0;
+}
+
+.pa-pos-adv-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+
+.pa-pos-adv-info {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.pa-pos-adv-info b {
+  display: block;
+  color: var(--ink);
+}
+
+.pa-pos-adv-info small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pa-pos-adv-amount {
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 680px) {
+  .pa-pos-adv-grid {
+    grid-template-columns: 1fr;
+  }
+  .pa-pos-opts {
+    width: 100%;
+  }
+  .pa-pos-opts button {
+    flex: 1;
+    padding: 8px 6px;
+  }
+  .pa-pos-min small {
+    margin-left: 0;
+  }
+  .pa-pos-foot > span {
+    width: 100%;
+  }
+}

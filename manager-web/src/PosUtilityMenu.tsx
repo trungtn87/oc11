@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ClockCircleOutlined, ExportOutlined, ImportOutlined, MenuOutlined,
-  LogoutOutlined, MoonOutlined, PrinterOutlined, ProfileOutlined, SwapOutlined
+  LogoutOutlined, MoonOutlined, PrinterOutlined, ProfileOutlined, SwapOutlined, WalletOutlined
 } from "@ant-design/icons";
 
 import { useAccess } from "./SessionGate";
@@ -10,6 +10,7 @@ type Props = {
   dark: boolean;
   onToggleTheme: () => void;
   onAttendance: () => void;
+  onAdvance: () => void;
   onTransfer: () => void;
   onPurchase: () => void;
   onKitchen: () => void;
@@ -75,25 +76,30 @@ export default function PosUtilityMenu(props: Props) {
       {open && (
         <div id="pos-utilities" className="pos-menu-popup" ref={panel} role="group" aria-label="Tiện ích POS">
           <div className="pos-username">{user.name} · {manager ? "Quản lý" : "Thu ngân"}</div>
-          {manager && <><div role="group" aria-label="Thao tác nhanh">
+          <div role="group" aria-label="Thao tác nhanh">
             <button type="button" onClick={() => run(props.onAttendance)}>
               <ClockCircleOutlined aria-hidden /> Chấm công
             </button>
-            <button type="button" onClick={() => run(props.onTransfer)}>
-              <SwapOutlined aria-hidden /> Chuyển tiền đi chợ
+            <button type="button" onClick={() => run(props.onAdvance)}>
+              <WalletOutlined aria-hidden /> Ứng lương
             </button>
-            <button type="button" onClick={() => run(props.onPurchase)}>
-              <ImportOutlined aria-hidden /> Nhập hàng nhanh
-            </button>
+            {manager && <>
+              <button type="button" onClick={() => run(props.onTransfer)}>
+                <SwapOutlined aria-hidden /> Chuyển tiền đi chợ
+              </button>
+              <button type="button" onClick={() => run(props.onPurchase)}>
+                <ImportOutlined aria-hidden /> Nhập hàng nhanh
+              </button>
+            </>}
           </div>
-          <div role="group" aria-label="In ấn">
+          {manager && <div role="group" aria-label="In ấn">
             <button type="button" onClick={() => run(props.onKitchen)}>
               <ProfileOutlined aria-hidden /> Cấu hình in bếp
             </button>
             <button type="button" onClick={() => run(props.onPrinters)}>
               <PrinterOutlined aria-hidden /> Cài đặt máy in
             </button>
-          </div></>}
+          </div>}
           <div role="group" aria-label="Hệ thống">
             {manager && <button type="button" onClick={() => run(() => window.open("/", "_blank", "noopener,noreferrer"))}>
               <ExportOutlined aria-hidden /> Đến Web quản lý

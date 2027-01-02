@@ -1,6 +1,6 @@
 import type {
   AttendanceEdit, AttendanceRow, Employee, EmployeeInput, PayrollMonth,
-  PosAttendanceDay, PosDayEntry
+  PosAttendanceDay, PosDayEntry, PosSalaryAdvanceCreateInput, PosSalaryAdvanceDay
 } from "./employeeTypes";
 import type {
   DashboardSummary,
@@ -1122,6 +1122,23 @@ export function savePosAttendanceDay(work_date: string, shift_start: string, ent
   return request<PosAttendanceDay>("/api/pos/attendance/day", {
     method: "PUT",
     body: JSON.stringify({ work_date, shift_start, entries })
+  });
+}
+
+export function getPosSalaryAdvancesToday() {
+  return request<PosSalaryAdvanceDay>("/api/pos/salary-advances/today");
+}
+
+export function createPosSalaryAdvance(payload: PosSalaryAdvanceCreateInput) {
+  return request<FundTransactionCreateOutput>("/api/pos/salary-advances", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export function voidPosSalaryAdvance(id: number) {
+  return request<{ deleted: boolean }>(`/api/pos/salary-advances/${id}`, {
+    method: "DELETE"
   });
 }
 

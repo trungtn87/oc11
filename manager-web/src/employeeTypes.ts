@@ -36,16 +36,65 @@ export type AttendanceEdit = {
   expected_revision: number;
 };
 
-export type PosAttendanceRow = AttendanceRow & { editable: boolean };
+export type PosAttendanceRow = AttendanceRow & {
+  editable: boolean;
+  monthly_salary: number | null;
+};
 
 export type PosAttendanceDay = {
   work_date: string;
   shift_start: string;
   default_present: boolean;
+  default_from: string;
   rows: PosAttendanceRow[];
 };
 
-export type PosDayEntry = Omit<AttendanceEdit, "state"> & { employee_id: string };
+export type PosDayEntry = Omit<AttendanceEdit, "state"> & {
+  employee_id: string;
+  state?: AttendanceState;
+};
+
+export type PosSalaryAdvanceEmployee = {
+  id: string;
+  name: string;
+};
+
+export type PosSalaryAdvanceAccount = {
+  id: number;
+  name: string;
+  type: "CASH" | "BANK";
+  is_default: boolean;
+  current_balance: number;
+};
+
+export type PosSalaryAdvance = {
+  id: number;
+  employee_id: string;
+  employee_name: string;
+  business_day: string;
+  transaction_time: string;
+  amount: number;
+  reference_code: string;
+  fund_account_id: number;
+  fund_name: string;
+  note: string | null;
+};
+
+export type PosSalaryAdvanceDay = {
+  work_date: string;
+  employees: PosSalaryAdvanceEmployee[];
+  accounts: PosSalaryAdvanceAccount[];
+  advances: PosSalaryAdvance[];
+  total_amount: number;
+};
+
+export type PosSalaryAdvanceCreateInput = {
+  client_sync_id: string;
+  employee_id: string;
+  fund_account_id: number;
+  amount: number;
+  note: string | null;
+};
 
 export type PayrollRow = {
   employee_id: string;

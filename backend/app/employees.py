@@ -1,4 +1,5 @@
 import sqlite3
+import uuid
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
@@ -7,7 +8,15 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .backup import request_backup
+from .business_time import business_day
+from .cloud_sync import notify_cloud_sync
 from .database import connect
+from .fund_transactions import (
+    FundTransactionCreateInput,
+    FundTransactionCreateOutput,
+    create_fund_transaction,
+    void_voucher_in_tx,
+)
 
 router = APIRouter(prefix="/api", tags=["employees"])
 WORK_MINUTES = 8 * 60
@@ -62,14 +71,23 @@ class PosClock(BaseModel):
 class PosDayEntry(BaseModel):
     employee_id: str
     expected_revision: int = Field(ge=0)
-    clock_in: datetime | None
-    clock_out: datetime | None
+    state: AttendanceState | None = None
+    clock_in: datetime | None = None
+    clock_out: datetime | None = None
 
 
 class PosDaySave(BaseModel):
     work_date: date
     shift_start: ShiftTime
     entries: list[PosDayEntry]
+
+
+class PosSalaryAdvanceCreate(BaseModel):
+    client_sync_id: uuid.UUID
+    employee_id: str = Field(min_length=1, max_length=24)
+    fund_account_id: int = Field(gt=0)
+    amount: int = Field(gt=0, le=2**63 - 1)
+    note: str | None = Field(default=None, max_length=1000)
 
 
 def shop_now() -> datetime:
@@ -469,10 +487,24 @@ def recent_overnight_record(
 
 
 def pos_day_rows(connection: sqlite3.Connection, work_date: date, shift_start: str) -> list[dict]:
+    month_iso = work_date.replace(day=1).isoformat()
     active_ids = {
         row["id"] for row in connection.execute(
             "SELECT id FROM employees WHERE is_active = 1 AND (start_date IS NULL OR start_date <= ?)",
             (work_date.isoformat(),),
+        )
+    }
+    salaries = {
+        row["employee_id"]: row["monthly_salary"]
+        for row in connection.execute(
+            """
+            SELECT e.id AS employee_id,
+                   (SELECT s.monthly_salary FROM employee_salaries s
+                    WHERE s.employee_id = e.id AND s.effective_month <= ?
+                    ORDER BY s.effective_month DESC LIMIT 1) AS monthly_salary
+            FROM employees e
+            """,
+            (month_iso,),
         )
     }
     rows = []
@@ -483,8 +515,22 @@ def pos_day_rows(connection: sqlite3.Connection, work_date: date, shift_start: s
         editable = active and (row["source"] != "WEB" or row["state"] == "UNRECORDED")
         if editable and not row["clock_in"]:
             row["shift_start"] = shift_start
-        rows.append({**row, "editable": editable})
+        rows.append({
+            **row,
+            "monthly_salary": salaries.get(row["employee_id"]),
+            "editable": editable,
+        })
     return rows
+
+
+def pos_day_payload(connection: sqlite3.Connection, work_date: date, shift_start: str) -> dict:
+    return {
+        "work_date": work_date.isoformat(),
+        "shift_start": shift_start,
+        "default_present": work_date >= FULL_ATTENDANCE_FROM,
+        "default_from": FULL_ATTENDANCE_FROM.isoformat(),
+        "rows": pos_day_rows(connection, work_date, shift_start),
+    }
 
 
 @router.get("/pos/attendance/day")
@@ -493,11 +539,7 @@ def get_pos_attendance_day() -> dict:
         connection.execute("BEGIN")
         shift_start = get_shift_start(connection)
         work_date = pos_work_date(shop_now(), shift_start)
-        return {
-            "work_date": work_date.isoformat(), "shift_start": shift_start,
-            "default_present": work_date >= FULL_ATTENDANCE_FROM,
-            "rows": pos_day_rows(connection, work_date, shift_start),
-        }
+        return pos_day_payload(connection, work_date, shift_start)
 
 
 @router.put("/pos/attendance/day")
@@ -524,9 +566,25 @@ def save_pos_attendance_day(payload: PosDaySave) -> dict:
             row = current[employee_id]
             row_shift = row["shift_start"]
             clock_in, clock_out = entry.clock_in, entry.clock_out
-            state: AttendanceState = "ABSENT"
-            minutes = 0
-            if clock_in is not None or clock_out is not None:
+            if entry.state == "UNRECORDED":
+                state: AttendanceState = "UNRECORDED"
+                clock_in = clock_out = None
+                minutes: int | None = None
+            elif entry.state == "ABSENT":
+                state = "ABSENT"
+                clock_in = clock_out = None
+                minutes = 0
+            elif entry.state == "PRESENT":
+                # Preserve an untouched pending POS clock-in row (missing clock-out).
+                if (
+                    row["state"] == "PRESENT"
+                    and row["paid_minutes"] is None
+                    and clock_in is not None
+                    and clock_out is None
+                    and row["clock_in"] == clock_in.isoformat(timespec="minutes")
+                    and row["clock_out"] is None
+                ):
+                    continue
                 _, end = shift_bounds(work_date, row_shift)
                 try:
                     clock_in, clock_out = validate_clock_range(work_date, end, clock_in, clock_out)
@@ -534,6 +592,17 @@ def save_pos_attendance_day(payload: PosDaySave) -> dict:
                     raise HTTPException(422, f'{row["employee_name"]}: {error.detail}') from error
                 state = "PRESENT"
                 minutes = paid_minutes(work_date, row_shift, clock_in, clock_out)
+            else:
+                state = "ABSENT"
+                minutes = 0
+                if clock_in is not None or clock_out is not None:
+                    _, end = shift_bounds(work_date, row_shift)
+                    try:
+                        clock_in, clock_out = validate_clock_range(work_date, end, clock_in, clock_out)
+                    except HTTPException as error:
+                        raise HTTPException(422, f'{row["employee_name"]}: {error.detail}') from error
+                    state = "PRESENT"
+                    minutes = paid_minutes(work_date, row_shift, clock_in, clock_out)
 
             # Identical retries can return success without a second write or backup.
             if (row["state"] == state
@@ -546,14 +615,135 @@ def save_pos_attendance_day(payload: PosDaySave) -> dict:
             saved_attendance(connection, employee, work_date, state, "POS", row_shift, clock_in, clock_out, minutes)
             changed = True
 
-        result = {
-            "work_date": work_date.isoformat(), "shift_start": shift_start,
-            "default_present": work_date >= FULL_ATTENDANCE_FROM,
-            "rows": pos_day_rows(connection, work_date, shift_start),
-        }
+        result = pos_day_payload(connection, work_date, shift_start)
     if changed:
         request_backup(reason="pos-employee-attendance")
     return result
+
+
+@router.get("/pos/salary-advances/today")
+def get_pos_salary_advances_today() -> dict:
+    today = business_day(shop_now())
+    today_iso = today.isoformat()
+    with closing(connect()) as connection, connection:
+        connection.execute("BEGIN")
+        employees = [
+            {"id": row["id"], "name": row["name"]}
+            for row in connection.execute(
+                "SELECT * FROM employees WHERE is_active = 1 ORDER BY name COLLATE NOCASE, id"
+            )
+            if employed_on(row, today)
+        ]
+        accounts = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "type": row["type"],
+                "is_default": bool(row["is_default"]),
+                "current_balance": int(row["current_balance"]),
+            }
+            for row in connection.execute(
+                """
+                SELECT id, name, type, is_default, current_balance
+                FROM fund_accounts
+                WHERE is_active = 1
+                ORDER BY type, is_default DESC, name COLLATE NOCASE, id
+                """
+            )
+        ]
+        advances = [
+            dict(row)
+            for row in connection.execute(
+                """
+                SELECT t.id, t.employee_id, e.name AS employee_name, t.business_day,
+                       t.transaction_time, t.amount, t.reference_code,
+                       t.fund_account_id, f.name AS fund_name, t.note
+                FROM fund_transactions t
+                JOIN employees e ON e.id = t.employee_id
+                JOIN fund_accounts f ON f.id = t.fund_account_id
+                WHERE t.employee_id IS NOT NULL
+                  AND t.is_void = 0
+                  AND t.direction = 'OUT'
+                  AND t.transaction_type = 'NORMAL'
+                  AND t.source_type IS NULL
+                  AND t.business_day = ?
+                ORDER BY t.id DESC
+                """,
+                (today_iso,),
+            )
+        ]
+    return {
+        "work_date": today_iso,
+        "employees": employees,
+        "accounts": accounts,
+        "advances": advances,
+        "total_amount": sum(item["amount"] for item in advances),
+    }
+
+
+@router.post("/pos/salary-advances", response_model=FundTransactionCreateOutput, response_model_exclude_defaults=True, status_code=201)
+def create_pos_salary_advance(payload: PosSalaryAdvanceCreate) -> FundTransactionCreateOutput:
+    now = shop_now()
+    with closing(connect()) as connection:
+        account = connection.execute(
+            "SELECT type, is_active FROM fund_accounts WHERE id = ?",
+            (payload.fund_account_id,),
+        ).fetchone()
+    if account is None:
+        raise HTTPException(404, "Không tìm thấy quỹ/tài khoản.")
+    if not bool(account["is_active"]):
+        raise HTTPException(409, "Quỹ/tài khoản đang ngừng sử dụng.")
+    voucher = FundTransactionCreateInput(
+        client_sync_id=payload.client_sync_id,
+        employee_id=payload.employee_id,
+        account_type=account["type"],
+        fund_account_id=payload.fund_account_id,
+        direction="OUT",
+        transaction_type="NORMAL",
+        amount=payload.amount,
+        transaction_time=now.isoformat(timespec="minutes"),
+        note=payload.note,
+    )
+    return create_fund_transaction(voucher)
+
+
+@router.delete("/pos/salary-advances/{transaction_id}")
+def void_pos_salary_advance(transaction_id: int) -> dict[str, bool]:
+    today_iso = business_day(shop_now()).isoformat()
+    with closing(connect()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        voucher = connection.execute(
+            """
+            SELECT id, fund_account_id, transaction_time, business_day, transaction_type,
+                   reference_code, category_id, direction, amount, group_id, source_type,
+                   source_id, source_component, employee_id, is_void
+            FROM fund_transactions
+            WHERE id = ?
+            """,
+            (transaction_id,),
+        ).fetchone()
+        if voucher is None:
+            raise HTTPException(404, "Không tìm thấy khoản ứng lương.")
+        if voucher["is_void"]:
+            raise HTTPException(409, "Khoản ứng này đã bị hủy.")
+        if (
+            voucher["employee_id"] is None
+            or voucher["direction"] != "OUT"
+            or voucher["transaction_type"] != "NORMAL"
+            or voucher["group_id"]
+            or voucher["source_type"]
+            or voucher["source_id"]
+            or voucher["source_component"]
+        ):
+            raise HTTPException(403, "Chỉ được hủy phiếu ứng lương trên màn POS.")
+        if voucher["business_day"] != today_iso:
+            raise HTTPException(403, "Chỉ được hủy khoản ứng lương của ngày hôm nay trên POS.")
+        void_voucher_in_tx(connection, voucher)
+        connection.commit()
+
+    notify_cloud_sync()
+    request_backup(reason="pos-salary-advance-voided")
+    return {"deleted": True}
 
 
 @router.get("/pos/attendance")

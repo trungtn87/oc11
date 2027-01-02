@@ -312,3 +312,110 @@ def test_salary_advance_leaves_the_fund_and_reduces_remaining_pay(clock):
         assert client.delete(f"/api/fund-transactions/{created.json()['created_ids'][0]}").is_success
         assert client.get("/api/payroll?month=2026-10").json()["rows"][0]["advance_total"] == 0
         assert balance() == 1_000_000
+
+
+def test_pos_day_state_sync_salary_preview_and_today_advances(clock):
+    clock[0] = datetime(2027, 1, 2, 10, 0)
+    with TestClient(app) as client:
+        create_staff(client, code="NV01", salary=9_000_000)
+        create_staff(client, code="NV02", salary=6_000_000)
+        # Web edits NV02 -> locked on POS, while NV01 stays editable.
+        assert client.put("/api/attendance/2027-01-02/NV02", json={
+            "state": "ABSENT", "expected_revision": 0,
+        }).is_success
+
+        day = client.get("/api/pos/attendance/day").json()
+        assert day["default_from"] == "2027-01-01"
+        assert day["default_present"] is True
+        by_id = {row["employee_id"]: row for row in day["rows"]}
+        assert by_id["NV01"]["monthly_salary"] == 9_000_000
+        assert by_id["NV01"]["editable"] is True
+        assert by_id["NV02"]["monthly_salary"] == 6_000_000
+        assert by_id["NV02"]["editable"] is False
+        assert by_id["NV02"]["source"] == "WEB"
+
+        # Save NV01 late 30m via explicit Web-compatible state.
+        saved = client.put("/api/pos/attendance/day", json={
+            "work_date": day["work_date"],
+            "shift_start": day["shift_start"],
+            "entries": [{
+                "employee_id": "NV01",
+                "expected_revision": 0,
+                "state": "PRESENT",
+                "clock_in": "2027-01-02T08:30",
+                "clock_out": "2027-01-02T16:00",
+            }],
+        })
+        assert saved.is_success, saved.text
+        nv01 = {row["employee_id"]: row for row in saved.json()["rows"]}["NV01"]
+        assert nv01["state"] == "PRESENT" and nv01["paid_minutes"] == 450 and nv01["source"] == "POS"
+
+        # Reset NV01 back to full shift (UNRECORDED matches Web PR #187).
+        reset = client.put("/api/pos/attendance/day", json={
+            "work_date": day["work_date"],
+            "shift_start": day["shift_start"],
+            "entries": [{
+                "employee_id": "NV01",
+                "expected_revision": nv01["revision"],
+                "state": "UNRECORDED",
+                "clock_in": None,
+                "clock_out": None,
+            }],
+        })
+        assert reset.is_success, reset.text
+        nv01_reset = {row["employee_id"]: row for row in reset.json()["rows"]}["NV01"]
+        assert nv01_reset["state"] == "UNRECORDED" and nv01_reset["clock_in"] is None
+        assert client.get("/api/payroll?month=2027-01").json()["rows"][0]["total_minutes"] == 960
+
+        # Today-only salary advances via POS endpoints.
+        fund = client.post("/api/fund-accounts", json={"name": "Két quầy", "type": "CASH"}).json()
+        assert client.post("/api/fund-transactions", json={
+            "account_type": "CASH", "fund_account_id": fund["id"], "direction": "IN",
+            "transaction_type": "OPENING_BALANCE", "amount": 2_000_000,
+            "transaction_time": "2027-01-01T08:00",
+        }).status_code == 201
+        # Yesterday's advance must NOT appear in today's POS list and must NOT be voidable from POS.
+        yesterday_adv = client.post("/api/fund-transactions", json={
+            "account_type": "CASH", "fund_account_id": fund["id"], "direction": "OUT",
+            "transaction_type": "NORMAL", "amount": 300_000,
+            "transaction_time": "2027-01-01T11:00", "employee_id": "NV01",
+        }).json()["created_ids"][0]
+        # Normal non-advance expense must NOT be voidable from POS either.
+        cat = client.post("/api/fund-transaction-categories", json={"name": "Điện nước", "direction": "OUT"}).json()
+        expense_id = client.post("/api/fund-transactions", json={
+            "account_type": "CASH", "fund_account_id": fund["id"], "direction": "OUT",
+            "transaction_type": "NORMAL", "category_id": cat["id"], "amount": 100_000,
+            "transaction_time": "2027-01-02T09:00",
+        }).json()["created_ids"][0]
+
+        today_adv = client.post("/api/pos/salary-advances", json={
+            "client_sync_id": "11111111-1111-4111-8111-111111111111",
+            "employee_id": "NV01",
+            "fund_account_id": fund["id"],
+            "amount": 500_000,
+            "note": "Ứng giữa ca",
+        })
+        assert today_adv.status_code == 201, today_adv.text
+        adv_id = today_adv.json()["created_ids"][0]
+        # Idempotent replay
+        replay = client.post("/api/pos/salary-advances", json={
+            "client_sync_id": "11111111-1111-4111-8111-111111111111",
+            "employee_id": "NV01",
+            "fund_account_id": fund["id"],
+            "amount": 500_000,
+            "note": "Ứng giữa ca",
+        })
+        assert replay.status_code == 201 and replay.json()["replayed"] is True
+
+        listing = client.get("/api/pos/salary-advances/today").json()
+        assert listing["work_date"] == "2027-01-02"
+        assert listing["total_amount"] == 500_000
+        assert [item["id"] for item in listing["advances"]] == [adv_id]
+        assert listing["accounts"][0]["current_balance"] == 1_100_000
+        assert all("monthly_salary" not in emp for emp in listing["employees"])
+
+        assert client.delete(f"/api/pos/salary-advances/{yesterday_adv}").status_code == 403
+        assert client.delete(f"/api/pos/salary-advances/{expense_id}").status_code == 403
+        assert client.delete(f"/api/pos/salary-advances/{adv_id}").is_success
+        assert client.get("/api/pos/salary-advances/today").json()["advances"] == []
+        assert client.get("/api/fund-accounts").json()[0]["current_balance"] == 1_600_000
