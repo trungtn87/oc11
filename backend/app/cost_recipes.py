@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from .backup import request_backup
+from .cloud_sync import enqueue_catalog_row, notify_cloud_sync
 from .database import connect
 from .numeric_inputs import PositiveQuantity
 
@@ -750,6 +751,7 @@ def create_service_option(payload: ServiceOptionInput) -> ServiceOptionOutput:
         if payload.recipe is not None:
             upsert_recipe(connection, option_id, payload.recipe)
 
+        enqueue_catalog_row(connection, "service_options", option_id)
         connection.commit()
         row = connection.execute(
             """
@@ -762,6 +764,7 @@ def create_service_option(payload: ServiceOptionInput) -> ServiceOptionOutput:
         assert row is not None
         output = service_option_to_output(connection, row)
 
+    notify_cloud_sync()
     request_backup(reason="cost-service-option-created")
     return output
 
@@ -833,6 +836,7 @@ def update_service_option(
             refresh_recipe_alert(connection, recipe_id)
             affected_recipe_id = recipe_id
 
+        enqueue_catalog_row(connection, "service_options", option_id)
         connection.commit()
         row = connection.execute(
             """
@@ -850,6 +854,7 @@ def update_service_option(
 
         refresh_menu_cost_alerts_for_recipes([affected_recipe_id])
 
+    notify_cloud_sync()
     request_backup(reason="cost-service-option-updated")
     return output
 

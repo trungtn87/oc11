@@ -31,6 +31,50 @@ const CATALOG_TABLES = new Set([
   "service_options",
 ]);
 
+type FundEffect = { fund_account_id: number; direction: string; amount: number; is_void: number };
+
+/**
+ * Move fund balances by the difference a voucher makes. Never write an absolute
+ * balance here: the PC may not have seen receipts from POS Mini or Android yet.
+ */
+function fundEffectStmts(db: D1Database, before: FundEffect | null, after: FundEffect): D1PreparedStatement[] {
+  const deltas = new Map<number, number>();
+  const add = (fx: FundEffect, sign: number) => {
+    if (Number(fx.is_void) === 1) return;
+    const signed = String(fx.direction).toUpperCase() === "IN" ? Number(fx.amount) : -Number(fx.amount);
+    deltas.set(Number(fx.fund_account_id), (deltas.get(Number(fx.fund_account_id)) ?? 0) + sign * signed);
+  };
+  if (before) add(before, -1);
+  add(after, 1);
+  return [...deltas]
+    .filter(([, delta]) => delta !== 0)
+    .map(([id, delta]) =>
+      db
+        .prepare(
+          "UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        )
+        .bind(delta, id),
+    );
+}
+
+/** Active receipts already on the Cloud for this order that the PC's copy does not know about. */
+async function hasUnknownReceipt(db: D1Database, orderId: number, incoming: unknown): Promise<boolean> {
+  if (!Array.isArray(incoming)) return false;
+  const known = new Set<string>();
+  for (const ft of incoming as Array<Record<string, unknown>>) {
+    if (ft.sync_uid) known.add(String(ft.sync_uid));
+    if (ft.reference_code) known.add(String(ft.reference_code));
+  }
+  const res = await db
+    .prepare(
+      `SELECT sync_uid, reference_code FROM fund_transactions
+       WHERE source_type = 'SALE' AND source_id = ? AND direction = 'IN' AND is_void = 0`,
+    )
+    .bind(String(orderId))
+    .all<{ sync_uid: string | null; reference_code: string | null }>();
+  return (res.results ?? []).some((r) => !known.has(r.sync_uid ?? "") && !known.has(r.reference_code ?? ""));
+}
+
 function normalizeBool(v: unknown): unknown {
   if (typeof v === "boolean") return v ? 1 : 0;
   return v ?? null;
@@ -161,13 +205,16 @@ async function applySaleOrderOp(
   ]);
 
   // Optimistic locking when a different version was already written from another source
-  if (
-    existing &&
+  const staleVersion =
+    existing !== null &&
     expectedVersion !== null &&
     expectedVersion !== undefined &&
     existing.version > expectedVersion &&
-    incomingVersion <= existing.version
-  ) {
+    incomingVersion <= existing.version;
+  // A higher PC version does not help when POS Mini already collected the money for this order.
+  const paidElsewhere =
+    !staleVersion && existing?.status === "PAID" && (await hasUnknownReceipt(db, existing.id, p.fund_transactions));
+  if (staleVersion || paidElsewhere) {
     const conflictRes = await db
       .prepare(
         `INSERT INTO sync_conflicts (
@@ -539,12 +586,14 @@ async function applySaleOrderOp(
           db
             .prepare(
               `UPDATE fund_transactions SET
-                 amount = ?, is_void = ?, description = ?, reference_code = ?,
+                 fund_account_id = ?, direction = ?, amount = ?, is_void = ?, description = ?, reference_code = ?,
                  transaction_time = ?, business_day = ?, row_version = row_version + 1,
                  updated_at = CURRENT_TIMESTAMP
                WHERE id = ?`,
             )
             .bind(
+              Number(ft.fund_account_id),
+              String(ft.direction ?? existingFt.direction),
               Number(ft.amount ?? existingFt.amount),
               Number(Boolean(ft.is_void)),
               ft.description ?? null,
@@ -585,25 +634,14 @@ async function applySaleOrderOp(
             ),
         );
       }
-      // Always apply a relative fund delta so syncing a PC order never overwrites
-      // concurrent receipts created on POS Mini (or other Cloud devices).
-      const signed = (dir: string, amt: number, voidFlag: boolean) =>
-        voidFlag ? 0 : dir.toUpperCase() === "IN" ? amt : -amt;
-      const newAmt = Number(ft.amount ?? (existingFt?.amount ?? 0));
-      const newDir = String(ft.direction ?? (existingFt?.direction ?? "IN"));
-      const newVoid = Boolean(ft.is_void);
-      const newEffect = signed(newDir, newAmt, newVoid);
-      const oldEffect = existingFt
-        ? signed(existingFt.direction, existingFt.amount, existingFt.is_void === 1)
-        : 0;
-      const delta = newEffect - oldEffect;
-      if (delta !== 0) {
-        stmts.push(
-          db
-            .prepare("UPDATE fund_accounts SET current_balance = current_balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(delta, Number(ft.fund_account_id)),
-        );
-      }
+      stmts.push(
+        ...fundEffectStmts(db, existingFt, {
+          fund_account_id: Number(ft.fund_account_id),
+          direction: String(ft.direction ?? existingFt?.direction ?? "IN"),
+          amount: Number(ft.amount ?? existingFt?.amount ?? 0),
+          is_void: Number(Boolean(ft.is_void)),
+        }),
+      );
       rowsWrittenEst += 7;
     }
   }
@@ -930,16 +968,18 @@ async function applyPurchaseReceiptOp(
         : `pr-ft-${receiptCode}-${String(ft.reference_code ?? "")}`;
       const existingFt = await db
         .prepare(
-          `SELECT id, amount FROM fund_transactions
+          `SELECT id, fund_account_id, direction, amount, is_void FROM fund_transactions
            WHERE sync_uid = ?
               OR (source_type = 'PURCHASE_RECEIPT' AND source_id = CAST(${receiptIdExpr} AS TEXT) AND reference_code = ?)
            LIMIT 1`,
         )
         .bind(ftSyncUid, receiptCode, ft.reference_code ?? "")
-        .first<{ id: number; amount: number }>();
+        .first<{ id: number } & FundEffect>();
 
       if (existingFt) {
         const setParts = [
+          "fund_account_id = ?",
+          "direction = ?",
           "amount = ?",
           "is_void = ?",
           "description = ?",
@@ -950,6 +990,8 @@ async function applyPurchaseReceiptOp(
           "updated_at = CURRENT_TIMESTAMP",
         ];
         const binds: unknown[] = [
+          fundAccountId,
+          String(ft.direction ?? existingFt.direction),
           Number(ft.amount ?? existingFt.amount),
           Number(Boolean(ft.is_void)),
           ft.description ?? null,
@@ -1012,13 +1054,14 @@ async function applyPurchaseReceiptOp(
           db.prepare(`INSERT INTO fund_transactions (${cols.join(", ")}) VALUES (${exprs.join(", ")})`).bind(...binds),
         );
       }
-      if (ft.fund_balance_after !== undefined && ft.fund_balance_after !== null) {
-        stmts.push(
-          db
-            .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(Number(ft.fund_balance_after), fundAccountId),
-        );
-      }
+      stmts.push(
+        ...fundEffectStmts(db, existingFt, {
+          fund_account_id: fundAccountId,
+          direction: String(ft.direction ?? existingFt?.direction ?? "OUT"),
+          amount: Number(ft.amount ?? existingFt?.amount ?? 0),
+          is_void: Number(Boolean(ft.is_void)),
+        }),
+      );
       rowsWrittenEst += 7;
     }
   }
@@ -1255,12 +1298,11 @@ async function applyFundTxOp(
   if (ftCols.has("employee_id")) extraOptFields.push(["employee_id", tx.employee_id ?? null]);
   if (ftCols.has("counterparty_name")) extraOptFields.push(["counterparty_name", tx.counterparty_name ?? null]);
 
-  const signedEffect = (dir: string, amt: number, voidFlag: boolean) =>
-    voidFlag ? 0 : dir === "IN" ? amt : -amt;
+  stmts.push(
+    ...fundEffectStmts(db, existing, { fund_account_id: fundAccountId, direction, amount, is_void: isVoid ? 1 : 0 }),
+  );
 
   if (existing) {
-    const oldEffect = signedEffect(existing.direction, existing.amount, existing.is_void === 1);
-    const newEffect = signedEffect(direction, amount, isVoid);
     const extraSet = extraOptFields.map(([col]) => `, ${col} = ?`).join("");
     const extraVals = extraOptFields.map(([, val]) => val);
     stmts.push(
@@ -1294,25 +1336,6 @@ async function applyFundTxOp(
           existing.id,
         ),
     );
-    if (p.fund_balance_after !== undefined && p.fund_balance_after !== null) {
-      stmts.push(
-        db
-          .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-          .bind(Number(p.fund_balance_after), fundAccountId),
-      );
-    } else if (existing.fund_account_id !== fundAccountId) {
-      stmts.push(
-        db.prepare("UPDATE fund_accounts SET current_balance = current_balance - ? WHERE id = ?")
-          .bind(oldEffect, existing.fund_account_id),
-        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-          .bind(newEffect, fundAccountId),
-      );
-    } else if (newEffect !== oldEffect) {
-      stmts.push(
-        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-          .bind(newEffect - oldEffect, fundAccountId),
-      );
-    }
   } else {
     const extraCols = extraOptFields.map(([col]) => `, ${col}`).join("");
     const extraQ = extraOptFields.map(() => ", ?").join("");
@@ -1345,19 +1368,6 @@ async function applyFundTxOp(
           ...extraVals,
         ),
     );
-    if (p.fund_balance_after !== undefined && p.fund_balance_after !== null) {
-      stmts.push(
-        db
-          .prepare("UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-          .bind(Number(p.fund_balance_after), fundAccountId),
-      );
-    } else if (!isVoid) {
-      const delta = direction === "IN" ? amount : -amount;
-      stmts.push(
-        db.prepare("UPDATE fund_accounts SET current_balance = current_balance + ? WHERE id = ?")
-          .bind(delta, fundAccountId),
-      );
-    }
   }
 
   // Settle DEBT receipts referenced by PURCHASE_RECEIPT_BATCH (check note AND description)
@@ -1467,6 +1477,18 @@ async function applyCatalogOp(
   const hasRowVersion = validCols.has("row_version");
   const record = (op.payload.record ?? {}) as Record<string, unknown>;
   const localIdNum = Number(op.payload.local_id);
+  const hasLocalId = Number.isInteger(localIdNum) && localIdNum > 0;
+
+  if (op.payload.deleted === true) {
+    // Only options are removed on the PC; other catalog rows are deactivated instead.
+    if (table === "menu_item_options" && hasLocalId) {
+      await db.prepare("DELETE FROM menu_item_options WHERE id = ?").bind(localIdNum).run();
+    }
+    const serverSeq = await recordOplogAndApplied(db, op, device, digest);
+    return { status: "APPLIED", serverSeq, rowsWrittenEst: 5 };
+  }
+  // Balances follow vouchers, never the account's own record.
+  if (table === "fund_accounts") delete record.current_balance;
 
   let existing: { id: number; row_version: number } | null = null;
   if (hasSyncUid) {
@@ -1476,7 +1498,7 @@ async function applyCatalogOp(
       )
       .bind(op.entity_uid)
       .first<{ id: number; row_version: number }>();
-  } else if (Number.isInteger(localIdNum) && localIdNum > 0) {
+  } else if (hasLocalId) {
     existing = await db
       .prepare(
         `SELECT id, ${hasRowVersion ? "row_version" : "1 AS row_version"} FROM "${table}" WHERE id = ? LIMIT 1`,
@@ -1485,13 +1507,28 @@ async function applyCatalogOp(
       .first<{ id: number; row_version: number }>();
   }
 
-  if (
+  // Only dishes and their options can also be edited on the Cloud (manager web). Every other
+  // catalog table belongs to the PC, so a version difference there is not a conflict.
+  let conflicted =
+    table === "menu_items" &&
     hasRowVersion &&
-    existing &&
+    existing !== null &&
     op.expected_version !== null &&
     op.expected_version !== undefined &&
-    existing.row_version > op.expected_version
-  ) {
+    existing.row_version > op.expected_version;
+  if (table === "menu_item_options" && existing && Number.isInteger(op.payload.known_seq)) {
+    const managerEdit = await db
+      .prepare(
+        `SELECT 1 AS hit FROM sync_oplog
+         WHERE server_seq > ? AND op_type = 'MANAGER_MENU_UPDATE'
+           AND json_extract(payload_json, '$.menu_item_id') = ? LIMIT 1`,
+      )
+      .bind(Number(op.payload.known_seq), Number(record.menu_item_id))
+      .first<{ hit: number }>();
+    conflicted = managerEdit !== null;
+  }
+
+  if (conflicted && existing) {
     const serverRow = await db
       .prepare(`SELECT * FROM "${table}" WHERE id = ?`)
       .bind(existing.id)
@@ -1532,6 +1569,13 @@ async function applyCatalogOp(
   validCols.delete("id");
   const stmts: D1PreparedStatement[] = [];
   let rowsWrittenEst = 5;
+  if (table === "menu_item_options" && hasLocalId && record.menu_item_id && record.service_option_id) {
+    // An option removed and added again on the PC has a new id; drop the old row it replaces.
+    await db
+      .prepare("DELETE FROM menu_item_options WHERE menu_item_id = ? AND service_option_id = ? AND id <> ?")
+      .bind(Number(record.menu_item_id), Number(record.service_option_id), localIdNum)
+      .run();
+  }
   let newItemCacheId: number | null = null;
 
   if (existing && Object.keys(record).length > 0) {
@@ -1814,19 +1858,19 @@ export async function handlePosPull(
   const sinceSeq = Math.max(0, Number(url.searchParams.get("since_seq") ?? "0") || 0);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "100") || 100));
 
-  const [eventsRes, latestRes, conflictRes, quota] = await Promise.all([
-    env.DB.prepare(
+  // One batch reads one snapshot, so latest_seq never covers an event missing from `events`.
+  const [[eventsRes, latestRes], conflictRes, quota] = await Promise.all([
+    env.DB.batch<Record<string, unknown>>([
+      env.DB.prepare(
       `SELECT server_seq, client_sync_id, device_id, entity_type, op_type, entity_uid, payload_json, created_at
        FROM sync_oplog
        WHERE server_seq > ? AND device_id != ?
        ORDER BY server_seq ASC
        LIMIT ?`,
     )
-      .bind(sinceSeq, device.device_id, limit)
-      .all<Record<string, unknown>>(),
-    env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog").first<{
-      latest_seq: number;
-    }>(),
+      .bind(sinceSeq, device.device_id, limit),
+      env.DB.prepare("SELECT COALESCE(MAX(server_seq), 0) AS latest_seq FROM sync_oplog"),
+    ]),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'").first<{
       cnt: number;
     }>(),
@@ -1850,7 +1894,7 @@ export async function handlePosPull(
   });
 
   return jsonResponse({
-    latest_seq: Number(latestRes?.latest_seq ?? 0),
+    latest_seq: Number(latestRes.results?.[0]?.latest_seq ?? 0),
     open_conflicts: Number(conflictRes?.cnt ?? 0),
     quota_mode: quota.mode,
     events,
@@ -2044,6 +2088,32 @@ export async function handleReconcile(request: Request, env: Env): Promise<Respo
     server,
     mismatches,
   });
+}
+
+/**
+ * Set fund balances to the PC's once the PC has sent and received every money movement.
+ * The PC checks its own queue; here each write is skipped if another device has since
+ * added an event that the PC has not pulled.
+ */
+export async function handleAlignFunds(request: Request, env: Env, device: SyncDevice): Promise<Response> {
+  const body = await readJsonBody<{ since_seq?: number; fund_balances?: Record<string, number> }>(request, 65_536);
+  const sinceSeq = Number(body.since_seq);
+  const balances = Object.entries(body.fund_balances ?? {}).map(([id, bal]) => [Number(id), Number(bal)]);
+  if (!Number.isInteger(sinceSeq) || sinceSeq < 0 || !balances.every((pair) => pair.every(Number.isInteger))) {
+    throw new ApiError(422, "Số dư quỹ cần đối chiếu không hợp lệ.");
+  }
+  const unseen = "SELECT 1 FROM sync_oplog WHERE server_seq > ? AND device_id <> ?";
+  const results = await env.DB.batch([
+    env.DB.prepare(`SELECT EXISTS(${unseen}) AS hit`).bind(sinceSeq, device.device_id),
+    ...balances.map(([id, balance]) =>
+      env.DB.prepare(
+        `UPDATE fund_accounts SET current_balance = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND current_balance <> ? AND NOT EXISTS (${unseen})`,
+      ).bind(balance, id, balance, sinceSeq, device.device_id),
+    ),
+  ]);
+  const hit = Number(((results[0].results ?? [])[0] as { hit?: number } | undefined)?.hit ?? 0);
+  return jsonResponse({ aligned: hit === 0 });
 }
 
 /**

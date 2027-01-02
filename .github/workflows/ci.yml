@@ -24,6 +24,29 @@ jobs:
       - name: Run backend tests
         run: python -m pytest backend/tests
 
+  cloud-sync-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-sync
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Cloud sync dependencies
+        run: npm ci
+
+      - name: Typecheck Cloud sync
+        run: npm run typecheck
+
+      - name: Run Cloud sync tests
+        run: npm test
+
   manager-web-build:
     runs-on: ubuntu-latest
     steps:

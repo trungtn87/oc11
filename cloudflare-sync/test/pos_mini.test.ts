@@ -905,3 +905,178 @@ test("pos-sync: catalog sync handles menu_item_options without sync_uid and orde
   );
   assert.equal(finalBal, afterMiniBal + 100000);
 });
+
+async function setupPushPc() {
+  resetQuotaStateForTest();
+  const { d1, sqlite } = createPosMiniMockD1();
+  // Same rules as the real schema, which the shared mock leaves out.
+  sqlite.exec(`
+    UPDATE service_options SET sync_uid = 'legacy-service_options-' || id;
+    UPDATE fund_accounts SET sync_uid = 'legacy-fund_accounts-' || id;
+    UPDATE menu_items SET sync_uid = 'legacy-menu_items-' || id;
+    CREATE UNIQUE INDEX ux_test_option_pair ON menu_item_options(menu_item_id, service_option_id);
+  `);
+  const env: Env = { DB: d1, STORE_NAME: "Quán Ốc 11", BOOTSTRAP_ADMIN_SECRET: "delta-secret-1234567890" };
+  const { ctx } = makeCtx();
+  const call = (path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`https://oc11-sync-api.trungtn87.workers.dev${path}`, init), env, ctx);
+  const reg = (await (
+    await call("/api/admin/devices/register-pos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OC11-Bootstrap-Secret": env.BOOTSTRAP_ADMIN_SECRET! },
+      body: JSON.stringify({ name: "POS PC", device_id: "pos-pc" }),
+    })
+  ).json()) as { token: string };
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${reg.token}` };
+  const post = async (path: string, body: unknown) =>
+    (await (await call(path, { method: "POST", headers, body: JSON.stringify(body) })).json()) as any;
+  let seq = 0;
+  const push = async (op_type: string, entity_uid: string, payload: unknown, expected_version: number | null = null) => {
+    const res = await post("/api/cloud-sync/push", {
+      operations: [
+        { client_sync_id: `t-${++seq}`, op_type, entity_type: op_type, entity_uid, payload, expected_version },
+      ],
+    });
+    return res.results[0].status as string;
+  };
+  const balance = (id = 1) =>
+    Number((sqlite.prepare("SELECT current_balance AS b FROM fund_accounts WHERE id = ?").get(id) as any).b);
+  return { sqlite, post, push, balance };
+}
+
+const pcSale = (version: number, fundId = 1, code = "BH000001") => ({
+  order_code: code,
+  order_time: "2027-01-02T18:00:00",
+  business_day: "2027-01-02",
+  status: "PAID",
+  settlement_status: "PAID",
+  order_type: "TAKEAWAY",
+  total_amount: 100000,
+  actual_received_amount: 100000,
+  fund_account_id: fundId,
+  version,
+  items: [],
+  fund_transactions: [
+    {
+      sync_uid: `pc-ft-${code}`,
+      fund_account_id: fundId,
+      direction: "IN",
+      amount: 100000,
+      reference_code: `PT-${code}`,
+      fund_balance_after: 1100000,
+    },
+  ],
+});
+
+const pcVoucher = (over: Record<string, unknown> = {}, balanceAfter = 1050000) => ({
+  action: "UPSERT",
+  transaction: {
+    sync_uid: "pc-voucher-1",
+    fund_account_id: 1,
+    transaction_time: "2027-01-02T18:05:00",
+    business_day: "2027-01-02",
+    transaction_type: "NORMAL",
+    direction: "OUT",
+    amount: 50000,
+    reference_code: "PC-20270102-001",
+    ...over,
+  },
+  fund_balance_after: balanceAfter,
+});
+
+test("fund balances: vouchers, receipts and account edits never overwrite or double count a sale", async () => {
+  const { push, balance } = await setupPushPc();
+  // The voucher snapshot already includes a sale whose push is delayed.
+  assert.equal(await push("FUND_TX_SYNC", "pc-voucher-1", pcVoucher()), "APPLIED");
+  assert.equal(
+    await push("CATALOG_SYNC", "legacy-fund_accounts-1", {
+      table: "fund_accounts",
+      local_id: 1,
+      record: { name: "Tiền mặt", type: "CASH", current_balance: 1050000, is_active: 1 },
+    }),
+    "APPLIED",
+  );
+  assert.equal(await push("SALE_ORDER_SYNC", "so-1", pcSale(1)), "APPLIED");
+  assert.equal(balance(), 1050000);
+
+  const receipt = (amount: number, is_void: number) => ({
+    receipt: { receipt_code: "NK000900", supplier_id: 1, receipt_time: "2027-01-02T08:00:00", goods_total: amount, total_amount: amount, actual_paid_amount: amount, payment_status: "PAID", is_void },
+    items: [],
+    fund_transactions: [
+      { sync_uid: "pr-1", fund_account_id: 1, direction: "OUT", amount, reference_code: "PC-20270102-002", is_void, fund_balance_after: 5 },
+    ],
+  });
+  assert.equal(await push("PURCHASE_RECEIPT_SYNC", "pr-900", receipt(30000, 0)), "APPLIED");
+  assert.equal(balance(), 1020000);
+  assert.equal(await push("PURCHASE_RECEIPT_SYNC", "pr-900", receipt(40000, 0)), "APPLIED");
+  assert.equal(balance(), 1010000);
+  assert.equal(await push("PURCHASE_RECEIPT_SYNC", "pr-900", receipt(40000, 1)), "APPLIED");
+  assert.equal(balance(), 1050000);
+
+  // Moving the voucher to another fund refunds the first one.
+  assert.equal(await push("FUND_TX_SYNC", "pc-voucher-1", pcVoucher({ fund_account_id: 2 }, 1950000)), "APPLIED");
+  assert.deepEqual([balance(1), balance(2)], [1100000, 1950000]);
+});
+
+test("align-funds: sets the PC balances unless another device has an event the PC has not pulled", async () => {
+  const { sqlite, post, balance } = await setupPushPc();
+  const seq = () => Number((sqlite.prepare("SELECT COALESCE(MAX(server_seq), 0) AS s FROM sync_oplog").get() as any).s);
+  assert.deepEqual(await post("/api/cloud-sync/align-funds", { since_seq: seq(), fund_balances: { 1: 999000 } }), { aligned: true });
+  assert.equal(balance(), 999000);
+  const before = seq();
+  sqlite.exec(`INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, payload_json)
+               VALUES ('mini-1', 'mini', 'SALES_ORDER', 'MOBILE_POS_ORDER_UPSERT', '{}')`);
+  assert.deepEqual(await post("/api/cloud-sync/align-funds", { since_seq: before, fund_balances: { 1: 1 } }), { aligned: false });
+  assert.equal(balance(), 999000);
+});
+
+test("an order POS Mini already collected is a conflict even when the PC version is higher", async () => {
+  const { sqlite, post, push, balance } = await setupPushPc();
+  const open = { ...pcSale(1, 1, "BH000002"), status: "OPEN", settlement_status: "DEBT", actual_received_amount: null, fund_account_id: null, fund_transactions: [], items: [{ menu_item_id: 2, item_name_snapshot: "Bia", unit_name_snapshot: "Lon", quantity: 1, unit_price: 20000, line_total: 20000 }] };
+  assert.equal(await push("SALE_ORDER_SYNC", "so-2", open, 0), "APPLIED");
+  const paid = await post("/api/pos-mini/orders/pay", {
+    client_sync_id: "mini-pay-1",
+    order_code: "BH000002",
+    expected_version: 1,
+    settlement_status: "PAID",
+    fund_account_id: 2,
+  });
+  assert.equal(paid.order.status, "PAID");
+  const funds = [balance(1), balance(2)];
+  assert.equal(await push("SALE_ORDER_SYNC", "so-2", pcSale(4, 1, "BH000002"), 3), "CONFLICT");
+  assert.deepEqual([balance(1), balance(2)], funds);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS c FROM sync_conflicts WHERE status = 'OPEN'").get() as any).c, 1);
+});
+
+test("catalog: cooking options resave, remove, re-add and respect manager edits", async () => {
+  const { sqlite, push } = await setupPushPc();
+  const svc = (name: string) => ({ table: "service_options", local_id: 1, record: { name, display_order: 1, is_active: 1 } });
+  for (const name of ["Xào me", "Xào me", "Xào me cay"]) {
+    assert.equal(await push("CATALOG_SYNC", "legacy-service_options-1", svc(name), 1), "APPLIED");
+  }
+  assert.equal((sqlite.prepare("SELECT name FROM service_options WHERE id = 1").get() as any).name, "Xào me cay");
+
+  const option = (id: number, price: number, known_seq: number) => ({
+    table: "menu_item_options",
+    local_id: id,
+    known_seq,
+    record: { menu_item_id: 1, service_option_id: 1, extra_price: price, display_order: 1, is_active: 1 },
+  });
+  const rows = () =>
+    (sqlite.prepare("SELECT id, extra_price FROM menu_item_options WHERE menu_item_id = 1 AND service_option_id = 1").all() as any[])
+      .map((r) => [r.id, r.extra_price]);
+  assert.equal(await push("CATALOG_SYNC", "menu_item_options-1", { table: "menu_item_options", local_id: 1, deleted: true }), "APPLIED");
+  assert.deepEqual(rows(), []);
+  assert.equal(await push("CATALOG_SYNC", "menu_item_options-120", option(120, 10000, 0)), "APPLIED");
+  // A removal that was never synced leaves a stale row with the same dish and option.
+  assert.equal(await push("CATALOG_SYNC", "menu_item_options-121", option(121, 11000, 0)), "APPLIED");
+  assert.deepEqual(rows(), [[121, 11000]]);
+
+  sqlite.exec(`INSERT INTO sync_oplog (client_sync_id, device_id, entity_type, op_type, payload_json)
+               VALUES ('mgr-1', 'manager-web', 'MENU_ITEM', 'MANAGER_MENU_UPDATE', '{"menu_item_id":1}')`);
+  const mgrSeq = Number((sqlite.prepare("SELECT MAX(server_seq) AS s FROM sync_oplog").get() as any).s);
+  assert.equal(await push("CATALOG_SYNC", "menu_item_options-121", option(121, 9000, mgrSeq - 1)), "CONFLICT");
+  assert.deepEqual(rows(), [[121, 11000]]);
+  assert.equal(await push("CATALOG_SYNC", "menu_item_options-121", option(121, 9000, mgrSeq)), "APPLIED");
+  assert.deepEqual(rows(), [[121, 9000]]);
+});
