@@ -43,7 +43,7 @@ import {
   updateSaleOrderDiscount,
   voidSaleOrder
 } from "./api";
-import type { PosKitchenStatus } from "./api";
+import type { PosKitchenStatus, TableSplitResult } from "./api";
 import type {
   FundAccount,
   FundAccountType,
@@ -65,6 +65,7 @@ import "./PosApp.css";
 import "./PosOrder.css";
 import PosOrderIcon from "./PosOrderIcon";
 import PosTableMap from "./PosTableMap";
+import PosTableSplit from "./PosTableSplit";
 import { oc11LogoDataUri } from "./oc11LogoData";
 import PosDashboard from "./PosDashboard";
 import PosPrintTemplateEditor from "./PosPrintTemplateEditor";
@@ -269,6 +270,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
   const [surchargeAmount, setSurchargeAmount] = useState(0);
   const [surchargeSaving, setSurchargeSaving] = useState(false);
   const [moving, setMoving] = useState<SaleOrder | null>(null);
+  const [splitting, setSplitting] = useState<{ order: SaleOrder; kitchen: PosKitchenStatus } | null>(null);
+  const [lastSplit, setLastSplit] = useState<TableSplitResult | null>(null);
   const [tableActions, setTableActions] = useState<RestaurantTable | null>(null);
   const [cancelOrder, setCancelOrder] = useState<SaleOrder | null>(null);
   const [cancelReason, setCancelReason] = useState("Khách hủy Order");
@@ -522,7 +525,45 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         return;
       }
       setTableActions(null);
+      setSplitting(null);
+      setLastSplit(null);
       setMoving(order);
+    } catch (error) {
+      setTableActions(null);
+      messageApi.error(error instanceof Error ? error.message : "Không mở được đơn.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startTableSplit() {
+    if (busy || cancelLoading || !tableActions?.open_order_id) return;
+    setBusy(true);
+    try {
+      const [order, kitchen] = await Promise.all([
+        getSaleOrder(tableActions.open_order_id),
+        getPosKitchenStatus(tableActions.open_order_id),
+        refresh()
+      ]);
+      if (order.status !== "OPEN" || order.order_type !== "DINE_IN" ||
+          order.table_id !== tableActions.id) {
+        setTableActions(null);
+        messageApi.warning("Đơn đã thay đổi. Hãy chọn lại bàn trên sơ đồ.");
+        return;
+      }
+      if (order.items.length === 0) {
+        setTableActions(null);
+        messageApi.warning("Đơn không có món để tách.");
+        return;
+      }
+      if (kitchen.retry_pending) {
+        messageApi.warning("Chọn Tiếp tục order và gửi lại phần phiếu còn thiếu trước khi tách bàn.");
+        return;
+      }
+      setTableActions(null);
+      setMoving(null);
+      setLastSplit(null);
+      setSplitting({ order, kitchen });
     } catch (error) {
       setTableActions(null);
       messageApi.error(error instanceof Error ? error.message : "Không mở được đơn.");
@@ -1234,6 +1275,8 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
 
     function navigate() {
       setMoving(null);
+      setSplitting(null);
+      setLastSplit(null);
       setDirty(false);
       setView(next);
       if (next === "DASHBOARD") {
@@ -1303,12 +1346,66 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
 
       {manager && view === "DASHBOARD" && <PosDashboard key={dashboardRevision} />}
 
-      {view === "MAP" && (
-        <PosTableMap
-          areas={areas} tables={tables} areaId={selectedAreaId} setArea={setSelectedAreaId}
-          moving={moving} setMoving={setMoving} openTable={openTable}
-          loading={loading} busy={busy} setBusy={setBusy} refresh={refresh}
+      {view === "MAP" && splitting && (
+        <PosTableSplit
+          sourceOrder={splitting.order}
+          kitchenStatus={splitting.kitchen}
+          areas={areas}
+          tables={tables}
+          initialAreaId={selectedAreaId}
+          busy={busy}
+          setBusy={setBusy}
+          refresh={refresh}
+          onCancel={() => {
+            if (splitting.order.area_id) setSelectedAreaId(splitting.order.area_id);
+            setSplitting(null);
+          }}
+          onSuccess={(result) => {
+            setSplitting(null);
+            setLastSplit(result);
+            if (result.new_order.area_id) setSelectedAreaId(result.new_order.area_id);
+            messageApi.success(
+              `Đã tách món sang ${result.new_order.table_name} (${result.new_order.order_code}) — không in bếp.`
+            );
+            void refresh().catch(() =>
+              messageApi.warning("Đã tách bàn. Hãy làm mới sơ đồ để xem trạng thái mới nhất.")
+            );
+          }}
         />
+      )}
+
+      {view === "MAP" && !splitting && (
+        <>
+          {lastSplit && !moving && (
+            <div className="pos-split-banner" role="status">
+              <div className="pos-split-banner-text">
+                <strong>
+                  Đã tách món từ {lastSplit.split.from_table_name} sang {lastSplit.split.to_table_name} ({lastSplit.split.new_order_code}) · {money(lastSplit.split.split_amount)} đ
+                </strong>
+                <span>Không in phiếu bếp và không in phiếu giảm món.</span>
+              </div>
+              <div className="pos-split-banner-actions">
+                <Button size="small" disabled={busy} onClick={() => {
+                  const id = lastSplit.new_order.id;
+                  setLastSplit(null);
+                  void openExisting(id);
+                }}>Mở {lastSplit.split.to_table_name}</Button>
+                <Button size="small" type="primary" disabled={busy} onClick={() => {
+                  const id = lastSplit.new_order.id;
+                  setLastSplit(null);
+                  void startCheckout(id);
+                }}>Thanh toán {lastSplit.split.to_table_name}</Button>
+                <Button size="small" type="text" aria-label="Đóng thông báo tách bàn"
+                  onClick={() => setLastSplit(null)}>×</Button>
+              </div>
+            </div>
+          )}
+          <PosTableMap
+            areas={areas} tables={tables} areaId={selectedAreaId} setArea={setSelectedAreaId}
+            moving={moving} setMoving={setMoving} openTable={openTable}
+            loading={loading} busy={busy} setBusy={setBusy} refresh={refresh}
+          />
+        </>
       )}
 
       {view === "ORDERS" && (
@@ -1766,7 +1863,7 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
         footer={null}
         destroyOnClose
       >
-        <div className="pos-table-actions">
+        <div className={`pos-table-actions${manager ? " has-cancel" : ""}`}>
           <strong>{money(tableActions?.open_order_total ?? 0)} đ</strong>
           <Button block className="pos-table-actions-continue" disabled={busy || cancelLoading} onClick={() => {
             const id = tableActions?.open_order_id;
@@ -1776,6 +1873,10 @@ function PosWorkspace({ posTheme, onToggleTheme }: { posTheme: PosTheme; onToggl
           <Button block className="pos-table-actions-move" loading={busy}
             disabled={cancelLoading} onClick={() => void startTableMove()}>
             Chuyển bàn
+          </Button>
+          <Button block className="pos-table-actions-split" loading={busy}
+            disabled={cancelLoading} onClick={() => void startTableSplit()}>
+            Tách bàn
           </Button>
           {manager && <Button block danger className="pos-table-actions-cancel"
             disabled={busy || cancelLoading} loading={cancelLoading}

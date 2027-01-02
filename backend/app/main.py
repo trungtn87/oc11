@@ -40,6 +40,7 @@ from .purchase_receipts import router as purchase_receipts_router
 from .pos import router as pos_router
 from .sales import router as sales_router
 from .table_moves import router as table_moves_router
+from .table_splits import router as table_splits_router
 from .einvoice import router as einvoice_router
 from .employees import router as employees_router
 from .suppliers import router as suppliers_router
@@ -139,6 +140,7 @@ app.include_router(purchase_receipts_router)
 app.include_router(pos_router)
 app.include_router(sales_router)
 app.include_router(table_moves_router)
+app.include_router(table_splits_router)
 app.include_router(einvoice_router)
 # The employee router also contains attendance routes with separate access rules.
 staff = APIRouter()

@@ -799,6 +799,55 @@ export function getTableMoves() {
   return request<TableMove[]>("/api/sales/table-moves");
 }
 
+export type SplitItemInput = {
+  sales_order_item_id: number;
+  quantity: number;
+};
+
+export type TableSplitInput = {
+  request_id: string;
+  expected_version: number;
+  from_table_id: number;
+  to_table_id: number;
+  guest_count: number;
+  items: SplitItemInput[];
+};
+
+export type TableSplit = {
+  id: number;
+  source_order_id: number;
+  source_order_code: string;
+  source_order_version: number;
+  new_order_id: number;
+  new_order_code: string;
+  from_table_id: number;
+  from_table_name: string;
+  from_area_name: string;
+  to_table_id: number;
+  to_table_name: string;
+  to_area_id: number;
+  to_area_name: string;
+  split_items_json: string;
+  split_amount: number;
+  split_at: string;
+};
+
+export type TableSplitResult = {
+  split: TableSplit;
+  source_order: SaleOrder;
+  new_order: SaleOrder;
+};
+
+export function splitSaleOrder(id: number, payload: TableSplitInput) {
+  return request<TableSplitResult>(`/api/sales/orders/${id}/split-table`, {
+    method: "POST", body: JSON.stringify(payload)
+  });
+}
+
+export function getTableSplits(limit = 50) {
+  return request<TableSplit[]>(`/api/sales/table-splits?limit=${limit}`);
+}
+
 export function getSaleOrder(id: number): Promise<SaleOrder> {
   return request<SaleOrder>(`/api/sales/orders/${id}`);
 }

@@ -1020,6 +1020,38 @@ def init_db() -> None:
 
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS sales_order_table_splits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL UNIQUE,
+                source_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+                source_order_code TEXT NOT NULL,
+                source_order_version INTEGER NOT NULL,
+                new_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+                new_order_code TEXT NOT NULL,
+                from_table_id INTEGER NOT NULL,
+                from_table_name TEXT NOT NULL,
+                from_area_name TEXT NOT NULL,
+                to_table_id INTEGER NOT NULL,
+                to_table_name TEXT NOT NULL,
+                to_area_id INTEGER NOT NULL,
+                to_area_name TEXT NOT NULL,
+                split_items_json TEXT NOT NULL,
+                split_amount INTEGER NOT NULL DEFAULT 0,
+                split_at TEXT NOT NULL,
+                CHECK (from_table_id <> to_table_id),
+                UNIQUE (source_order_id, source_order_version)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sales_order_table_splits_source
+            ON sales_order_table_splits (source_order_id, id)
+            """
+        )
+
+        connection.execute(
+            """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_orders_open_table
             ON sales_orders (table_id)
             WHERE status = 'OPEN' AND table_id IS NOT NULL
