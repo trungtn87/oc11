@@ -1,0 +1,79 @@
+name: Deploy Cloudflare Worker
+
+# Tự triển khai cloudflare-sync lên Cloudflare khi thay đổi phần Cloud vào main và CI đạt.
+# Chỉ cần một secret: CLOUDFLARE_API_TOKEN (quyền Account > Workers Scripts > Edit).
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "cloudflare-sync/**"
+      - "!cloudflare-sync/test/**"
+      - "!cloudflare-sync/**/*.md"
+      - ".github/workflows/cloudflare-deploy.yml"
+
+permissions:
+  contents: read
+
+# Không hủy giữa chừng; lần chờ cũ được thay bằng lần mới nhất.
+concurrency:
+  group: oc11-cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloudflare-sync
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Workflow không tự sửa cấu trúc dữ liệu D1. Migration mới phải được chạy tay trước,
+      # rồi ghi tên file vào migrations/LATEST_APPLIED.
+      - name: Stop if a D1 migration has not been applied
+        run: |
+          newest="$(ls migrations/*.sql | xargs -n1 basename | sort | tail -n 1)"
+          applied="$(tr -d '[:space:]' < migrations/LATEST_APPLIED)"
+          if [[ "$newest" != "$applied" ]]; then
+            echo "::error::Chưa triển khai: migration $newest chưa được ghi nhận là đã chạy trên D1 (LATEST_APPLIED đang là $applied)."
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web and Worker
+        run: |
+          npm run build:web
+          npx cf build
+
+      # --force: bản trước được đẩy lên bằng API nên cf coi là xung đột; file cấu hình trong repo là bản chuẩn.
+      - name: Deploy to Cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: dc048a42b9c2f82d5ac2584858de2aea
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Chưa có secret CLOUDFLARE_API_TOKEN trong GitHub (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          npx cf deploy --prebuilt --force --provision=false --message "GitHub ${GITHUB_SHA::8}"
+
+      - name: Check the live Worker
+        run: |
+          curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors --max-time 20 \
+            https://oc11-sync-api.trungtn87.workers.dev/api/health | tee "$RUNNER_TEMP/health.json"
+          jq -e '.status == "ok" and .service == "oc11-sync-api"' "$RUNNER_TEMP/health.json"

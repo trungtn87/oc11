@@ -1,28 +1,32 @@
-// Cloudflare Worker configuration for OC11 POS, Android Cloud Sync & Remote Manager Web (Plan B: Workers Free + D1)
-export default {
-  name: "oc11-sync-api",
-  main: "src/index.ts",
-  compatibilityDate: "2026-12-29",
-  observability: {
-    enabled: true,
-    traces: {
+// Cloudflare Worker của OC11: đồng bộ POS/Android và web quản lý từ xa (Workers Free + D1).
+// Mỗi lần triển khai, cấu hình trên Cloudflare được thay bằng nội dung file này.
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "oc11-sync-api",
+    compatibilityDate: "2026-12-29",
+    entrypoint: "src/index.ts",
+    observability: {
       enabled: true,
+      traces: {
+        enabled: true,
+      },
+    },
+    assets: {
+      htmlHandling: "auto-trailing-slash",
+      notFoundHandling: "single-page-application",
+      runWorkerFirst: ["/api/*"],
+    },
+    env: {
+      STORE_NAME: bindings.text("Quán Ốc 11"),
+      DB: bindings.d1({
+        name: "oc11-pos",
+        id: "a9e8a3a5-4876-4e0e-940c-0459a1ea7a1c",
+      }),
+      ASSETS: bindings.assets(),
+      // Giá trị chỉ nằm trên Cloudflare; khai báo ở đây để lần triển khai nào cũng giữ lại.
+      BOOTSTRAP_ADMIN_SECRET: bindings.secret(),
     },
   },
-  d1Databases: {
-    DB: {
-      databaseName: "oc11-pos",
-      databaseId: "a9e8a3a5-4876-4e0e-940c-0459a1ea7a1c",
-    },
-  },
-  assets: {
-    directory: "./web/dist",
-    binding: "ASSETS",
-    notFoundHandling: "single-page-application",
-    runWorkerFirst: ["/api/*"],
-    htmlHandling: "auto-trailing-slash",
-  },
-  vars: {
-    STORE_NAME: "Quán Ốc 11",
-  },
-};
+});
